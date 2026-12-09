@@ -262,7 +262,8 @@ cmd_build() {
 
     hdr "patching the version module"
     python3 "$patcher" --file "$BUILD_DIR/src/Chainweb/Version/Stoa.hs" \
-                       --network "$HOM_NETWORK"
+                       --network "$HOM_NETWORK" \
+                       --miner-config "$BUILD_DIR/src/Chainweb/Miner/Config.hs"
 
     hdr "docker build (this is the long part)"
     say "${c_dim}target stoa-node; the dependency layers come from the buildx cache${c_off}"
@@ -306,6 +307,35 @@ cmd_up() {
     #   2. PoW is compiled OFF -> blocks mined here are invalid on mainnet
     #   3. the P2P port is NOT published, bootstraps point at .invalid, and
     #      bootstrap discovery is off -> no inbound, nothing to dial
+    #
+    # PoW must be turned off in BOTH places, for two different code paths:
+    #
+    #   --disable-pow (here)      `parseVersion`/`constructVersion` in
+    #                             Chainweb/Chainweb/Configuration.hs ends with
+    #                             `& versionCheats . disablePow .~ disablePow'`
+    #                             -- a plain overwrite from the CLI switch,
+    #                             which defaults to False. `runMiner` reads
+    #                             THIS version, so without the flag it picks
+    #                             localPOW and grinds at mainnet difficulty
+    #                             forever: no blocks, no errors, no stall
+    #                             warning. Verified 2026-12-09 ("start
+    #                             Chainweb.Miner.Miners.localPOW" at Debug).
+    #
+    #   compiled-in cheat         `prop_block_pow` reads the version from the
+    #                             BLOCK HEADER via lookupVersionByCode, which
+    #                             short-circuits to the compiled `stoa` and
+    #                             never sees the config. So the flag alone is
+    #                             not enough either -- mined blocks would fail
+    #                             validation.
+    #
+    # Every other env var here either matches a live fleet slave or is an
+    # intended deviation; `homunculus diffenv` enumerates them.
+    # FULL_HISTORIC_PACT_STATE must be false: the fleet's Pact state is
+    # COMPACTED (earliest history 742,644, not genesis), so a clone that
+    # demands full history fails with FullHistoryRequired on all ten chains --
+    # the node stays up while pact-service dies in a loop, which looks like a
+    # hang rather than an error. The live slaves run false too, so this is the
+    # faithful setting as well as the working one.
     docker run -d \
         --name "$HOM_CONTAINER" \
         --network "$HOM_DOCKER_NET" \
@@ -315,6 +345,7 @@ cmd_up() {
         -v "${RUN}:/data" \
         -e "CHAINWEB_VERSION=${HOM_NETWORK}" \
         -e "CLUSTER_ID=homunculus" \
+        -e "LOG_LEVEL=${HOM_LOG_LEVEL:-info}" \
         -e "P2P_HOSTNAME=${HOM_NETWORK}.invalid" \
         -e "P2P_PORT=1789" \
         -e "SERVICE_PORT=1848" \
@@ -322,18 +353,35 @@ cmd_up() {
         -e "IGNORE_BOOTSTRAP_NODES=true" \
         -e "BOOTSTRAP_REACHABILITY=0" \
         -e "ENABLE_MEMPOOL_P2P=false" \
+        -e "ENABLE_MINING_COORDINATION=true" \
+        -e "MINING_PUBKEY=${HOM_MINING_PUBKEY}" \
         -e "ENABLE_NODE_MINING=true" \
         -e "NODE_MINING_PUBKEY=${HOM_MINING_PUBKEY}" \
         -e "ALLOW_READS_IN_LOCAL=true" \
-        -e "FULL_HISTORIC_PACT_STATE=true" \
+        -e "MINING_PAYLOAD_REFRESH_DELAY=2000000" \
+        -e "FULL_HISTORIC_PACT_STATE=false" \
         -e "ENABLE_BACKUP_API=false" \
         -e "BLOCK_GAS_LIMIT=2000000" \
+        -e "EXTRA_FLAGS=--disable-pow ${HOM_EXTRA_FLAGS:-}" \
         "$HOM_IMAGE" >/dev/null
     ok "container $HOM_CONTAINER started"
 
     hdr "waiting for the service API"
     local waited=0
     while (( waited < 300 )); do
+        # Fail fast on a crash loop. `--restart unless-stopped` will happily
+        # restart a node that dies on a config error, and waiting out the full
+        # timeout for that hides the real message.
+        local state; state=$(docker inspect "$HOM_CONTAINER" \
+            --format '{{.State.Status}} {{.RestartCount}}' 2>/dev/null || echo "gone 0")
+        if [[ "${state%% *}" == "restarting" || "${state%% *}" == "exited" ]] \
+           || (( ${state##* } > 0 )); then
+            printf '\r'
+            bad "the node is crash-looping (state: $state). Last error:"
+            docker logs "$HOM_CONTAINER" 2>&1 | grep -v '^\[entrypoint\]' \
+                | grep -v '^>>> chainweb-node' | grep -vE '^\s*$' | head -6 | sed 's/^/    /'
+            return 1
+        fi
         if cut_heights "$HOM_BASE" >/dev/null 2>&1; then
             ok "answering after ${waited}s"
             say ""
@@ -413,6 +461,33 @@ cmd_watch() {
     fi
 }
 
+# "A mock artefact is not the shipped artefact, so every difference is an
+# untested difference and must be enumerated rather than trusted." The same
+# applies to the node it runs on.
+cmd_diffenv() {
+    local l="/tmp/.hom-live.env" h="/tmp/.hom-mock.env"
+    docker inspect "$SRC_CONTAINER" --format '{{range .Config.Env}}{{println .}}{{end}}' \
+        2>/dev/null | grep -E '^[A-Z_]+=' | LC_ALL=C sort > "$l"
+    docker inspect "$HOM_CONTAINER" --format '{{range .Config.Env}}{{println .}}{{end}}' \
+        2>/dev/null | grep -E '^[A-Z_]+=' | LC_ALL=C sort > "$h"
+    [[ -s "$l" ]] || die "could not read env from $SRC_CONTAINER"
+    [[ -s "$h" ]] || die "could not read env from $HOM_CONTAINER (is it created?)"
+    hdr "on the live node, not on the mocknet"
+    comm -23 "$l" "$h" | sed 's/^/    /'
+    hdr "on the mocknet, not on the live node"
+    comm -13 "$l" "$h" | sed 's/^/    /'
+    hdr "intended deviations"
+    say "    CHAINWEB_VERSION          the rename IS the isolation"
+    say "    KNOWN_PEER_INFO absent    nothing to peer with"
+    say "    IGNORE_BOOTSTRAP_NODES    do not dial the real network"
+    say "    ENABLE_MINING_*           the mocknet must mine its own blocks"
+    say "    ENABLE_BACKUP_API=false   the mocknet is not a backup source"
+    say "    CLUSTER_ID, SERVICE_PORT  log tag and internal port only"
+    say ""
+    warn "anything listed above and NOT in that list is an untested difference"
+    rm -f "$l" "$h"
+}
+
 cmd_logs() {
     if [[ "${1:-}" == "--bad" ]]; then
         hdr "known halt signatures in the node log"
@@ -460,6 +535,7 @@ case "${1:-}" in
     status)  shift; cmd_status "$@" ;;
     watch)   shift; cmd_watch  "$@" ;;
     logs)    shift; cmd_logs   "$@" ;;
+    diffenv) shift; cmd_diffenv "$@" ;;
     all)     shift; cmd_all    "$@" ;;
     env)     set | grep -E '^(HOM_|SRC_|BUILD_DIR|SNAPSHOT|RUN)' | sort ;;
     ""|-h|--help|help)

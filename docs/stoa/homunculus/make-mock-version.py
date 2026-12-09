@@ -133,6 +133,10 @@ def main() -> int:
                          "(never the real checkout)")
     ap.add_argument("--network", default="homunculus",
                     help="mocknet version name (default: homunculus)")
+    ap.add_argument("--miner-config",
+                    help="path to src/Chainweb/Miner/Config.hs in the BUILD TREE; "
+                         "sets the test miner count to 1 so the mocknet runs at "
+                         "mainnet's block cadence")
     ap.add_argument("--check", action="store_true",
                     help="report what would change and exit without writing")
     args = ap.parse_args()
@@ -219,7 +223,52 @@ def main() -> int:
 
     path.write_text(patched, encoding="utf-8")
     print("\nwritten.")
+
+    if args.miner_config:
+        patch_miner_count(Path(args.miner_config))
     return 0
+
+
+# `Chainweb.Miner.Miners.localTest` picks its delay as
+#     t = graphOrder / (minerCount * meanBlockTime * 1e6)
+# and sleeps a geometric variate with mean 1/t, i.e.
+#     minerCount * meanBlockTime / graphOrder  seconds  PER BLOCK, NETWORK-WIDE.
+# With the compiled default MinerCount 10 on the Petersen graph that is
+# 10 * 30 / 10 = 30 s between blocks across all ten chains, so each individual
+# chain only moves every ~5 minutes. MinerCount 1 gives 1 * 30 / 10 = 3 s
+# network-wide, i.e. every chain every 30 s -- mainnet's own cadence, which is
+# the thing a liveness observation is supposed to be measuring.
+#
+# It has to be patched because `_nodeTestMiners` appears in NEITHER the
+# FromJSON instance nor pNodeMiningConfig: there is no flag and no config-file
+# key for it. Checked 2026-12-09.
+MINER_COUNT_RE = re.compile(
+    r"^(?P<pre>\s*,\s*_nodeTestMiners\s*=\s*MinerCount\s+)10(?P<post>\s*)$",
+    re.MULTILINE,
+)
+
+
+def patch_miner_count(path: Path) -> None:
+    if not path.is_file():
+        fail(f"no such file: {path}")
+    original = path.read_text(encoding="utf-8")
+    patched, n = MINER_COUNT_RE.subn(r"\g<pre>1\g<post>", original)
+    if n != 1:
+        fail(f"expected exactly 1 `_nodeTestMiners = MinerCount 10`, found {n} "
+             f"in {path}")
+    # Nothing else in this file may move.
+    changed = [l for l in difflib.unified_diff(
+                   original.splitlines(), patched.splitlines(), lineterm="", n=0)
+               if l.startswith(("-", "+")) and not l.startswith(("---", "+++"))]
+    if len(changed) != 2 or not all("_nodeTestMiners" in l for l in changed):
+        fail("unexpected change in the miner config:\n  " + "\n  ".join(changed))
+    path.write_text(patched, encoding="utf-8")
+    print(f"\nfile      : {path}")
+    print("testMiners: MinerCount 10 -> 1  "
+          "(30 s/chain, mainnet cadence; was ~5 min/chain)")
+    for line in changed:
+        print("    " + line)
+    print("written.")
 
 
 if __name__ == "__main__":
