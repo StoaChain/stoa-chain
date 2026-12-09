@@ -317,6 +317,17 @@ class Handler(BaseHTTPRequestHandler):
         p = (self.path or "/").split("?")[0]
         if p == "/":
             self._send(200, PAGE.encode(), "text/html; charset=utf-8")
+        elif p in ("/health", "/api/health"):
+            # The LocalHost aggregator only TCP-probes the port, but "listening"
+            # is weaker than "serving": answer with the one fact that makes the
+            # dot meaningful -- whether the mocknet node is actually up.
+            m = next((r for r in container_rows() if r["name"] == MOCK_NAME), None)
+            self._json({
+                "status": "ok",
+                "network": MOCK_NETWORK,
+                "mocknet": "running" if (m and m["status"].startswith("Up"))
+                           else ("stopped" if m else "absent"),
+            })
         elif p == "/api/status":
             self._json(status())
         elif p.startswith("/api/job/"):
