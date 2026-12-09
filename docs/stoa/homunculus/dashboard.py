@@ -48,6 +48,23 @@ ALLOWED_ACTIONS = {
     "reset": ["reset"],
     "down": ["down"],
     "build": ["build"],
+    "explorer-up": ["explorer", "up"],
+    "explorer-down": ["explorer", "down"],
+    "explorer-reset": ["explorer", "reset"],
+}
+
+# Actions that may be given a block height. Nothing else from a request ever
+# reaches a command line, and a height must be digits and nothing else.
+HEIGHT_ACTIONS = {"explorer-up", "explorer-reset"}
+HEIGHT_RE = re.compile(r"^[0-9]{1,12}$")
+
+EXPLORER_FRONTEND_PORT = os.environ.get("HOM_EXPLORER_FRONTEND_PORT", "3022")
+EXPLORER_BACKEND_PORT = os.environ.get("HOM_EXPLORER_BACKEND_PORT", "3023")
+EXPLORER_CONTAINERS = {
+    "backend": "explorer_backend_homunculus_dev",
+    "frontend": "explorer_frontend_homunculus_dev",
+    "postgres": "explorer_postgres_homunculus_dev",
+    "redis": "explorer_redis_homunculus_dev",
 }
 
 _jobs: dict[str, dict] = {}
@@ -104,6 +121,10 @@ def container_rows() -> list[dict]:
             continue
         name, image, status = parts
         if not re.search(r"stoa|chainweb|kadena|homunculus", f"{name} {image}", re.I):
+            continue
+        # The explorer's own containers match on "homunculus" but are not
+        # chainweb nodes; they have their own panel.
+        if name.startswith("explorer_"):
             continue
         envs = sh(["docker", "inspect", name, "--format",
                    "{{range .Config.Env}}{{println .}}{{end}}"])
@@ -189,6 +210,37 @@ def manifest() -> dict:
     return out
 
 
+def explorer_state() -> dict:
+    """Container states plus the indexer's own view of where it has got to."""
+    out: dict = {
+        "frontend_url": f"http://127.0.0.1:{EXPLORER_FRONTEND_PORT}",
+        "api_url": f"http://127.0.0.1:{EXPLORER_BACKEND_PORT}",
+        "containers": {}, "up": False, "sync": None,
+    }
+    running = set(sh(["docker", "ps", "--format", "{{.Names}}"]).splitlines())
+    known = set(sh(["docker", "ps", "-a", "--format", "{{.Names}}"]).splitlines())
+    for role, name in EXPLORER_CONTAINERS.items():
+        out["containers"][role] = ("running" if name in running
+                                   else "stopped" if name in known else "absent")
+    out["up"] = out["containers"].get("backend") == "running"
+    if not out["up"]:
+        return out
+    try:
+        with urllib.request.urlopen(
+                f"{out['api_url']}/api/v1/stats/sync", timeout=6) as r:
+            s = json.loads(r.read().decode())
+        # NOTE: this API's `blocksBehind` compares a COUNT of indexed blocks to
+        # the node's total height. With a start height we deliberately skipped
+        # everything below the clone, so that figure is meaningless here and is
+        # not surfaced. indexedHeight vs nodeTipHeight is the honest comparison.
+        out["sync"] = {k: s.get(k) for k in
+                       ("indexedHeight", "nodeTipHeight", "indexedBlocks",
+                        "chainCount")}
+    except Exception:
+        out["sync"] = None          # backend up but not serving yet
+    return out
+
+
 def du(path: Path) -> str:
     if not path.exists():
         return ""
@@ -199,8 +251,10 @@ def du(path: Path) -> str:
 # jobs
 # --------------------------------------------------------------------------- #
 
-def start_job(action: str) -> str:
-    argv = ALLOWED_ACTIONS[action]
+def start_job(action: str, height: str | None = None) -> str:
+    argv = list(ALLOWED_ACTIONS[action])
+    if height and action in HEIGHT_ACTIONS:
+        argv.append(height)      # already validated against HEIGHT_RE
     jid = uuid.uuid4().hex[:12]
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
     log = JOBS_DIR / f"{jid}.log"
@@ -284,6 +338,7 @@ def status() -> dict:
         "nodes": rows,
         "mock": mock,
         "progress": progress,
+        "explorer": explorer_state(),
         "busy": any_job_running(),
         "source": {"container": cfg.get("SRC_CONTAINER", ""),
                    "network": cfg.get("SRC_NETWORK", "stoa")},
@@ -342,11 +397,23 @@ class Handler(BaseHTTPRequestHandler):
         action = p.rsplit("/", 1)[-1]
         if action not in ALLOWED_ACTIONS:
             return self._json({"error": f"unknown action {action!r}"}, 400)
+        height = None
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            if n:
+                body = json.loads(self.rfile.read(n).decode() or "{}")
+                raw = str(body.get("height") or "").strip()
+                if raw:
+                    if not HEIGHT_RE.match(raw):
+                        return self._json({"error": "height must be digits"}, 400)
+                    height = raw
+        except Exception:
+            return self._json({"error": "bad request body"}, 400)
         busy = any_job_running()
         if busy:
             return self._json({"error": "another job is running",
                                "job": busy}, 409)
-        self._json({"job": start_job(action)})
+        self._json({"job": start_job(action, height)})
 
 
 PAGE = r"""<!doctype html>
@@ -444,6 +511,31 @@ PAGE = r"""<!doctype html>
     </div>
     <pre id="log" hidden></pre>
   </section>
+
+  <section class="panel">
+    <h2>Homunculus Explorer</h2>
+    <dl class="kv" id="expkv"></dl>
+    <div class="chains" id="expsvc"></div>
+    <div class="actions" style="margin-top:14px">
+      <label class="dim" style="font:12px var(--mono)">index from
+        <input id="exph" inputmode="numeric" pattern="[0-9]*" size="9"
+               style="font:12px var(--mono);background:#0a0d12;color:var(--fg);
+                      border:1px solid var(--line);border-radius:5px;
+                      padding:7px 8px;width:100px;margin-left:6px">
+      </label>
+      <button class="primary" data-a="explorer-up"  id="b-explorer-up">Start explorer</button>
+      <button data-a="explorer-reset" id="b-explorer-reset">Re-index from height</button>
+      <button data-a="explorer-down"  id="b-explorer-down" class="danger">Stop explorer</button>
+    </div>
+    <div class="note">
+      The height defaults to the <b>clone height</b>, which is what you want:
+      the mocknet's inherited history is the live chain's, already indexed by
+      the real explorer. <b>Re-index</b> discards the explorer's database and
+      starts again from the height in the box — a start height only applies to
+      a chain with no rows, so re-indexing lower or higher means starting over.
+      It does not touch the mocknet chain.
+    </div>
+  </section>
 </main>
 <script>
 const $ = s => document.querySelector(s);
@@ -503,11 +595,46 @@ function renderMock(s){
         d!=null?` <span class="dim">+${d}</span>`:''}</span>`;}).join('');
 }
 
+function renderExplorer(s){
+  const e = s.explorer||{}, c = e.containers||{}, sy = e.sync;
+  const dot = v => v==='running' ? pill(v,'ok')
+                 : v==='stopped' ? pill(v,'warn') : pill(v||'absent','bad');
+  const rows = [
+    ['state', e.up ? pill('running','ok') : pill('not running','warn')],
+    ['ui', `<a href="${e.frontend_url}" target="_blank" style="color:var(--accent)">${e.frontend_url}</a>`],
+    ['api', `<code>${e.api_url}</code>`],
+  ];
+  if (sy){
+    rows.push(['indexed height', `<span class="num">${sy.indexedHeight}</span>`]);
+    rows.push(['node tip', `<span class="num">${sy.nodeTipHeight}</span>`]);
+    rows.push(['indexed blocks', `<span class="num">${sy.indexedBlocks}</span>
+        <span class="dim">across ${sy.chainCount} chains</span>`]);
+  } else if (e.up){
+    rows.push(['sync', '<span class="dim">backend up, API not answering yet</span>']);
+  }
+  $('#expkv').innerHTML = rows.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join('');
+  $('#expsvc').innerHTML = Object.keys(c).map(k=>
+      `<span class="chain">${k}: ${dot(c[k])}</span>`).join('');
+
+  // Default the height box to the clone height, but never fight the user.
+  const box = $('#exph');
+  if (!box.value && s.manifest && s.manifest.clone_min!=null)
+    box.value = s.manifest.clone_min;
+}
+
 function setBusy(s){
   const busy = !!s.busy || !!pollJob;
-  ['clone','up','reset','down'].forEach(a=>{ $('#b-'+a).disabled = busy; });
+  ['clone','up','reset','down',
+   'explorer-up','explorer-reset','explorer-down'].forEach(a=>{
+     const b = $('#b-'+a); if (b) b.disabled = busy;
+   });
   $('#b-up').disabled = busy || !s.snapshot.present || !s.image.present;
   $('#b-reset').disabled = busy || !s.snapshot.present || !s.image.present;
+  // The explorer reaches the node over the mocknet's own docker network, so
+  // it cannot start before the node has created it.
+  const noMock = !s.mock || !/^Up/.test(s.mock.status);
+  $('#b-explorer-up').disabled = busy || noMock;
+  $('#b-explorer-reset').disabled = busy || noMock;
   $('#busy').textContent = busy ? 'a job is running…' : '';
 }
 
@@ -516,7 +643,7 @@ async function refresh(){
     const s = await (await fetch('/api/status')).json();
     $('#hdr').textContent =
       `${s.source.container||'?'} → ${s.network} · ${new Date().toLocaleTimeString()}`;
-    renderNodes(s); renderMock(s); setBusy(s);
+    renderNodes(s); renderMock(s); renderExplorer(s); setBusy(s);
     if (s.busy && !pollJob) watch(s.busy);
   }catch(e){ $('#hdr').textContent = 'dashboard unreachable'; }
 }
@@ -541,13 +668,25 @@ async function watch(jid){
 document.querySelectorAll('button[data-a]').forEach(b=>{
   b.addEventListener('click', async ()=>{
     const a = b.dataset.a;
-    if (a==='clone' || a==='reset' || a==='down'){
-      const what = a==='clone' ? 'Take a fresh backup of the live node and replace the snapshot?'
-                 : a==='reset' ? 'Discard the mocknet chain and rewind to the cloned height?'
-                 : 'Stop the mocknet node?';
-      if (!confirm(what)) return;
+    const CONFIRM = {
+      'clone': 'Take a fresh backup of the live node and replace the snapshot?',
+      'reset': 'Discard the mocknet chain and rewind to the cloned height?',
+      'down':  'Stop the mocknet node?',
+      'explorer-reset': 'Discard the explorer database and re-index from scratch?',
+      'explorer-down':  'Stop the explorer? (its database is kept)',
+    };
+    if (CONFIRM[a] && !confirm(CONFIRM[a])) return;
+
+    let body = {};
+    if (a==='explorer-up' || a==='explorer-reset'){
+      const h = ($('#exph').value||'').trim();
+      if (h && !/^[0-9]{1,12}$/.test(h)){ alert('height must be digits'); return; }
+      if (h) body.height = h;
     }
-    const r = await fetch('/api/action/'+a, {method:'POST'});
+    const r = await fetch('/api/action/'+a, {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(body)});
     const j = await r.json();
     if (j.job) watch(j.job); else alert(j.error||'failed');
     refresh();

@@ -41,6 +41,41 @@ Paste into `registry.json` under `projects`, after `mvx-nft-tool` (3020):
 
 `dir` is absolute on purpose — it sits deep inside the stoa-chain repo rather than at the top of the ClaudeWS project tree, the same reason `curve-search-gui` uses an absolute path.
 
+### And the two explorer positions, 3022 and 3023
+
+The **Homunculus Explorer** is StoaExplorer pointed at the mocknet. It is a docker-compose stack, and the dashboard above starts and stops it — so these two entries exist to give it a place in the panel and to make its ports mirrorable, not because the panel should spawn it. **Set `managed: false` on both**: starting them belongs to the dashboard, which knows the clone height to index from.
+
+```json
+{
+  "key": "homunculus-explorer",
+  "name": "Homunculus Explorer",
+  "group": "StoaChain",
+  "port": 3022,
+  "dir": "/home/ancientbox/ClaudeWS/StoaChain/seers/StoaExplorer",
+  "type": "node",
+  "managed": false,
+  "dev": "",
+  "live": "",
+  "liveExtra": [],
+  "description": "StoaExplorer pointed at the Homunculus mocknet instead of the live chain — same codebase as the real StoaChain explorer, its own database, branded 'Homunculus Explorer' in the header so the two cannot be confused at a glance. Indexes from the mocknet's CLONE HEIGHT rather than genesis (SYNC_START_HEIGHT), so it fills in seconds instead of backfilling 816k blocks x 10 chains. Started and stopped from the Homunculus dashboard on 3021, which passes the height from the clone manifest; do not spawn it from here, it would not know the height. Docker stack: explorer_{backend,frontend,postgres,redis}_homunculus_dev, compose project homunculus-explorer."
+},
+{
+  "key": "homunculus-explorer-api",
+  "name": "Homunculus Explorer API",
+  "group": "StoaChain",
+  "port": 3023,
+  "dir": "/home/ancientbox/ClaudeWS/StoaChain/seers/StoaExplorer",
+  "type": "node",
+  "managed": false,
+  "dev": "",
+  "live": "",
+  "liveExtra": [],
+  "description": "Backend for the Homunculus Explorer. Registered because the frontend calls it FROM THE BROWSER (VITE_API_URL), so it has to be reachable wherever the UI is — including through the tunnel. Health at /health, indexer state at /api/v1/stats/sync. Not spawned from here; the Homunculus dashboard owns its lifecycle."
+}
+```
+
+A note on what 3023's `/api/v1/stats/sync` reports: with a start height the explorer deliberately holds none of the blocks below the clone, so a naive "blocks behind" would read in the millions. That is fixed on our side — the denominator now excludes the skipped blocks — but if you ever surface those figures elsewhere, compare **indexed height against node tip**, never a block count against a height.
+
 `autostart` is `false` because the panel carries buttons that clone databases and discard chains. It is harmless until clicked (everything on load is read-only), so flip it to `true` if you would rather always have the fleet view available — your call, not a constraint from our side.
 
 ---

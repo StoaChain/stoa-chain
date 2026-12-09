@@ -461,6 +461,110 @@ cmd_watch() {
     fi
 }
 
+# =============================================================================
+# the Homunculus Explorer
+# =============================================================================
+#
+# StoaExplorer, pointed at the mocknet instead of the live chain. It needs no
+# fork: `resolveNetworkProfile` falls back to the stoa profile for an unknown
+# network id while keeping the name, and Homunculus IS stoa renamed.
+#
+# The one thing it does need is a START HEIGHT. The mocknet is a clone taken at
+# height H, so its inherited 816k blocks are the live chain's history, already
+# indexed by the real explorer and of no interest here. SYNC_START_HEIGHT=H
+# makes every chain -- chain 0 included -- begin at the clone, which turns a
+# multi-day backfill into an empty database that fills as the mocknet mines.
+#
+# The height is read from the clone manifest, so it always matches the snapshot
+# the node is actually running. Pass one explicitly only to override.
+
+EXPLORER_DIR="${EXPLORER_DIR:-/home/ancientbox/ClaudeWS/StoaChain/seers/StoaExplorer/docker/development}"
+EXPLORER_PROJECT="${EXPLORER_PROJECT:-homunculus-explorer}"
+HOM_EXPLORER_FRONTEND_PORT="${HOM_EXPLORER_FRONTEND_PORT:-3022}"
+HOM_EXPLORER_BACKEND_PORT="${HOM_EXPLORER_BACKEND_PORT:-3023}"
+EXPLORER_API="http://127.0.0.1:${HOM_EXPLORER_BACKEND_PORT}"
+
+explorer_compose() {
+    [[ -d "$EXPLORER_DIR" ]] || die "no explorer at $EXPLORER_DIR"
+    ( cd "$EXPLORER_DIR" && \
+      HOM_SYNC_START_HEIGHT="${1:-0}" \
+      HOM_FRONTEND_PORT="$HOM_EXPLORER_FRONTEND_PORT" \
+      HOM_BACKEND_PORT="$HOM_EXPLORER_BACKEND_PORT" \
+      HOM_NETWORK_ID="$HOM_NETWORK" \
+      HOM_PUBLIC_NODE_URL="http://localhost:${HOM_SERVICE_PORT}" \
+      docker compose -p "$EXPLORER_PROJECT" \
+        -f docker-compose.yml -f docker-compose.homunculus.yml "${@:2}" )
+}
+
+# The height the mocknet was cloned at, straight from the manifest.
+clone_height() {
+    [[ -f "$MANIFEST" ]] || return 1
+    grep -oE 'chain [0-9]+ [0-9]+' "$MANIFEST" | awk '{print $3}' | sort -n | head -1
+}
+
+explorer_start_height() {
+    local h="${1:-}"
+    [[ -z "$h" ]] && h="$(clone_height || true)"
+    [[ -n "$h" ]] || die "no clone manifest and no height given — run clone first, or pass one"
+    printf '%s' "$h"
+}
+
+cmd_explorer() {
+    local sub="${1:-status}"; shift || true
+    case "$sub" in
+      up)
+        local h; h="$(explorer_start_height "${1:-}")"
+        hdr "starting the Homunculus Explorer at height $h"
+        docker network inspect "$HOM_DOCKER_NET" >/dev/null 2>&1 \
+            || die "$HOM_DOCKER_NET does not exist — start the mocknet first (homunculus up)"
+        explorer_compose "$h" up -d hom-postgres hom-redis hom-backend hom-frontend
+        ok "explorer starting; first build can take several minutes"
+        say "    UI  http://127.0.0.1:${HOM_EXPLORER_FRONTEND_PORT}"
+        say "    API http://127.0.0.1:${HOM_EXPLORER_BACKEND_PORT}"
+        say "    ${c_dim}indexing from ${h}; it stays empty until the mocknet mines past it${c_off}"
+        ;;
+      down)
+        hdr "stopping the Homunculus Explorer"
+        explorer_compose 0 down
+        ok "stopped (its database volume is kept)"
+        ;;
+      reset)
+        # Re-indexing from a different height means starting from an EMPTY
+        # database: SYNC_START_HEIGHT only applies to a chain with no rows.
+        local h; h="$(explorer_start_height "${1:-}")"
+        hdr "re-indexing the Homunculus Explorer from height $h"
+        explorer_compose 0 down -v
+        ok "database discarded"
+        explorer_compose "$h" up -d hom-postgres hom-redis hom-backend hom-frontend
+        ok "explorer restarted, indexing from $h"
+        ;;
+      status)
+        hdr "Homunculus Explorer"
+        explorer_compose 0 ps 2>/dev/null | tail -n +1
+        say ""
+        local s; s=$(curl -s --max-time 8 "${EXPLORER_API}/api/v1/stats/sync" 2>/dev/null)
+        if [[ -n "$s" ]]; then
+            python3 -c '
+import json,sys
+d=json.loads(sys.argv[1])
+print(f"    indexed height : {d.get(\"indexedHeight\")}")
+print(f"    node tip       : {d.get(\"nodeTipHeight\")}")
+print(f"    indexed blocks : {d.get(\"indexedBlocks\")}")
+print(f"    chains         : {d.get(\"chainCount\")}")
+' "$s"
+            say ""
+            say "    ${c_dim}'blocks behind' from this API is meaningless here: it compares a"
+            say "    COUNT of indexed blocks against the node's total height, and we"
+            say "    deliberately skipped everything below the clone. Compare indexed"
+            say "    height against node tip instead.${c_off}"
+        else
+            warn "API not answering on ${EXPLORER_API}"
+        fi
+        ;;
+      *) die "explorer: unknown subcommand '$sub' (up|down|reset|status)" ;;
+    esac
+}
+
 # "A mock artefact is not the shipped artefact, so every difference is an
 # untested difference and must be enumerated rather than trusted." The same
 # applies to the node it runs on.
@@ -536,6 +640,7 @@ case "${1:-}" in
     watch)   shift; cmd_watch  "$@" ;;
     logs)    shift; cmd_logs   "$@" ;;
     diffenv) shift; cmd_diffenv "$@" ;;
+    explorer) shift; cmd_explorer "$@" ;;
     all)     shift; cmd_all    "$@" ;;
     env)     set | grep -E '^(HOM_|SRC_|BUILD_DIR|SNAPSHOT|RUN)' | sort ;;
     ""|-h|--help|help)
