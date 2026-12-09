@@ -210,8 +210,13 @@ The service port is bound to loopback, so from a workstation open a tunnel
 first:
 
 ```powershell
-ssh -N -L 19848:127.0.0.1:19848 ancientintel
+ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -N -L 19848:127.0.0.1:19848 ancientintel
 ```
+
+> The keepalives are not decoration: without them these forwards get reset
+> (`client_loop: send disconnect: Connection reset by peer`) and the page
+> simply stops updating — which during a deploy watch reads like a stalled
+> chain rather than a dead tunnel.
 
 Chainweb's service API sends CORS headers (`chainwebCors`, `simpleCorsResourcePolicy`
 with `simpleHeaders`), so a browser app can call it cross-origin.

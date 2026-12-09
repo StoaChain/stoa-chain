@@ -130,4 +130,4 @@ kill "$(ss -ltnpH 'sport = :3021' | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2
 - [ ] The page lists the four `stoa-node-slave-00x` containers with live heights, `kadena-ce-node` as `mainnet01`, and `kadena-gzip-proxy` as *not a node*.
 - [ ] **Stop** → dot goes grey, `:3021` stops answering. The mocknet node keeps running — stopping the panel does not stop the chain.
 - [ ] **Start** → dot green within ~2 s, `/health` returns `status: ok`.
-- [ ] Reachable from Windows only through the tunnel (`ssh -N -L 3021:127.0.0.1:3021 ancientintel`) — it must not answer on the LAN.
+- [ ] Reachable from Windows only through the tunnel (`ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -N -L 3021:127.0.0.1:3021 ancientintel`) — it must not answer on the LAN.

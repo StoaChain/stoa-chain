@@ -117,8 +117,13 @@ The chain set is 0–9, same as stoa, so the chain selector needs no change.
 Everything is loopback-bound on AncientIntel by design — the mocknet node runs with PoW disabled and must never be reachable from the LAN:
 
 ```
-ssh -N -L 19848:127.0.0.1:19848 -L 3022:127.0.0.1:3022 -L 3021:127.0.0.1:3021 ancientintel
+ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -N -L 19848:127.0.0.1:19848 -L 3022:127.0.0.1:3022 -L 3021:127.0.0.1:3021 ancientintel
 ```
+
+> The keepalives are not decoration: without them these forwards get reset
+> (`client_loop: send disconnect: Connection reset by peer`) and the page
+> simply stops updating — which during a deploy watch reads like a stalled
+> chain rather than a dead tunnel.
 
 `19848` is the node (what the toggle points at), `3022` the explorer, `3021` the dashboard.
 
