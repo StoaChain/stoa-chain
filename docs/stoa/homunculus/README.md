@@ -1,0 +1,297 @@
+# Homunculus — the StoaChain mocknet
+
+Clone the live chain's **database** into an isolated single node that mines on
+CPU, deploy a `coin` round against it, and watch whether ten chains keep moving.
+
+This is the node half of the tier of testing described in
+`OuroborosNetwork/_onchain/Ouronet/OuronetInformational/HOW-MOCKNET-TESTING-WORKS.md`.
+That document says *why*; this one says *how*, and records the facts about
+chainweb that constrain it.
+
+> **Why it exists.** `coin.coinbase` is the only code in the system that runs
+> unattended on every block, called by the miner rather than a user. If it
+> aborts, block production stops — and a halted chain cannot accept its own
+> repair, because a transaction needs a block. StoaChain paid for that once:
+> 2026-11-09, ~16 hours, a fleet-wide rollback, over one added schema column
+> read on the coinbase path. A REPL cannot catch it, because a REPL has no
+> block production to stop.
+
+---
+
+## 1. Quick start
+
+Everything runs on **AncientIntel**, where the fleet nodes and the Docker build
+cache already live.
+
+```bash
+ssh ancientintel
+/Homunculus/bin/homunculus.sh doctor     # preflight — source node, disk, ports
+/Homunculus/bin/homunculus.sh all        # the button: clone -> build -> up -> watch
+```
+
+| command | what it does |
+|---|---|
+| `doctor` | source node reachable, backup API on, disk, ports, image, snapshot |
+| `clone` | live backup → pristine snapshot. **The live node stays up.** |
+| `build` | patch the version module, build the mocknet image |
+| `up` | working copy from the snapshot, start the node, wait for the API |
+| `status` | per-chain heights, one sample |
+| `watch` | **two** samples → liveness verdict. This is the real check. |
+| `logs --bad` | grep the node log for the known halt signatures |
+| `reset` | restore the working copy from the snapshot and restart |
+| `down` / `nuke` | stop / stop and delete the working copy (snapshot kept) |
+
+`reset` is the one worth knowing: the snapshot is kept pristine, so a failed
+deploy test rewinds to the clone in the time it takes to copy 6.5 GB. Re-running
+a round is cheap; that is deliberate.
+
+Config lives in `/Homunculus/homunculus.env`.
+
+---
+
+## 2. What gets cloned, and what does not
+
+Only the database: `0/rocksDb` (block headers, payloads, cuts) and `0/sqlite`
+(Pact state, ten chains). Nothing else — no TLS identity, no peer database, no
+config.
+
+`clone` uses the node's own backup API, which is **already enabled** on the
+fleet slaves (`ENABLE_BACKUP_API=true`), so taking a clone needs no production
+change and no downtime:
+
+```
+POST /chainweb/0.0/stoa/make-backup?backupPact
+```
+
+- `?backupPact` is **mandatory**. Without it only RocksDB is checkpointed and
+  the clone has no Pact state at all — the one thing the exercise is about.
+- RocksDB is captured with a **checkpoint** (hardlinks immutable SSTs, so it is
+  fast and nearly free in space); each chain's SQLite is captured with
+  `VACUUM main INTO`.
+- `clone` then makes a real **copy** and deletes the intermediate backup. The
+  copy breaks the hardlinks, so nothing the mocknet does can reach the live
+  database, and the snapshot survives as a reset point.
+
+Two upstream quirks the tool works around, both verified 2026-12-09:
+
+- `check-backup` answers **500 "Something went wrong"** for a backup that does
+  not exist, not 404 — the handler calls `throwM` on a `ServerError` inside
+  `liftIO` instead of `throwError` in `Handler`. The tool reads the
+  `status` file directly instead of trusting the endpoint.
+- A **failed** backup writes `backup-failed` to `<backup>/0/status`, while a
+  successful one writes `backup-done` to `<backup>/status` — different paths. A
+  failed backup therefore leaves `<backup>/status` at `backup-in-progress`
+  forever, so the tool watches both and times out regardless.
+
+**Housekeeping, noticed in passing:** `/StoaNode-slave-002/data/backups` holds
+**37 backups, 173 GiB**, the newest from 2026-11-14. Something was taking them
+twice a day and stopped. They are nobody's reset point and they are not pruned.
+
+---
+
+## 3. The version module is patched, and it has to be
+
+`make-mock-version.py` makes exactly three changes to
+`src/Chainweb/Version/Stoa.hs` in a staged build tree, and refuses to write if
+anything else would change:
+
+| | from | to |
+|---|---|---|
+| `_versionName` | `"stoa"` | `"homunculus"` |
+| `_disablePow` | `False` | `True` |
+| `_versionBootstraps` | node1, node2 | `homunculus.invalid:1789` |
+| **`_versionCode`** | `0x0000_000A` | **unchanged** |
+
+Every other field — fork heights, gas model, graph, block delay, genesis,
+verifier plugins — is asserted identical. The mocknet runs the **same consensus
+rules**; only the name, the miner and the peer list differ.
+
+### Why in place, and not a new version module
+
+`Chainweb.Version.Registry.lookupVersionByCode` short-circuits before it ever
+consults the registry:
+
+```haskell
+| code == _versionCode mainnet   = mainnet
+| code == _versionCode testnet04 = testnet04
+| code == _versionCode stoa      = stoa      -- hardcoded
+```
+
+and `ChainwebVersionCode` sits in every block header's Merkle log
+(`BlockHeader/Internal.hs`, `toLog`), so it determines the block hash. That
+leaves no third option:
+
+- **a new version code** → every header in the clone becomes invalid and genesis
+  no longer matches. The clone is unusable.
+- **a new module with the same code** → the short-circuit still returns the real
+  `stoa`, so `_disablePow` is read off the real version and PoW stays on.
+
+`prop_block_pow` resolves the version from the *header*
+(`b ^. chainwebVersion . versionCheats . disablePow`) — which is exactly why the
+`--disable-pow` CLI flag is inert on stoa, as found during the chainweb 3.2
+test round. The cheat must be compiled into whatever code `0x0000000A`
+resolves to, and that is `stoa` itself.
+
+### Why PoW cannot stay on — measured, not assumed
+
+Chain 0 at height 816,351 carries a target requiring **5.07 × 10¹⁵ hashes per
+block**, about 5 × 10¹⁰ times genesis difficulty. A 16-core CPU at a generous
+100 MH/s needs **~1.6 years per block**, on one of ten chains — and difficulty
+only readjusts after 120 blocks have been mined at that difficulty, so it never
+eases. "Clone the live chain and CPU-mine it" cannot work with PoW on.
+
+With the cheat compiled in, mining goes through
+`Chainweb.Miner.Miners.localTest`, which **hashes nothing**: it sleeps a
+geometrically distributed delay and declares the work solved. With the default
+`MinerCount 10` and the Petersen graph's order 10, the mean is
+
+```
+t = graphOrder / (minerCount × blockDelay) → ~30 s per chain
+```
+
+i.e. **mainnet's own cadence**, which is what makes a measured height advance
+mean something. There is no CLI knob for `_nodeTestMiners`; 10 is the compiled
+default.
+
+### Nothing branches on the network name
+
+Checked 2026-12-09 across `src/`, `node/` and `cwtools/`: no code compares the
+literal string `"stoa"`. The only comparisons are value-level (`v == stoa`),
+which survive a rename because they compare the same Haskell value — including
+`Pact/Backend/Compaction.hs:675`, which keeps Stoa's 1000-block compaction
+margin.
+
+On the contract side the same premise was checked by the Ouronet half: the only
+occurrence of the network string in `coin.pact` or `01_UNITY.pact` is a `format`
+message about allocations. And per `DEPLOY.md`, *"the module hash is computed
+over the `(module …)` form, not the transaction"* — so the rename moves no
+module hash, and the `05 → 06` dot-pin result transfers to mainnet unchanged.
+
+**If a module ever does branch on the network name, this premise is gone and
+this document is wrong until it is fixed.**
+
+---
+
+## 4. Isolation — three independent barriers
+
+1. **The name differs.** The API path becomes
+   `/chainweb/0.0/homunculus/...`, so a real node 404s every request; and
+   `preInsertSingle` (`Chainweb/Chainweb.hs:306`) rejects any transaction whose
+   `networkId` is not the node's own version name, at `/send` **and** at mempool
+   gossip. The two networks cannot exchange a cut or a transaction.
+2. **PoW is off.** Blocks mined here carry no valid proof of work, so mainnet
+   rejects them at block validation. Even a leaked block cannot be accepted.
+3. **The binary cannot run mainnet at all.** No version is named `stoa` in it,
+   so `findKnownVersion "stoa"` fails and `chainweb-node` exits at startup. A
+   Homunculus image deployed to a fleet host dies immediately instead of
+   diverging silently.
+
+On top of that the container publishes **only** the service port, bound to
+`127.0.0.1`; the P2P port is not published at all, bootstrap discovery is off
+(`IGNORE_BOOTSTRAP_NODES=true`), the bootstrap address is an RFC 2606
+`.invalid` name that can never resolve, and `BOOTSTRAP_REACHABILITY=0` is
+required so the node does not refuse to start over an unreachable peer it is
+never meant to reach.
+
+---
+
+## 5. Pointing OuronetUI at it
+
+OuronetUI already has the mechanism: **Settings → ⚡ Kadena Override**. Its
+`network` field is a free-form string (`src/lib/kadena-override.ts:18`), not an
+enum, and it builds URLs as `{host}/chainweb/0.0/{network}/chain/{n}/pact`. So:
+
+```
+host    http://127.0.0.1:19848
+network homunculus
+```
+
+The service port is bound to loopback, so from a workstation open a tunnel
+first:
+
+```powershell
+ssh -N -L 19848:127.0.0.1:19848 ancientintel
+```
+
+Chainweb's service API sends CORS headers (`chainwebCors`, `simpleCorsResourcePolicy`
+with `simpleHeaders`), so a browser app can call it cross-origin.
+
+### ⚠ The gas cap will bite
+
+`kadena-override.ts` defines `KADENA_OVERRIDE_GAS_CAP = 150_000` and
+`clampGasForOverride` applies `Math.min(gasLimit, 150_000)` — **silently**.
+
+`DEPLOY.md` puts `02`'s cost at **~126 K exec + ~393 size**. That fits under
+150 K with about 19% headroom, so it will probably pass — but:
+
+- if the real mainnet send declares a gas limit above 150 K, the mocknet run
+  executes under a **different** limit than mainnet will. That is an untested
+  difference, and the canon requires every difference to be enumerated rather
+  than trusted.
+- there is no warning when the clamp fires. A gas-exhaustion failure on `02`
+  would look like a contract problem.
+
+Either raise the cap for this mode in OuronetUI, or record the declared gas
+limit for every one of the six transactions in `MOCKNET-SIGNOFF.md` and confirm
+it is the same number on both networks.
+
+Note also that in override mode OuronetUI disables everything except **Execute
+Code** and the Codex, and the gas payer must be your own key (there is no gas
+station on a mock network, same as on Kadena). Execute Code is the surface for
+these six sends.
+
+---
+
+## 6. Observing — what counts as evidence
+
+Run `watch` **before** deploying anything. A chain that was already stuck tells
+you nothing about your round, and "it stopped" is the verdict you are looking
+for.
+
+```bash
+/Homunculus/bin/homunculus.sh watch          # 90s window, two samples
+```
+
+The only evidence of liveness is a height that **moves**. A halted chain serves
+`/local` perfectly well from its last block, so every other figure reads healthy
+on a dead chain. `watch` takes two samples 90 s apart — longer than the 30 s
+block delay, because a window shorter than the block time reports healthy chains
+as stalled.
+
+`logs --bad` greps for the signatures that matter: `hash not blessed`,
+`Key not found in object`, `Upgrade transaction failed`, `CoinbaseFailure`,
+`row not found`, `ModuleAdminNotAcquired`, `Cannot find module`.
+
+Liveness is **observation 1 only**. Correctness past the gate is a separate
+observation and belongs to the Ouronet tools:
+
+```bash
+python3 REPL/tools/_unitylive.py --node http://127.0.0.1:19848 --network homunculus ...
+python3 REPL/tools/_vaultsweep.py --node http://127.0.0.1:19848 --network homunculus
+```
+
+Remember the network name goes in **two** places for every read — the URL path
+segment and the `networkId` inside the command. Getting one wrong gives a 404 or
+a rejected command, which during this test reads like a broken contract rather
+than a misaddressed request.
+
+Hand back `MOCKNET-SIGNOFF.md` (`_mocknet.py --template Deploy/PureV69`), then
+`_mocknet.py --presend Deploy/PureV69` must print **"Clear to send"**.
+
+---
+
+## 7. An explorer
+
+Not built yet. Two routes, in order of preference:
+
+1. **`websites/Ouroscan`** in the OuroborosNetwork repo — your own explorer. If
+   its node endpoint and network id are configurable the way OuronetUI's
+   override is, this is a configuration change rather than a deployment.
+2. **`chainweb-data` + `block-explorer`** — needs Postgres. A full backfill of
+   816 k blocks × 10 chains is not worth it, but backfill is not required:
+   chainweb-data's listen path indexes from the current tip forward, which is
+   exactly the window the test cares about. That makes the explorer cheap —
+   contrary to the assumption that cloning the index would take a long time.
+
+Neither is needed for the green light. `watch` plus `_unitylive.py` answer both
+observations; an explorer makes them pleasant to look at.

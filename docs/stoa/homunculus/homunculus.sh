@@ -1,0 +1,468 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Homunculus — clone the live StoaChain into an isolated mocknet, one command.
+# =============================================================================
+#
+# Purpose: prove that a `coin` module deploy does not halt block production, and
+# that gated behaviour fires correctly at its target height, against THE REAL
+# ROWS — before any of it touches mainnet.
+#
+#   homunculus doctor     preflight: source node, disk, ports, image, snapshot
+#   homunculus clone      live backup -> pristine snapshot (node stays up)
+#   homunculus build      build the mocknet image (patched version module)
+#   homunculus up         start the node on a working copy of the snapshot
+#   homunculus status     per-chain heights, one sample
+#   homunculus watch      TWO samples -> liveness verdict (the real check)
+#   homunculus logs       tail; `logs --bad` greps the known halt signatures
+#   homunculus reset      restore the working copy from the snapshot, restart
+#   homunculus down       stop and remove the container
+#   homunculus nuke       down + delete the working copy (keeps the snapshot)
+#   homunculus all        doctor -> clone -> build -> up -> watch   (the button)
+#
+# Read docs/stoa/homunculus/README.md before the first run. The version-module
+# patch and the reasoning behind it live in make-mock-version.py.
+#
+# Config: $HOM_ROOT/homunculus.env, or the environment. Defaults below.
+# =============================================================================
+
+set -euo pipefail
+
+HOM_ROOT="${HOM_ROOT:-/Homunculus}"
+[[ -f "${HOM_ROOT}/homunculus.env" ]] && . "${HOM_ROOT}/homunculus.env"
+
+# --- what we clone FROM (a live fleet node on this host) ---------------------
+SRC_CONTAINER="${SRC_CONTAINER:-stoa-node-slave-002}"
+SRC_SERVICE="${SRC_SERVICE:-http://127.0.0.1:18486}"
+SRC_NETWORK="${SRC_NETWORK:-stoa}"
+SRC_DATA="${SRC_DATA:-/StoaNode-slave-002/data}"
+
+# --- the mocknet ------------------------------------------------------------
+HOM_NETWORK="${HOM_NETWORK:-homunculus}"
+HOM_IMAGE="${HOM_IMAGE:-stoa-node-homunculus:local}"
+HOM_CONTAINER="${HOM_CONTAINER:-homunculus-node}"
+HOM_DOCKER_NET="${HOM_DOCKER_NET:-homunculus-net}"
+# Bound to loopback by default. Reach it from elsewhere with an SSH tunnel:
+#   ssh -N -L 19848:127.0.0.1:19848 ancientintel
+# Set HOM_SERVICE_BIND=0.0.0.0 only if you accept an open, unauthenticated
+# node API on this host's public interface.
+HOM_SERVICE_BIND="${HOM_SERVICE_BIND:-127.0.0.1}"
+HOM_SERVICE_PORT="${HOM_SERVICE_PORT:-19848}"
+HOM_MINING_PUBKEY="${HOM_MINING_PUBKEY:-}"
+
+# --- build ------------------------------------------------------------------
+SRC_TREE="${SRC_TREE:-/home/ancientbox/stoa-build}"
+BUILD_DIR="${BUILD_DIR:-${HOM_ROOT}/build}"
+
+SNAPSHOT="${HOM_ROOT}/snapshot"
+RUN="${HOM_ROOT}/run"
+MANIFEST="${HOM_ROOT}/manifest.txt"
+KEEP_BACKUP="${KEEP_BACKUP:-false}"
+
+HOM_URL="http://127.0.0.1:${HOM_SERVICE_PORT}"
+HOM_BASE="${HOM_URL}/chainweb/0.0/${HOM_NETWORK}"
+
+# Signatures of the failure this whole exercise exists to catch.
+BAD_PATTERNS='hash not blessed|Key not found in object|Upgrade transaction failed|CoinbaseFailure|coinbase.*fail|row not found|ModuleAdminNotAcquired|Cannot find module'
+
+# =============================================================================
+# plumbing
+# =============================================================================
+
+c_red=$'\033[31m'; c_grn=$'\033[32m'; c_yel=$'\033[33m'; c_dim=$'\033[2m'; c_off=$'\033[0m'
+say()  { printf '%s\n' "$*"; }
+ok()   { printf '%s  OK %s %s\n' "$c_grn" "$c_off" "$*"; }
+warn() { printf '%s WARN%s %s\n' "$c_yel" "$c_off" "$*"; }
+bad()  { printf '%s FAIL%s %s\n' "$c_red" "$c_off" "$*"; }
+die()  { bad "$*"; exit 1; }
+hdr()  { printf '\n%s== %s ==%s\n' "$c_dim" "$*" "$c_off"; }
+
+need() { command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"; }
+
+# heights per chain from a cut, as "chain height" lines
+cut_heights() {
+    local base="$1"
+    curl -sS --max-time 15 "${base}/cut" 2>/dev/null | python3 -c '
+import json,sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+h = d.get("hashes", {})
+for cid in sorted(h, key=lambda x: int(x)):
+    print(cid, h[cid]["height"])
+'
+}
+
+require_up() {
+    docker ps --format '{{.Names}}' | grep -qx "$HOM_CONTAINER" \
+        || die "$HOM_CONTAINER is not running (homunculus up)"
+}
+
+# =============================================================================
+# doctor
+# =============================================================================
+
+cmd_doctor() {
+    local rc=0
+    need curl; need python3; need docker
+
+    hdr "source node"
+    if docker ps --format '{{.Names}}' | grep -qx "$SRC_CONTAINER"; then
+        ok "$SRC_CONTAINER is running"
+    else
+        bad "$SRC_CONTAINER is not running"; rc=1
+    fi
+    local src_cut; src_cut=$(cut_heights "${SRC_SERVICE}/chainweb/0.0/${SRC_NETWORK}" || true)
+    if [[ -n "$src_cut" ]]; then
+        ok "service API answers; chain 0 height $(awk '$1==0{print $2}' <<<"$src_cut")"
+    else
+        bad "no cut from ${SRC_SERVICE}/chainweb/0.0/${SRC_NETWORK}"; rc=1
+    fi
+    if docker inspect "$SRC_CONTAINER" --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null \
+         | grep -qx 'ENABLE_BACKUP_API=true'; then
+        ok "backup API enabled on the source node"
+    else
+        bad "ENABLE_BACKUP_API is not true on $SRC_CONTAINER — clone cannot run"; rc=1
+    fi
+    [[ -d "$SRC_DATA/0" ]] && ok "source data dir readable: $SRC_DATA/0" \
+                           || { bad "cannot read $SRC_DATA/0"; rc=1; }
+
+    hdr "disk"
+    local avail_k live_k
+    avail_k=$(df -Pk "$(dirname "$HOM_ROOT")" | awk 'NR==2{print $4}')
+    live_k=$(sudo du -sk "$SRC_DATA/0" 2>/dev/null | awk '{print $1}')
+    say "live db        : $(( live_k / 1024 )) MiB"
+    say "free on target : $(( avail_k / 1024 / 1024 )) GiB"
+    # snapshot + working copy = two copies
+    if (( avail_k > live_k * 3 )); then ok "room for a snapshot and a working copy"
+    else bad "not enough free space for two copies of the database"; rc=1; fi
+    local bk_k; bk_k=$(sudo du -sk "$SRC_DATA/backups" 2>/dev/null | awk '{print $1}' || echo 0)
+    (( bk_k > 50 * 1024 * 1024 )) && \
+        warn "$(( bk_k / 1024 / 1024 )) GiB of old backups in $SRC_DATA/backups — consider pruning"
+
+    hdr "mocknet"
+    if docker image inspect "$HOM_IMAGE" >/dev/null 2>&1; then
+        ok "image present: $HOM_IMAGE"
+    else
+        warn "image missing: $HOM_IMAGE  (homunculus build)"
+    fi
+    [[ -d "$SNAPSHOT/0" ]] && ok "snapshot present: $SNAPSHOT" \
+                           || warn "no snapshot yet (homunculus clone)"
+    if ss -ltn 2>/dev/null | grep -q ":${HOM_SERVICE_PORT}\b"; then
+        docker ps --format '{{.Names}}' | grep -qx "$HOM_CONTAINER" \
+            && ok "port ${HOM_SERVICE_PORT} held by $HOM_CONTAINER" \
+            || { bad "port ${HOM_SERVICE_PORT} is already in use by something else"; rc=1; }
+    else
+        ok "port ${HOM_SERVICE_PORT} free"
+    fi
+    [[ -n "$HOM_MINING_PUBKEY" ]] && ok "mining pubkey set" \
+        || { bad "HOM_MINING_PUBKEY is unset — the node cannot mine (see README)"; rc=1; }
+    [[ -d "$SRC_TREE/src/Chainweb/Version" ]] && ok "build tree: $SRC_TREE" \
+        || warn "no build tree at $SRC_TREE (needed only by: homunculus build)"
+
+    hdr "verdict"
+    (( rc == 0 )) && ok "ready" || bad "not ready — fix the FAIL lines above"
+    return $rc
+}
+
+# =============================================================================
+# clone
+# =============================================================================
+
+cmd_clone() {
+    local base="${SRC_SERVICE}/chainweb/0.0/${SRC_NETWORK}"
+
+    hdr "pre-clone height (recorded for the sign-off)"
+    local before; before=$(cut_heights "$base") || die "source node not answering"
+    say "$before" | sed 's/^/    chain /'
+
+    hdr "requesting a live backup"
+    # NOTE: ?backupPact is MANDATORY. Without it only rocksDb is checkpointed and
+    # the clone has no Pact state at all.
+    local id
+    id=$(curl -sS --max-time 60 -X POST "${base}/make-backup?backupPact") \
+        || die "make-backup failed"
+    id=$(tr -dc '0-9' <<<"$id")
+    [[ -n "$id" ]] || die "make-backup returned no identifier"
+    local bdir="${SRC_DATA}/backups/${id}"
+    ok "backup id $id -> $bdir"
+
+    hdr "waiting for backup-done"
+    # The node writes "backup-done" to <backup>/status on success. On failure it
+    # writes "backup-failed" to <backup>/0/status -- a DIFFERENT path (upstream
+    # bug), so <backup>/status would sit at backup-in-progress forever. Watch
+    # both, and time out regardless.
+    local waited=0 step=5 limit="${CLONE_TIMEOUT:-1800}" st=""
+    while (( waited < limit )); do
+        st=$(sudo cat "${bdir}/status" 2>/dev/null || true)
+        [[ "$st" == "backup-done" ]] && break
+        if [[ "$(sudo cat "${bdir}/0/status" 2>/dev/null || true)" == "backup-failed" ]]; then
+            die "the node reported backup-failed (see its logs)"
+        fi
+        printf '\r    %ss  status=%s   ' "$waited" "${st:-<none>}"
+        sleep "$step"; waited=$(( waited + step ))
+    done
+    printf '\r'
+    [[ "$st" == "backup-done" ]] || die "backup did not finish within ${limit}s (status=${st:-<none>})"
+    ok "backup complete after ${waited}s"
+
+    hdr "copying to a pristine snapshot"
+    # An explicit copy, not the checkpoint itself: RocksDB checkpoints HARDLINK
+    # immutable SST files back into the live database. Running a miner directly
+    # on those links is safe in principle, but a real copy means (a) the live
+    # node is untouchable by anything we do, and (b) the snapshot can be re-used
+    # to reset the mocknet instantly between test runs.
+    sudo rm -rf "${SNAPSHOT}.new"
+    sudo mkdir -p "${SNAPSHOT}.new"
+    sudo cp -a "${bdir}/0" "${SNAPSHOT}.new/0"
+    sudo rm -rf "$SNAPSHOT"
+    sudo mv "${SNAPSHOT}.new" "$SNAPSHOT"
+    ok "snapshot at $SNAPSHOT ($(sudo du -sh "$SNAPSHOT" | awk '{print $1}'))"
+
+    if [[ "$KEEP_BACKUP" == "true" ]]; then
+        warn "keeping $bdir (KEEP_BACKUP=true) — it hardlinks into the live db"
+    else
+        sudo rm -rf "$bdir"
+        ok "removed the intermediate backup"
+    fi
+
+    {
+        echo "cloned_at      : $(date -Is)"
+        echo "source_node    : $SRC_CONTAINER ($SRC_NETWORK)"
+        echo "backup_id      : $id"
+        echo "mock_network   : $HOM_NETWORK"
+        echo "heights_at_clone:"
+        say "$before" | sed 's/^/    chain /'
+    } | sudo tee "$MANIFEST" >/dev/null
+    ok "manifest written to $MANIFEST"
+}
+
+# =============================================================================
+# build
+# =============================================================================
+
+cmd_build() {
+    [[ -d "$SRC_TREE/src/Chainweb/Version" ]] || die "no build tree at $SRC_TREE"
+    local here; here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    local patcher="${here}/make-mock-version.py"
+    [[ -f "$patcher" ]] || die "make-mock-version.py not found next to this script"
+
+    hdr "staging a build tree"
+    sudo rm -rf "$BUILD_DIR"
+    mkdir -p "$BUILD_DIR"
+    # dist-newstyle is a local cabal cache and is not part of the build context
+    tar -C "$SRC_TREE" --exclude=dist-newstyle --exclude=.git -cf - . \
+        | tar -C "$BUILD_DIR" -xf -
+    ok "staged $(du -sh --exclude=dist-newstyle "$BUILD_DIR" | awk '{print $1}') at $BUILD_DIR"
+    # Provenance: a sign-off has to be able to say exactly what was built.
+    local tree_sha
+    tree_sha=$(cd "$BUILD_DIR" && find src node cwtools libs -type f -name '*.hs' \
+                 -exec sha256sum {} + | sort | sha256sum | cut -c1-16)
+    ok "source digest (haskell sources): $tree_sha"
+
+    hdr "patching the version module"
+    python3 "$patcher" --file "$BUILD_DIR/src/Chainweb/Version/Stoa.hs" \
+                       --network "$HOM_NETWORK"
+
+    hdr "docker build (this is the long part)"
+    say "${c_dim}target stoa-node; the dependency layers come from the buildx cache${c_off}"
+    docker build "$BUILD_DIR" \
+        --target stoa-node \
+        -t "$HOM_IMAGE" \
+        --build-arg "STOA_VERSION=${HOM_NETWORK}-mocknet" \
+        --build-arg "STOA_REVISION=${tree_sha}" \
+        --label "com.stoachain.homunculus.network=${HOM_NETWORK}" \
+        --label "com.stoachain.homunculus.pow=disabled" \
+        --label "com.stoachain.homunculus.source=${tree_sha}"
+    ok "built $HOM_IMAGE"
+    warn "this image CANNOT run the real network: no version is named 'stoa',"
+    warn "so chainweb-node exits at startup. That is deliberate."
+}
+
+# =============================================================================
+# up / down / reset
+# =============================================================================
+
+cmd_up() {
+    [[ -d "$SNAPSHOT/0" ]] || die "no snapshot — run: homunculus clone"
+    docker image inspect "$HOM_IMAGE" >/dev/null 2>&1 || die "no image — run: homunculus build"
+    [[ -n "$HOM_MINING_PUBKEY" ]] || die "HOM_MINING_PUBKEY is unset"
+
+    docker rm -f "$HOM_CONTAINER" >/dev/null 2>&1 || true
+
+    hdr "working copy from snapshot"
+    sudo rm -rf "$RUN"
+    sudo mkdir -p "$RUN"
+    sudo cp -a "${SNAPSHOT}/0" "${RUN}/0"
+    ok "$RUN ($(sudo du -sh "$RUN" | awk '{print $1}'))"
+
+    docker network inspect "$HOM_DOCKER_NET" >/dev/null 2>&1 \
+        || docker network create "$HOM_DOCKER_NET" >/dev/null
+
+    hdr "starting the mocknet node"
+    # Isolation, in order of strength:
+    #   1. the version NAME differs -> real nodes 404 us and our mempool rejects
+    #      any transaction carrying networkId "stoa"
+    #   2. PoW is compiled OFF -> blocks mined here are invalid on mainnet
+    #   3. the P2P port is NOT published, bootstraps point at .invalid, and
+    #      bootstrap discovery is off -> no inbound, nothing to dial
+    docker run -d \
+        --name "$HOM_CONTAINER" \
+        --network "$HOM_DOCKER_NET" \
+        --restart unless-stopped \
+        --ulimit nofile=65536:65536 \
+        -p "${HOM_SERVICE_BIND}:${HOM_SERVICE_PORT}:1848" \
+        -v "${RUN}:/data" \
+        -e "CHAINWEB_VERSION=${HOM_NETWORK}" \
+        -e "CLUSTER_ID=homunculus" \
+        -e "P2P_HOSTNAME=${HOM_NETWORK}.invalid" \
+        -e "P2P_PORT=1789" \
+        -e "SERVICE_PORT=1848" \
+        -e "SERVICE_INTERFACE=0.0.0.0" \
+        -e "IGNORE_BOOTSTRAP_NODES=true" \
+        -e "BOOTSTRAP_REACHABILITY=0" \
+        -e "ENABLE_MEMPOOL_P2P=false" \
+        -e "ENABLE_NODE_MINING=true" \
+        -e "NODE_MINING_PUBKEY=${HOM_MINING_PUBKEY}" \
+        -e "ALLOW_READS_IN_LOCAL=true" \
+        -e "FULL_HISTORIC_PACT_STATE=true" \
+        -e "ENABLE_BACKUP_API=false" \
+        -e "BLOCK_GAS_LIMIT=2000000" \
+        "$HOM_IMAGE" >/dev/null
+    ok "container $HOM_CONTAINER started"
+
+    hdr "waiting for the service API"
+    local waited=0
+    while (( waited < 300 )); do
+        if cut_heights "$HOM_BASE" >/dev/null 2>&1; then
+            ok "answering after ${waited}s"
+            say ""
+            say "  node URL : ${HOM_URL}"
+            say "  network  : ${HOM_NETWORK}"
+            say "  pact base: ${HOM_BASE}/chain/<c>/pact"
+            [[ "$HOM_SERVICE_BIND" == "127.0.0.1" ]] && \
+              say "  ${c_dim}reach it from your workstation:  ssh -N -L ${HOM_SERVICE_PORT}:127.0.0.1:${HOM_SERVICE_PORT} ancientintel${c_off}"
+            return 0
+        fi
+        printf '\r    %ss ' "$waited"; sleep 5; waited=$(( waited + 5 ))
+    done
+    printf '\r'
+    bad "no answer after ${waited}s — check: homunculus logs"
+    return 1
+}
+
+cmd_down()  { docker rm -f "$HOM_CONTAINER" >/dev/null 2>&1 && ok "stopped" || warn "not running"; }
+cmd_nuke()  { cmd_down; sudo rm -rf "$RUN"; ok "working copy deleted (snapshot kept)"; }
+cmd_reset() {
+    hdr "resetting to the pristine snapshot"
+    cmd_down
+    cmd_up
+}
+
+# =============================================================================
+# observation
+# =============================================================================
+
+cmd_status() {
+    require_up
+    hdr "heights"
+    local h; h=$(cut_heights "$HOM_BASE") || die "no cut from $HOM_BASE"
+    say "$h" | awk '{printf "    chain %-2s  %s\n", $1, $2}'
+    say ""
+    say "    min $(awk '{print $2}' <<<"$h" | sort -n | head -1)   max $(awk '{print $2}' <<<"$h" | sort -n | tail -1)"
+}
+
+# The only evidence of liveness is a height that MOVES. A halted chain serves
+# /local perfectly well from its last block, so every other figure reads healthy
+# on a dead chain. Two samples, separated by more than one block time.
+cmd_watch() {
+    require_up
+    local gap="${1:-${WATCH_GAP:-90}}"
+    hdr "sample 1"
+    local a; a=$(cut_heights "$HOM_BASE") || die "no cut"
+    say "$a" | awk '{printf "    chain %-2s  %s\n", $1, $2}'
+    say ""
+    say "waiting ${gap}s (block delay is 30s per chain; a window shorter than"
+    say "that reports healthy chains as stalled)"
+    sleep "$gap"
+    hdr "sample 2"
+    local b; b=$(cut_heights "$HOM_BASE") || die "no cut"
+    say "$b" | awk '{printf "    chain %-2s  %s\n", $1, $2}'
+
+    hdr "liveness verdict"
+    local stalled=0
+    while read -r cid h1; do
+        local h2; h2=$(awk -v c="$cid" '$1==c{print $2}' <<<"$b")
+        if (( h2 > h1 )); then
+            ok "chain $cid  $h1 -> $h2  (+$(( h2 - h1 )))"
+        else
+            bad "chain $cid  $h1 -> $h2  NOT ADVANCING"
+            stalled=$(( stalled + 1 ))
+        fi
+    done <<<"$a"
+
+    say ""
+    if (( stalled == 0 )); then
+        ok "all ten chains advanced — observation 1 holds for this window"
+        say "${c_dim}This is liveness only. Correctness past the gate is a separate"
+        say "observation: _unitylive.py against --node ${HOM_URL} --network ${HOM_NETWORK}${c_off}"
+    else
+        bad "${stalled} chain(s) did not advance — NOTHING SHIPS"
+        say "look for a cause:  homunculus logs --bad"
+        return 1
+    fi
+}
+
+cmd_logs() {
+    if [[ "${1:-}" == "--bad" ]]; then
+        hdr "known halt signatures in the node log"
+        if docker logs "$HOM_CONTAINER" 2>&1 | grep -nEi "$BAD_PATTERNS" | tail -40; then
+            say ""
+            warn "matches above — read them before trusting any height"
+        else
+            ok "none of the known halt signatures present"
+        fi
+    else
+        docker logs -f --tail "${1:-100}" "$HOM_CONTAINER"
+    fi
+}
+
+# =============================================================================
+# the button
+# =============================================================================
+
+cmd_all() {
+    cmd_doctor || die "preflight failed"
+    docker image inspect "$HOM_IMAGE" >/dev/null 2>&1 || cmd_build
+    cmd_clone
+    cmd_up
+    hdr "proving the node mines BEFORE anything is deployed"
+    say "A chain that was already stuck tells you nothing about your round."
+    cmd_watch
+    hdr "ready"
+    say "Point OuronetUI's Kadena Override at:"
+    say "    host    ${HOM_URL}"
+    say "    network ${HOM_NETWORK}"
+    say ""
+    say "Then send Deploy/PureV69 in order 01..06, and re-run:  homunculus watch"
+}
+
+# =============================================================================
+
+case "${1:-}" in
+    doctor)  shift; cmd_doctor "$@" ;;
+    clone)   shift; cmd_clone  "$@" ;;
+    build)   shift; cmd_build  "$@" ;;
+    up)      shift; cmd_up     "$@" ;;
+    down)    shift; cmd_down   "$@" ;;
+    nuke)    shift; cmd_nuke   "$@" ;;
+    reset)   shift; cmd_reset  "$@" ;;
+    status)  shift; cmd_status "$@" ;;
+    watch)   shift; cmd_watch  "$@" ;;
+    logs)    shift; cmd_logs   "$@" ;;
+    all)     shift; cmd_all    "$@" ;;
+    env)     set | grep -E '^(HOM_|SRC_|BUILD_DIR|SNAPSHOT|RUN)' | sort ;;
+    ""|-h|--help|help)
+        sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+    *) die "unknown command: $1  (try: homunculus help)" ;;
+esac
