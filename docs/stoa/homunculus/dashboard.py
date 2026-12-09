@@ -1,0 +1,586 @@
+#!/usr/bin/env python3
+"""
+Homunculus dashboard — a localhost control panel for the StoaChain mocknet.
+
+Shows the real nodes running on this machine, the state of the Homunculus
+mocknet, and gives you the buttons that drive `homunculus.sh`: clone the live
+chain, start the mocknet from the cloned height, reset it to the snapshot, stop
+it.
+
+    python3 dashboard.py                  # http://127.0.0.1:19850
+    python3 dashboard.py --port 19850
+
+It is BOUND TO LOOPBACK and has no authentication, because it executes
+privileged operations (docker, sudo cp of node databases). Reach it from a
+workstation with a tunnel, never by binding it to a public interface:
+
+    ssh -N -L 19850:127.0.0.1:19850 ancientintel
+
+Only a fixed set of `homunculus.sh` subcommands can be invoked; nothing takes a
+command string from the request. Stdlib only -- no install step.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HOM_ROOT = Path(os.environ.get("HOM_ROOT", "/Homunculus"))
+HOM_SH = os.environ.get("HOM_SH", str(HOM_ROOT / "bin" / "homunculus.sh"))
+JOBS_DIR = HOM_ROOT / "jobs"
+
+# Long-running actions only. Read-only commands are done inline below rather
+# than shelled out, so this list is exactly "things that change state".
+ALLOWED_ACTIONS = {
+    "clone": ["clone"],
+    "up": ["up"],
+    "reset": ["reset"],
+    "down": ["down"],
+    "build": ["build"],
+}
+
+_jobs: dict[str, dict] = {}
+_jobs_lock = threading.Lock()
+
+
+# --------------------------------------------------------------------------- #
+# helpers
+# --------------------------------------------------------------------------- #
+
+def sh(cmd: list[str], timeout: int = 20) -> str:
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=timeout).stdout.strip()
+    except Exception:
+        return ""
+
+
+def env_file() -> dict[str, str]:
+    """Read /Homunculus/homunculus.env so the dashboard and the script agree."""
+    out: dict[str, str] = {}
+    f = HOM_ROOT / "homunculus.env"
+    if f.is_file():
+        for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                out[k.strip()] = v.strip()
+    return out
+
+
+def cut(base: str, timeout: float = 6.0) -> dict | None:
+    try:
+        with urllib.request.urlopen(base.rstrip("/") + "/cut", timeout=timeout) as r:
+            return json.loads(r.read().decode())
+    except Exception:
+        return None
+
+
+def heights(c: dict | None) -> dict[int, int]:
+    if not c:
+        return {}
+    return {int(k): v["height"] for k, v in c.get("hashes", {}).items()}
+
+
+def container_rows() -> list[dict]:
+    """Every chainweb-ish container on this host, with its service port."""
+    fmt = "{{.Names}}\t{{.Image}}\t{{.Status}}"
+    raw = sh(["docker", "ps", "-a", "--format", fmt])
+    rows = []
+    for line in raw.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 3:
+            continue
+        name, image, status = parts
+        if not re.search(r"stoa|chainweb|kadena|homunculus", f"{name} {image}", re.I):
+            continue
+        envs = sh(["docker", "inspect", name, "--format",
+                   "{{range .Config.Env}}{{println .}}{{end}}"])
+        ev = dict(l.split("=", 1) for l in envs.splitlines() if "=" in l)
+        network = ev.get("CHAINWEB_VERSION", "")
+        svc = ev.get("SERVICE_PORT", "")
+        # The host port the service API is published on, if any.
+        host_port = ""
+        for pl in sh(["docker", "port", name]).splitlines():
+            m = re.search(r":(\d+)$", pl.strip())
+            if m and svc and pl.startswith(svc):
+                host_port = m.group(1)
+                break
+        if not host_port:
+            for pl in sh(["docker", "port", name]).splitlines():
+                m = re.search(r":(\d+)$", pl.strip())
+                if m:
+                    host_port = m.group(1)
+        rows.append({
+            "name": name, "image": image, "status": status,
+            "network": network, "port": host_port,
+            "mock": name == MOCK_NAME,
+        })
+    rows.sort(key=lambda r: (not r["mock"], r["name"]))
+    return rows
+
+
+
+# A container's own CHAINWEB_VERSION is the cheapest answer, but the upstream
+# kadena image does not set it, so fall back to asking the node which network
+# it serves: the version name is a path segment, and only the right one answers.
+CANDIDATE_NETWORKS = ("mainnet01", "testnet04", "stoa", "development",
+                      "recap-development")
+
+
+def probe_heights(rows: list[dict]) -> None:
+    """Resolve each row's network (if unknown) and heights, by asking the node."""
+    def one(r: dict) -> None:
+        r["heights"] = {}
+        if "Up" not in r["status"]:
+            return
+        ports = list(dict.fromkeys(
+            re.findall(r":(\d+)$", sh(["docker", "port", r["name"]]), re.M)))
+        nets = [r["network"]] if r["network"] else [
+            n for n in CANDIDATE_NETWORKS if n != MOCK_NETWORK]
+        for p in ports:
+            for net in nets:
+                h = heights(cut(f"http://127.0.0.1:{p}/chainweb/0.0/{net}",
+                                timeout=4.0))
+                if h:
+                    r["heights"] = h
+                    r["network"] = net
+                    r["probed_port"] = p
+                    return
+        # Answered nothing on any port: not a chainweb node (a proxy, say).
+        if not r["network"]:
+            r["not_a_node"] = True
+
+    ts = [threading.Thread(target=one, args=(r,)) for r in rows]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(timeout=12)
+
+
+def manifest() -> dict:
+    """The clone manifest written by `homunculus.sh clone`."""
+    f = HOM_ROOT / "manifest.txt"
+    out: dict = {"present": False}
+    if not f.is_file():
+        return out
+    txt = f.read_text(encoding="utf-8", errors="replace")
+    out["present"] = True
+    out["raw"] = txt
+    for key in ("cloned_at", "source_node", "backup_id", "mock_network"):
+        m = re.search(rf"^{key}\s*:\s*(.+)$", txt, re.M)
+        if m:
+            out[key] = m.group(1).strip()
+    hs = {int(c): int(h) for c, h in re.findall(r"chain (\d+) (\d+)", txt)}
+    if hs:
+        out["clone_heights"] = hs
+        out["clone_min"] = min(hs.values())
+    return out
+
+
+def du(path: Path) -> str:
+    if not path.exists():
+        return ""
+    return (sh(["sudo", "du", "-sh", str(path)], timeout=60).split() or [""])[0]
+
+
+# --------------------------------------------------------------------------- #
+# jobs
+# --------------------------------------------------------------------------- #
+
+def start_job(action: str) -> str:
+    argv = ALLOWED_ACTIONS[action]
+    jid = uuid.uuid4().hex[:12]
+    JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    log = JOBS_DIR / f"{jid}.log"
+    with _jobs_lock:
+        _jobs[jid] = {"id": jid, "action": action, "state": "running",
+                      "started": time.time(), "log": str(log), "rc": None}
+
+    def run() -> None:
+        with open(log, "w", encoding="utf-8") as fh:
+            fh.write(f"$ homunculus.sh {' '.join(argv)}\n\n")
+            fh.flush()
+            try:
+                p = subprocess.Popen(["bash", HOM_SH, *argv],
+                                     stdout=fh, stderr=subprocess.STDOUT)
+                rc = p.wait()
+            except Exception as e:                      # noqa: BLE001
+                fh.write(f"\nfailed to launch: {e}\n")
+                rc = 127
+        with _jobs_lock:
+            _jobs[jid]["state"] = "done" if rc == 0 else "failed"
+            _jobs[jid]["rc"] = rc
+
+    threading.Thread(target=run, daemon=True).start()
+    return jid
+
+
+def job_view(jid: str) -> dict:
+    with _jobs_lock:
+        j = dict(_jobs.get(jid) or {})
+    if not j:
+        return {"error": "no such job"}
+    try:
+        txt = Path(j["log"]).read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        txt = ""
+    # strip ANSI so the browser shows plain text
+    j["output"] = re.sub(r"\x1b\[[0-9;]*m", "", txt)[-20000:]
+    return j
+
+
+def any_job_running() -> str | None:
+    with _jobs_lock:
+        for j in _jobs.values():
+            if j["state"] == "running":
+                return j["id"]
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# status
+# --------------------------------------------------------------------------- #
+
+def status() -> dict:
+    cfg = env_file()
+    rows = container_rows()
+    probe_heights(rows)
+    mock = next((r for r in rows if r["mock"]), None)
+    man = manifest()
+
+    mock_heights = (mock or {}).get("heights", {})
+    progress = None
+    if mock_heights and man.get("clone_heights"):
+        mined = sum(max(0, mock_heights.get(c, 0) - h)
+                    for c, h in man["clone_heights"].items())
+        progress = {"blocks_mined_since_clone": mined,
+                    "min_height": min(mock_heights.values()),
+                    "max_height": max(mock_heights.values())}
+
+    image = sh(["docker", "image", "inspect", MOCK_IMAGE,
+                "--format", "{{.Created}}"])
+    return {
+        "now": time.time(),
+        "network": MOCK_NETWORK,
+        "mock_url": f"http://127.0.0.1:{MOCK_PORT}",
+        "pact_base": f"http://127.0.0.1:{MOCK_PORT}/chainweb/0.0/{MOCK_NETWORK}",
+        "image": {"name": MOCK_IMAGE, "created": image, "present": bool(image)},
+        "snapshot": {"present": (HOM_ROOT / "snapshot" / "0").is_dir(),
+                     "size": du(HOM_ROOT / "snapshot")},
+        "run": {"present": (HOM_ROOT / "run" / "0").is_dir()},
+        "manifest": man,
+        "nodes": rows,
+        "mock": mock,
+        "progress": progress,
+        "busy": any_job_running(),
+        "source": {"container": cfg.get("SRC_CONTAINER", ""),
+                   "network": cfg.get("SRC_NETWORK", "stoa")},
+    }
+
+
+# --------------------------------------------------------------------------- #
+# http
+# --------------------------------------------------------------------------- #
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "homunculus-dashboard"
+
+    def log_message(self, fmt, *a):   # quieter
+        if "/api/" not in (self.path or ""):
+            super().log_message(fmt, *a)
+
+    def _send(self, code: int, body: bytes, ctype: str) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, obj, code: int = 200) -> None:
+        self._send(code, json.dumps(obj, default=str).encode(),
+                   "application/json; charset=utf-8")
+
+    def do_GET(self) -> None:                                    # noqa: N802
+        p = (self.path or "/").split("?")[0]
+        if p == "/":
+            self._send(200, PAGE.encode(), "text/html; charset=utf-8")
+        elif p == "/api/status":
+            self._json(status())
+        elif p.startswith("/api/job/"):
+            self._json(job_view(p.rsplit("/", 1)[-1]))
+        else:
+            self._json({"error": "not found"}, 404)
+
+    def do_POST(self) -> None:                                   # noqa: N802
+        p = (self.path or "/").split("?")[0]
+        if not p.startswith("/api/action/"):
+            return self._json({"error": "not found"}, 404)
+        action = p.rsplit("/", 1)[-1]
+        if action not in ALLOWED_ACTIONS:
+            return self._json({"error": f"unknown action {action!r}"}, 400)
+        busy = any_job_running()
+        if busy:
+            return self._json({"error": "another job is running",
+                               "job": busy}, 409)
+        self._json({"job": start_job(action)})
+
+
+PAGE = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Homunculus</title>
+<style>
+  :root{
+    --bg:#0e1116; --panel:#161b22; --line:#2a313c; --fg:#e6edf3;
+    --dim:#8b949e; --ok:#3fb950; --warn:#d29922; --bad:#f85149;
+    --accent:#58a6ff; --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font:14px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif}
+  header{padding:18px 20px;border-bottom:1px solid var(--line);
+         display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+  h1{margin:0;font-size:18px;letter-spacing:.3px}
+  .sub{color:var(--dim);font:12px var(--mono)}
+  main{padding:20px;display:grid;gap:18px;max-width:1180px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;
+         padding:16px 18px}
+  .panel h2{margin:0 0 12px;font-size:13px;text-transform:uppercase;
+            letter-spacing:.09em;color:var(--dim);font-weight:600}
+  table{width:100%;border-collapse:collapse;font:13px var(--mono)}
+  th{text-align:left;color:var(--dim);font-weight:500;padding:5px 10px 5px 0;
+     border-bottom:1px solid var(--line);font-size:11px;text-transform:uppercase;
+     letter-spacing:.06em}
+  td{padding:6px 10px 6px 0;border-bottom:1px solid #1d2229;vertical-align:top}
+  tr:last-child td{border-bottom:0}
+  .mockrow td{background:#11213a}
+  .pill{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;
+        border:1px solid var(--line)}
+  .ok{color:var(--ok);border-color:#1f4a2a}
+  .warn{color:var(--warn);border-color:#4a3c13}
+  .bad{color:var(--bad);border-color:#5c2220}
+  .dim{color:var(--dim)}
+  .num{font-variant-numeric:tabular-nums}
+  .chains{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+  .chain{font:11px var(--mono);background:#0e1420;border:1px solid var(--line);
+         border-radius:4px;padding:2px 6px}
+  .chain b{color:var(--accent);font-weight:600}
+  .actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  button{font:13px/1 inherit;padding:9px 14px;border-radius:6px;cursor:pointer;
+         border:1px solid var(--line);background:#21262d;color:var(--fg)}
+  button:hover:not(:disabled){border-color:#3d4450;background:#283039}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.primary{background:#1f6feb;border-color:#1f6feb;color:#fff;font-weight:600}
+  button.primary:hover:not(:disabled){background:#2b7bf5}
+  button.danger{color:var(--bad)}
+  pre{margin:12px 0 0;background:#0a0d12;border:1px solid var(--line);
+      border-radius:6px;padding:12px;font:12px/1.45 var(--mono);
+      max-height:340px;overflow:auto;white-space:pre-wrap;color:#c9d1d9}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;
+      font:12px var(--mono)}
+  .kv dt{color:var(--dim)}
+  .kv dd{margin:0}
+  .note{color:var(--dim);font-size:12px;margin-top:10px}
+  code{font:12px var(--mono);color:var(--accent)}
+</style></head><body>
+<header>
+  <h1>Homunculus</h1>
+  <span class="sub" id="hdr">connecting…</span>
+</header>
+<main>
+  <section class="panel">
+    <h2>Nodes on this machine</h2>
+    <table id="nodes"><thead><tr>
+      <th>container</th><th>network</th><th>status</th><th>port</th>
+      <th>heights</th></tr></thead><tbody></tbody></table>
+    <div class="note">The mocknet row is highlighted. Heights come from each
+      node's own <code>/cut</code>, so a figure here means that node answered.</div>
+  </section>
+
+  <section class="panel">
+    <h2>Mocknet</h2>
+    <dl class="kv" id="mockkv"></dl>
+    <div class="chains" id="mockchains"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Actions</h2>
+    <div class="actions">
+      <button class="primary" data-a="clone" id="b-clone">Clone live → snapshot</button>
+      <button data-a="up"    id="b-up">Start mocknet</button>
+      <button data-a="reset" id="b-reset">Reset to snapshot</button>
+      <button data-a="down"  id="b-down" class="danger">Stop</button>
+      <span class="dim" id="busy"></span>
+    </div>
+    <div class="note">
+      <b>Clone</b> takes a live backup through the node's own backup API — the
+      source node keeps running — then copies it to a pristine snapshot.
+      <b>Start</b> makes a working copy of that snapshot and runs the mocknet on
+      it, so <b>Reset</b> rewinds to the cloned height without cloning again.
+    </div>
+    <pre id="log" hidden></pre>
+  </section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+let pollJob = null;
+
+function pill(txt, cls){ return `<span class="pill ${cls||''}">${txt}</span>`; }
+
+function renderNodes(s){
+  const tb = $('#nodes tbody');
+  tb.innerHTML = (s.nodes||[]).map(n=>{
+    const up = /^Up/.test(n.status);
+    const hs = n.heights||{};
+    const ks = Object.keys(hs).map(Number).sort((a,b)=>a-b);
+    const span = ks.length
+      ? (()=>{const v=ks.map(k=>hs[k]);const lo=Math.min(...v),hi=Math.max(...v);
+              return lo===hi?`${lo}`:`${lo}–${hi}`;})()
+      : '<span class="dim">—</span>';
+    return `<tr class="${n.mock?'mockrow':''}">
+      <td>${n.name}</td>
+      <td>${n.network || (n.not_a_node
+            ? '<span class="dim">not a node</span>'
+            : '<span class="dim">?</span>')}</td>
+      <td>${pill(up?'up':'down', up?'ok':'bad')} <span class="dim">${n.status}</span></td>
+      <td class="num">${n.port||'<span class="dim">—</span>'}</td>
+      <td class="num">${span}</td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="dim">no containers found</td></tr>';
+}
+
+function renderMock(s){
+  const m = s.mock, man = s.manifest||{}, pr = s.progress;
+  const up = m && /^Up/.test(m.status);
+  const rows = [
+    ['network', s.network],
+    ['node url', `<code>${s.mock_url}</code>`],
+    ['state', up ? pill('running','ok')
+                 : (m ? pill(m.status,'warn') : pill('not started','warn'))],
+    ['image', s.image.present ? `present <span class="dim">(${s.image.created})</span>`
+                              : pill('MISSING — run build','bad')],
+    ['snapshot', s.snapshot.present
+        ? `present <span class="dim">${s.snapshot.size||''}</span>`
+        : pill('none — run clone','warn')],
+  ];
+  if (man.present){
+    rows.push(['cloned at', `<span class="dim">${man.cloned_at||'?'}</span>`]);
+    rows.push(['cloned from', `${man.source_node||'?'} <span class="dim">(${man.backup_id||''})</span>`]);
+    if (man.clone_min!=null) rows.push(['clone height', `<span class="num">${man.clone_min}</span>`]);
+  }
+  if (pr) rows.push(['mined since clone',
+      `<span class="num">${pr.blocks_mined_since_clone}</span> blocks
+       <span class="dim">(now ${pr.min_height}–${pr.max_height})</span>`]);
+  $('#mockkv').innerHTML = rows.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join('');
+
+  const hs = (m&&m.heights)||{}, cl = man.clone_heights||{};
+  $('#mockchains').innerHTML = Object.keys(hs).map(Number).sort((a,b)=>a-b)
+    .map(c=>{const d = cl[c]!=null ? hs[c]-cl[c] : null;
+      return `<span class="chain">${c}: <b>${hs[c]}</b>${
+        d!=null?` <span class="dim">+${d}</span>`:''}</span>`;}).join('');
+}
+
+function setBusy(s){
+  const busy = !!s.busy || !!pollJob;
+  ['clone','up','reset','down'].forEach(a=>{ $('#b-'+a).disabled = busy; });
+  $('#b-up').disabled = busy || !s.snapshot.present || !s.image.present;
+  $('#b-reset').disabled = busy || !s.snapshot.present || !s.image.present;
+  $('#busy').textContent = busy ? 'a job is running…' : '';
+}
+
+async function refresh(){
+  try{
+    const s = await (await fetch('/api/status')).json();
+    $('#hdr').textContent =
+      `${s.source.container||'?'} → ${s.network} · ${new Date().toLocaleTimeString()}`;
+    renderNodes(s); renderMock(s); setBusy(s);
+    if (s.busy && !pollJob) watch(s.busy);
+  }catch(e){ $('#hdr').textContent = 'dashboard unreachable'; }
+}
+
+async function watch(jid){
+  pollJob = jid;
+  $('#log').hidden = false;
+  const tick = async () => {
+    const j = await (await fetch('/api/job/'+jid)).json();
+    $('#log').textContent = j.output || '';
+    $('#log').scrollTop = $('#log').scrollHeight;
+    if (j.state === 'running'){ setTimeout(tick, 1200); }
+    else {
+      pollJob = null;
+      $('#log').textContent += `\n[${j.state}${j.rc!=null?' rc='+j.rc:''}]`;
+      refresh();
+    }
+  };
+  tick();
+}
+
+document.querySelectorAll('button[data-a]').forEach(b=>{
+  b.addEventListener('click', async ()=>{
+    const a = b.dataset.a;
+    if (a==='clone' || a==='reset' || a==='down'){
+      const what = a==='clone' ? 'Take a fresh backup of the live node and replace the snapshot?'
+                 : a==='reset' ? 'Discard the mocknet chain and rewind to the cloned height?'
+                 : 'Stop the mocknet node?';
+      if (!confirm(what)) return;
+    }
+    const r = await fetch('/api/action/'+a, {method:'POST'});
+    const j = await r.json();
+    if (j.job) watch(j.job); else alert(j.error||'failed');
+    refresh();
+  });
+});
+
+refresh(); setInterval(()=>{ if(!pollJob) refresh(); }, 5000);
+</script></body></html>
+"""
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__ or "")
+    ap.add_argument("--port", type=int, default=19850)
+    ap.add_argument("--bind", default="127.0.0.1",
+                    help="loopback by default; this panel has no auth")
+    args = ap.parse_args()
+
+    global MOCK_NAME, MOCK_IMAGE, MOCK_NETWORK, MOCK_PORT
+    cfg = env_file()
+    MOCK_NAME = cfg.get("HOM_CONTAINER", "homunculus-node")
+    MOCK_IMAGE = cfg.get("HOM_IMAGE", "stoa-node-homunculus:local")
+    MOCK_NETWORK = cfg.get("HOM_NETWORK", "homunculus")
+    MOCK_PORT = cfg.get("HOM_SERVICE_PORT", "19848")
+
+    if args.bind != "127.0.0.1":
+        print(f"WARNING: binding {args.bind} exposes an unauthenticated panel "
+              f"that can clone databases and start containers.")
+    srv = ThreadingHTTPServer((args.bind, args.port), Handler)
+    print(f"Homunculus dashboard on http://{args.bind}:{args.port}")
+    print(f"  mocknet   {MOCK_NETWORK} via {MOCK_NAME} on :{MOCK_PORT}")
+    print(f"  driving   {HOM_SH}")
+    print(f"  tunnel    ssh -N -L {args.port}:127.0.0.1:{args.port} ancientintel")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+MOCK_NAME = "homunculus-node"
+MOCK_IMAGE = "stoa-node-homunculus:local"
+MOCK_NETWORK = "homunculus"
+MOCK_PORT = "19848"
+
+if __name__ == "__main__":
+    raise SystemExit(main())
