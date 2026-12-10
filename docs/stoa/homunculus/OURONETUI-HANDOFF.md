@@ -124,6 +124,12 @@ ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -N -L 19848:127.0.0.1:198
 > (`client_loop: send disconnect: Connection reset by peer`) and the page
 > simply stops updating — which during a deploy watch reads like a stalled
 > chain rather than a dead tunnel.
+>
+> A **timeout** (`connect to host ... port 22222: Connection timed out`) is a
+> different fault: the ISP reconnected, the box's WAN address moved, and
+> `bytales.duckdns.org` trails it by up to five minutes. Nothing is wrong with
+> the node. Either wait for the next updater tick or, on the same LAN, go
+> direct: `-p 22222 ancientbox@192.168.178.22`.
 
 `19848` is the node (what the toggle points at), `3022` the explorer, `3021` the dashboard.
 

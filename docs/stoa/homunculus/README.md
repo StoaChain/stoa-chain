@@ -218,6 +218,22 @@ ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -N -L 19848:127.0.0.1:198
 > simply stops updating — which during a deploy watch reads like a stalled
 > chain rather than a dead tunnel.
 
+> A **timeout** is a different fault from a reset. `connect to host ... port
+> 22222: Connection timed out` is not the tunnel and not the chain: the ISP
+> reconnected, the box's WAN address moved, and `bytales.duckdns.org` lags
+> behind it by up to five minutes (`ancientholdings-duckdns-update.timer`,
+> every 5 min, `ip=` empty so DuckDNS takes the source address). From the same
+> LAN, skip the name entirely:
+>
+> ```powershell
+> ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -i ~/.ssh/ancientintel_claude -p 22222 ancientbox@192.168.178.22
+> ```
+>
+> The four production slaves advertise that same name as `P2P_HOSTNAME`, so
+> they are unreachable to peers in the same window after every reconnect.
+> Before concluding the mocknet died, check `docs` → `homunculus.sh status` on
+> the box itself.
+
 Chainweb's service API sends CORS headers (`chainwebCors`, `simpleCorsResourcePolicy`
 with `simpleHeaders`), so a browser app can call it cross-origin.
 
@@ -285,18 +301,46 @@ Hand back `MOCKNET-SIGNOFF.md` (`_mocknet.py --template Deploy/PureV69`), then
 
 ---
 
-## 7. An explorer
+## 7. An explorer — built
 
-Not built yet. Two routes, in order of preference:
+`StoaExplorer` runs a second, isolated instance against the mocknet: the same
+code as the production explorer, pointed at the homunculus node and told to
+begin indexing at the clone height instead of genesis.
 
-1. **`websites/Ouroscan`** in the OuroborosNetwork repo — your own explorer. If
-   its node endpoint and network id are configurable the way OuronetUI's
-   override is, this is a configuration change rather than a deployment.
-2. **`chainweb-data` + `block-explorer`** — needs Postgres. A full backfill of
-   816 k blocks × 10 chains is not worth it, but backfill is not required:
-   chainweb-data's listen path indexes from the current tip forward, which is
-   exactly the window the test cares about. That makes the explorer cheap —
-   contrary to the assumption that cloning the index would take a long time.
+| | port | what |
+|---|---|---|
+| dashboard | `3021` | the real nodes, the clone button, explorer controls |
+| Homunculus Explorer UI | `3022` | `VITE_BRAND=Homunculus Explorer` |
+| Homunculus Explorer API | `3023` | `/api/v1/stats/sync` |
 
-Neither is needed for the green light. `watch` plus `_unitylive.py` answer both
-observations; an explorer makes them pleasant to look at.
+`homunculus.sh explorer up` (or the dashboard buttons) wraps `docker compose -p
+homunculus-explorer -f docker-compose.yml -f docker-compose.homunculus.yml` in
+`seers/StoaExplorer/docker/development/`. Its Postgres and Redis are separate
+containers with no host ports, so production explorer data is never touched.
+
+**It indexes from the clone, not from genesis.** `clone_height()` reads the
+manifest and passes it as `HOM_SYNC_START_HEIGHT` → `SYNC_START_HEIGHT`, which
+`freshStartHeight` honours; `sync-status.service.ts` subtracts the skipped
+blocks from *both* sides of the percentage so "blocks behind" and the ETA are
+not permanently pessimistic. A backfill of 816 k blocks x 10 chains is
+therefore never attempted — only the window the test cares about. The start
+height applies solely to a chain with no rows, so re-pointing an existing
+database needs `explorer reset` (which does `down -v`), not `up`.
+
+### What to read, and what to ignore
+
+Watch **`indexedHeight` against `nodeTipHeight`**, plus `isSyncing`. Those are
+the honest numbers:
+
+```
+indexedHeight 817034   nodeTipHeight 817034   isSyncing false
+```
+
+Ignore `networkTipHeight`, `nodeToNetworkPercent` and `totalSyncPercent`.
+`networkTipHeight` is not a peer — it is `max(nodeTip, (now - genesisTimestamp)
+/ 30 s)`, and the stoa profile pins genesis at 2025-02-19, so it projects
+~1.9 M while the real chain sits at ~817 k. Homunculus inherits that constant
+through `resolveNetworkProfile`'s `?? BASE.stoa` fallback, and the production
+explorer reports the same ~43 %: it measures the chain's real cadence
+(~70 s/block against a nominal 30 s), not sync health. During a deploy watch
+`totalSyncPercent` reads 0.06 % and means nothing.
