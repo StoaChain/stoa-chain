@@ -35,11 +35,44 @@ ssh ancientintel
 | `clone` | live backup → pristine snapshot. **The live node stays up.** |
 | `build` | patch the version module, build the mocknet image |
 | `up` | working copy from the snapshot, start the node, wait for the API |
+| `restart` | recreate the container from current config, **keeping the chain** |
 | `status` | per-chain heights, one sample |
 | `watch` | **two** samples → liveness verdict. This is the real check. |
 | `logs --bad` | grep the node log for the known halt signatures |
 | `reset` | restore the working copy from the snapshot and restart |
 | `down` / `nuke` | stop / stop and delete the working copy (snapshot kept) |
+
+> **`up` is not a restart.** It does `rm -rf $RUN` and re-copies the snapshot,
+> so it discards every block mined and every contract deployed since the clone.
+> To change a setting — a mining key, a gas limit, a log level — edit
+> `homunculus.env` and run **`restart`**, which replaces the container (docker
+> cannot change a running container's environment) and leaves the working copy
+> alone. `up` now refuses outright when a working copy exists; `up --fresh` or
+> `reset` is the deliberate way to start over.
+>
+> This cost a near-miss on 2026-12-10: the mining key had to change 40 blocks
+> before Unity genesis with `Deploy/PureV69` already deployed, and `up` would
+> have rolled the chain back to the clone height and taken the deployment with
+> it.
+
+### Changing the miner mid-chain
+
+The miner is per-block payload data — `minerData` in the payload the node
+builds — so changing it is not retroactive and needs no fork. Blocks already
+mined keep paying the old account; everything after the restart pays the new
+one. Verify against the payload rather than a balance, and **sample near the
+tip**:
+
+```bash
+B=http://127.0.0.1:19848/chainweb/0.0/homunculus
+TIP=$(curl -s $B/cut | python3 -c 'import sys,json;print(json.load(sys.stdin)["hashes"]["0"]["height"])')
+curl -s "$B/chain/0/header?minheight=$((TIP-3))&limit=4"      -H 'Accept: application/json;blockheader-encoding=object'
+# then GET $B/chain/0/payload/<payloadHash> and base64url-decode minerData
+```
+
+`?limit=N` with no bounds returns heights `0..N-1`, which on a clone is
+*mainnet's* ancient history — that is how the miner was first misread as the
+wallet key, which had mined StoaChain's early blocks years ago.
 
 `reset` is the one worth knowing: the snapshot is kept pristine, so a failed
 deploy test rewinds to the clone in the time it takes to copy 6.5 GB. Re-running

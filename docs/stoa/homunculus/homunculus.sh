@@ -11,6 +11,7 @@
 #   homunculus clone      live backup -> pristine snapshot (node stays up)
 #   homunculus build      build the mocknet image (patched version module)
 #   homunculus up         start the node on a working copy of the snapshot
+#   homunculus restart    recreate the container, KEEPING the chain
 #   homunculus status     per-chain heights, one sample
 #   homunculus watch      TWO samples -> liveness verdict (the real check)
 #   homunculus logs       tail; `logs --bad` greps the known halt signatures
@@ -284,19 +285,9 @@ cmd_build() {
 # up / down / reset
 # =============================================================================
 
-cmd_up() {
-    [[ -d "$SNAPSHOT/0" ]] || die "no snapshot — run: homunculus clone"
-    docker image inspect "$HOM_IMAGE" >/dev/null 2>&1 || die "no image — run: homunculus build"
-    [[ -n "$HOM_MINING_PUBKEY" ]] || die "HOM_MINING_PUBKEY is unset"
-
-    docker rm -f "$HOM_CONTAINER" >/dev/null 2>&1 || true
-
-    hdr "working copy from snapshot"
-    sudo rm -rf "$RUN"
-    sudo mkdir -p "$RUN"
-    sudo cp -a "${SNAPSHOT}/0" "${RUN}/0"
-    ok "$RUN ($(sudo du -sh "$RUN" | awk '{print $1}'))"
-
+# Create the container and wait for it to answer. Shared by `up` (which has
+# just laid down a fresh working copy) and `restart` (which must not touch it).
+start_container() {
     docker network inspect "$HOM_DOCKER_NET" >/dev/null 2>&1 \
         || docker network create "$HOM_DOCKER_NET" >/dev/null
 
@@ -399,12 +390,71 @@ cmd_up() {
     return 1
 }
 
+cmd_up() {
+    local fresh=false
+    [[ "${1:-}" == "--fresh" ]] && { fresh=true; shift; }
+
+    [[ -d "$SNAPSHOT/0" ]] || die "no snapshot — run: homunculus clone"
+    docker image inspect "$HOM_IMAGE" >/dev/null 2>&1 || die "no image — run: homunculus build"
+    [[ -n "$HOM_MINING_PUBKEY" ]] || die "HOM_MINING_PUBKEY is unset"
+
+    # `up` means "start from the pristine snapshot", and the copy below DELETES
+    # the working copy first — every block mined and every contract deployed
+    # since the clone goes with it. That is correct for a first start and wrong
+    # for everything else, so an existing chain has to be named explicitly.
+    #
+    # Not hypothetical: changing the mining key on 2026-12-10 needed the
+    # container recreated 40 blocks before Unity genesis, with Deploy/PureV69
+    # already deployed. `up` would have rolled the chain back to the clone
+    # height and taken the deployment with it. `restart` is that operation.
+    if [[ -d "$RUN/0" ]] && ! $fresh; then
+        bad "a working copy already exists: $RUN"
+        say ""
+        say "    'up' starts from the pristine snapshot, which DISCARDS it —"
+        say "    every block mined and every contract deployed since the clone."
+        say ""
+        say "      restart the node, keep the chain :  homunculus restart"
+        say "      deliberately start over         :  homunculus up --fresh"
+        say ""
+        exit 1
+    fi
+
+    docker rm -f "$HOM_CONTAINER" >/dev/null 2>&1 || true
+
+    hdr "working copy from snapshot"
+    sudo rm -rf "$RUN"
+    sudo mkdir -p "$RUN"
+    sudo cp -a "${SNAPSHOT}/0" "${RUN}/0"
+    ok "$RUN ($(sudo du -sh "$RUN" | awk '{print $1}'))"
+
+    start_container
+}
+
+# Recreate the container from the CURRENT config, leaving the working copy
+# alone. This is how an edited homunculus.env takes effect — a new mining key,
+# a log level, a gas limit: docker cannot change a running container's
+# environment, so the container must be replaced. The chain must not be.
+cmd_restart() {
+    [[ -d "$RUN/0" ]] || die "no working copy at $RUN — run: homunculus up"
+    docker image inspect "$HOM_IMAGE" >/dev/null 2>&1 || die "no image — run: homunculus build"
+    [[ -n "$HOM_MINING_PUBKEY" ]] || die "HOM_MINING_PUBKEY is unset"
+
+    hdr "restarting, keeping the working copy"
+    local h
+    h=$(cut_heights "$HOM_BASE" 2>/dev/null | awk '$1==0{print $2}') || true
+    ok "chain 0 at ${h:-?} — $RUN kept as it is"
+    say "    miner: ${HOM_MINING_PUBKEY}"
+    docker rm -f "$HOM_CONTAINER" >/dev/null 2>&1 || true
+
+    start_container
+}
+
 cmd_down()  { docker rm -f "$HOM_CONTAINER" >/dev/null 2>&1 && ok "stopped" || warn "not running"; }
 cmd_nuke()  { cmd_down; sudo rm -rf "$RUN"; ok "working copy deleted (snapshot kept)"; }
 cmd_reset() {
     hdr "resetting to the pristine snapshot"
     cmd_down
-    cmd_up
+    cmd_up --fresh
 }
 
 # =============================================================================
@@ -633,6 +683,7 @@ case "${1:-}" in
     clone)   shift; cmd_clone  "$@" ;;
     build)   shift; cmd_build  "$@" ;;
     up)      shift; cmd_up     "$@" ;;
+    restart) shift; cmd_restart "$@" ;;
     down)    shift; cmd_down   "$@" ;;
     nuke)    shift; cmd_nuke   "$@" ;;
     reset)   shift; cmd_reset  "$@" ;;
@@ -644,6 +695,6 @@ case "${1:-}" in
     all)     shift; cmd_all    "$@" ;;
     env)     set | grep -E '^(HOM_|SRC_|BUILD_DIR|SNAPSHOT|RUN)' | sort ;;
     ""|-h|--help|help)
-        sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+        sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown command: $1  (try: homunculus help)" ;;
 esac
