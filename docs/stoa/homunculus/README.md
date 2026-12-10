@@ -338,7 +338,7 @@ indexedHeight 817034   nodeTipHeight 817034   isSyncing false
 
 Ignore `networkTipHeight`, `nodeToNetworkPercent` and `totalSyncPercent`.
 `networkTipHeight` is not a peer — it is `max(nodeTip, (now - genesisTimestamp)
-/ 30 s)`, and the stoa profile pins genesis at 2025-02-19, so it projects
+/ 30 s)`, and the stoa profile pins genesis at 2025-02-18 22:30 UTC, so it projects
 ~1.9 M while the real chain sits at ~817 k. Homunculus inherits that constant
 through `resolveNetworkProfile`'s `?? BASE.stoa` fallback, and the production
 explorer reports the same ~43 %: it measures the chain's real cadence
