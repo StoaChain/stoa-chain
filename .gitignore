@@ -74,3 +74,9 @@ docs/stoa/build-xchain-paper.py
 
 # Private audit material — the whole folder, never committed.
 docs/stoa/_private/
+
+# Python bytecode. The tooling under docs/stoa/ is run in place (dashboard.py,
+# make-mock-version.py, the REPL helpers), so the interpreter drops caches next
+# to the sources it imports.
+__pycache__/
+*.py[cod]
