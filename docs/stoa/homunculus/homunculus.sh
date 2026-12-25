@@ -15,6 +15,10 @@
 #   homunculus status     per-chain heights, one sample
 #   homunculus watch      TWO samples -> liveness verdict (the real check)
 #   homunculus logs       tail; `logs --bad` greps the known halt signatures
+#   homunculus checkpoint mark the current chain  (name defaults to its height)
+#   homunculus rollback   restore a checkpoint and restart  (re-indexes explorer)
+#   homunculus checkpoints  list them: height, date, size
+#   homunculus rewind H   go back to block H (restores the nearest checkpoint <= H)
 #   homunculus reset      restore the working copy from the snapshot, restart
 #   homunculus down       stop and remove the container
 #   homunculus nuke       down + delete the working copy (keeps the snapshot)
@@ -55,6 +59,17 @@ SRC_TREE="${SRC_TREE:-/home/ancientbox/stoa-build}"
 BUILD_DIR="${BUILD_DIR:-${HOM_ROOT}/build}"
 
 SNAPSHOT="${HOM_ROOT}/snapshot"
+# Named CHECKPOINTS, distinct from the single pristine SNAPSHOT above.
+#
+# The snapshot is the clone point and is never mined on; `reset` returns to it,
+# which discards every block AND every contract deployed since. That is right
+# for "start the mocknet over" and wrong for "retry the test I just ran": on
+# 2026-12-20 the working chain carried PureV70 through V75, and resetting would
+# have meant redeploying nine transactions before the next attempt.
+#
+# A checkpoint is the state at a height YOU chose to mark. Take one after a
+# deploy round lands, roll back to it as often as the test needs.
+CHECKPOINTS="${HOM_ROOT}/checkpoints"
 RUN="${HOM_ROOT}/run"
 MANIFEST="${HOM_ROOT}/manifest.txt"
 KEEP_BACKUP="${KEEP_BACKUP:-false}"
@@ -333,7 +348,9 @@ start_container() {
         --restart unless-stopped \
         --ulimit nofile=65536:65536 \
         -p "${HOM_SERVICE_BIND}:${HOM_SERVICE_PORT}:1848" \
-        -v "${RUN}:/data" \
+        -v "${HOM_ROOT}:/hom" \
+        -e "DB_DIR=/hom/run" \
+        -e "BACKUP_DIR=/hom/checkpoints" \
         -e "CHAINWEB_VERSION=${HOM_NETWORK}" \
         -e "CLUSTER_ID=homunculus" \
         -e "LOG_LEVEL=${HOM_LOG_LEVEL:-info}" \
@@ -351,8 +368,9 @@ start_container() {
         -e "ALLOW_READS_IN_LOCAL=true" \
         -e "MINING_PAYLOAD_REFRESH_DELAY=2000000" \
         -e "FULL_HISTORIC_PACT_STATE=false" \
-        -e "ENABLE_BACKUP_API=false" \
+        -e "ENABLE_BACKUP_API=true" \
         -e "BLOCK_GAS_LIMIT=2000000" \
+        -e "REORG_LIMIT=${HOM_REORG_LIMIT:-480}" \
         -e "EXTRA_FLAGS=--disable-pow ${HOM_EXTRA_FLAGS:-}" \
         "$HOM_IMAGE" >/dev/null
     ok "container $HOM_CONTAINER started"
@@ -428,6 +446,8 @@ cmd_up() {
     ok "$RUN ($(sudo du -sh "$RUN" | awk '{print $1}'))"
 
     start_container
+    # THE CHAIN JUST CHANGED UNDERNEATH THE EXPLORER — see `explorer_follow_chain`.
+    explorer_follow_chain "$(clone_height || ckpt_height || echo '')"
 }
 
 # Recreate the container from the CURRENT config, leaving the working copy
@@ -449,12 +469,311 @@ cmd_restart() {
     start_container
 }
 
+# =============================================================================
+# checkpoints — roll back to a height you marked, not to the clone
+# =============================================================================
+#
+# WHY THIS IS A COPY AND NOT A REWIND. Chainweb has no operator-facing "rewind
+# to height": the Pact checkpointer rewinds only on fork, from inside, and this
+# node additionally runs --disable-reset-chain-databases. The only honest way
+# back is a copy of the database directory taken while the node is STOPPED,
+# which is also how `clone` already works. So "roll back to a previous block"
+# means "restore a block you marked", and the naming says so rather than
+# implying an arbitrary rewind that is not on offer.
+#
+# A name must be a plain token: it reaches a command line, and the dashboard
+# accepts it from an HTTP request.
+ckpt_ok() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$ ]]; }
+
+# Chain 0's height, which is what the checkpoint is named for and listed by.
+ckpt_height() { cut_heights "$HOM_BASE" 2>/dev/null | awk '$1==0{print $2}'; }
+
+cmd_checkpoints() {
+    hdr "checkpoints"
+    [[ -d "$CHECKPOINTS" ]] || { say "    none yet — homunculus checkpoint"; return 0; }
+    local any=false n
+    for d in "$CHECKPOINTS"/*/; do
+        [[ -d "$d/0" ]] || continue
+        any=true; n=$(basename "$d")
+        local meta="${d}meta.txt" h="?" when="?"
+        [[ -f "$meta" ]] && { h=$(awk -F= '$1=="height"{print $2}' "$meta"); \
+                              when=$(awk -F= '$1=="taken"{print $2}' "$meta"); }
+        printf '    %-24s block %-10s %-20s %s\n' "$n" "${h:-?}" "${when:-?}" \
+            "$(sudo du -sh "$d" 2>/dev/null | awk '{print $1}')"
+    done
+    $any || say "    none yet — homunculus checkpoint"
+    [[ -d "$CHECKPOINTS" ]] && say "" && \
+        say "    total: $(sudo du -sh "$CHECKPOINTS" 2>/dev/null | awk '{print $1}')"
+    return 0
+}
+
+# Wait for the node's own backup to report done. Bounded by $2 (default 900s):
+# an unbounded wait here would turn a failed backup into a hung command.
+backup_wait() {
+    local bdir="$1" limit="${2:-900}" waited=0 step=3 st=""
+    while (( waited < limit )); do
+        st=$(sudo cat "${bdir}/status" 2>/dev/null || true)
+        [[ "$st" == "backup-done" ]] && { printf '\r'; return 0; }
+        if [[ "$(sudo cat "${bdir}/0/status" 2>/dev/null || true)" == "backup-failed" ]]; then
+            printf '\r'; bad "the node reported backup-failed (see: homunculus logs)"; return 1
+        fi
+        printf '\r    %ss  status=%s   ' "$waited" "${st:-<none>}"
+        sleep "$step"; waited=$(( waited + step ))
+    done
+    printf '\r'; bad "backup did not finish within ${limit}s (status=${st:-<none>})"; return 1
+}
+
+cmd_checkpoint() {
+    local name="${1:-}"
+    [[ -d "$RUN/0" ]] || die "no working copy at $RUN — nothing to checkpoint"
+    require_up
+
+    local h; h="$(ckpt_height || true)"
+    [[ -n "$name" ]] || name="${h:-manual}"
+    ckpt_ok "$name" || die "bad checkpoint name '$name' — letters, digits, . _ - only (max 40)"
+    local dest="${CHECKPOINTS}/${name}"
+    [[ -e "$dest" ]] && die "checkpoint '$name' already exists — pick another name or delete it"
+
+    # THE NODE CHECKPOINTS ITSELF, AND THAT IS WHAT MAKES THIS ROUTINE.
+    #
+    # `make-backup` is a RocksDB checkpoint: it HARDLINKS the immutable SST
+    # files rather than copying them, so it costs seconds and almost no disk,
+    # and THE NODE KEEPS RUNNING throughout. The first version of this command
+    # stopped the node and copied 7 GB — which works, and is far too expensive
+    # to do before every test. A rollback you cannot afford to prepare for is
+    # a rollback you do not have, which is exactly how 2026-12-20 ended up with
+    # no mark below the transaction it wanted to erase.
+    #
+    # ?backupPact IS MANDATORY. Without it only rocksDb is checkpointed and the
+    # result carries no Pact state at all — the same trap `clone` documents.
+    hdr "checkpoint '$name' at block ${h:-?}"
+    local id
+    # ${HOM_BASE}, NOT ${HOM_URL}: the backup endpoint lives UNDER the network
+    # path (/chainweb/0.0/<network>/make-backup), exactly as `clone` calls it on
+    # the live node. The bare host 404s, which reads as "the API is off" rather
+    # than "wrong URL" — it cost a wrong diagnosis on 2026-12-20.
+    id=$(curl -sS --max-time 60 -X POST "${HOM_BASE}/make-backup?backupPact") \
+        || die "make-backup failed — is ENABLE_BACKUP_API=true? (homunculus restart)"
+    id=$(tr -dc '0-9' <<<"$id")
+    [[ -n "$id" ]] || die "make-backup returned no identifier"
+    # WHERE THE NODE ACTUALLY PUTS IT, MEASURED RATHER THAN CONFIGURED.
+    #
+    # `--backup-directory /hom/checkpoints` is passed and IGNORED: the node logs
+    # "making backup to /hom/run/backups/<id>" and writes under <DB_DIR>/backups
+    # regardless. That matters far beyond a wrong path, because <DB_DIR> IS $RUN
+    # -- the directory `rollback` and `up --fresh` DELETE. Polling the configured
+    # location simply hung; trusting it would have put every checkpoint inside
+    # the one thing it exists to survive, and destroyed the lot on first restore.
+    local bdir="${RUN}/backups/${id}"
+    ok "backup id $id -> $bdir"
+    backup_wait "$bdir" || die "checkpoint failed"
+
+    # The node names it by timestamp; we name it by what it IS. The rename is
+    # within one directory and therefore atomic, so a checkpoint is whole or absent.
+    printf 'height=%s\ntaken=%s\nnetwork=%s\nbackup_id=%s\n' \
+        "${h:-unknown}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$HOM_NETWORK" "$id" \
+        | sudo tee "${bdir}/meta.txt" >/dev/null
+    # MOVED OUT OF $RUN, and `mv` rather than `cp` deliberately: within one
+    # filesystem a rename is instant AND preserves the hardlinks the RocksDB
+    # checkpoint made to the live SST files. Copying here would cost 7 GB and
+    # throw away the entire point of using the backup API.
+    sudo mkdir -p "$CHECKPOINTS"
+    sudo mv "$bdir" "$dest"
+    ok "$dest (on disk: $(sudo du -sh "$dest" 2>/dev/null | awk '{print $1}'))"
+    say "    the node never stopped."
+}
+cmd_rollback() {
+    local name="${1:-}" keep_explorer=false
+    [[ "${2:-}" == "--keep-explorer" ]] && keep_explorer=true
+    [[ -n "$name" ]] || { cmd_checkpoints; die "which checkpoint? homunculus rollback <name>"; }
+    ckpt_ok "$name" || die "bad checkpoint name '$name'"
+
+    local src="${CHECKPOINTS}/${name}"
+    [[ -d "$src/0" ]] || die "no checkpoint '$name' — homunculus checkpoints"
+    local h="?"; [[ -f "$src/meta.txt" ]] && h=$(awk -F= '$1=="height"{print $2}' "$src/meta.txt")
+
+    hdr "rolling back to '$name' (block $h)"
+    say "    every block mined since is discarded, and the chain will re-mine"
+    say "    FORWARD from here — the request keys of the discarded blocks are gone."
+    # SAME GUARD AS `checkpoint`, and it matters more here: this one has already
+    # deleted the working copy by the time a copy can fail, so an abort without
+    # a restart leaves no chain AND no node. `start_container` on a half-copied
+    # $RUN will fail its own health wait loudly, which is the right failure to
+    # see — far better than a silent stop.
+    trap 'bad "rollback failed — restarting the node"; start_container' ERR INT TERM
+    cmd_down
+    sudo rm -rf "$RUN"
+    sudo mkdir -p "$RUN"
+    sudo cp -a "${src}/0" "${RUN}/0"
+    ok "$RUN restored from $name"
+
+    trap - ERR INT TERM
+    start_container
+
+    # THE EXPLORER WOULD OTHERWISE BE AHEAD OF THE CHAIN, describing blocks that
+    # no longer exist — measured on 2026-12-20, its Postgres at 846,118 against
+    # a node at 846,117. A block explorer confidently showing a chain that is not
+    # there is worse than one that is briefly empty, so re-indexing is the
+    # DEFAULT and skipping it has to be asked for.
+    if $keep_explorer; then
+        warn "explorer left as it is — it is now AHEAD of the chain (--keep-explorer)"
+    elif docker ps --format '{{.Names}}' | grep -q explorer_backend_homunculus; then
+        hdr "re-indexing the explorer from $h"
+        cmd_explorer reset "$h"
+    else
+        say "    explorer is not running — nothing to re-index"
+    fi
+}
+
+# =============================================================================
+# rewind — go back to a block height, and actually STAY there
+# =============================================================================
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# WHAT WAS TRIED FIRST, WHY IT LOOKED RIGHT, AND HOW IT FAILED — 2026-12-20
+# ─────────────────────────────────────────────────────────────────────────────
+# chainweb-node really does have `--initial-block-height-limit INT` ("Reset
+# initial cut to this block height"), and it really is what recovered the fleet
+# from the 2026-11-09 coinbase bust. It was wired here, run against a live
+# mocknet at 846,142 with `rewind 846105`, and it reported success: the node
+# came back at 846,107 and the flag was gone.
+#
+# IT DID NOT HOLD. Within minutes the chain was at 846,118 and climbing, and the
+# transaction the rewind was meant to discard — `SWP|C_IssueStandard`, request
+# key DUCpC7ZkSn0V…SW08MrzQ — was still in block 846,106 with its ORIGINAL
+# request key. The node had walked straight back up its own branch.
+#
+# THE FLAG RESETS A POINTER; IT DELETES NOTHING. Every block above the target is
+# still in rocksDb, still valid, and still heavier than the short branch mining
+# from the reset cut — so the cut pipeline re-adopts it immediately. That is not
+# a bug in the flag. On the fleet the branch above was INVALID (the coinbase
+# halt is exactly what made it unmineable), so nothing could re-adopt it and
+# resetting the cut was sufficient. Here the branch above is perfectly good, and
+# "perfectly good" is precisely what makes it come back.
+#
+# SO A REWIND THAT STICKS MUST REPLACE THE DATABASE, not re-point at it — which
+# is what a checkpoint is. `rewind <height>` therefore restores the newest
+# checkpoint at or below that height and says which height it actually landed
+# on. With no such checkpoint it REFUSES, because the alternative is the cosmetic
+# rewind above: a command that reports success and leaves the chain where it was.
+#
+# The lesson is in the verification, not the mechanism: the first version checked
+# the height ONCE, immediately after restart, against a +500 tolerance. A node
+# that is re-adopting its own branch passes that check easily, because at that
+# instant it has only climbed two blocks. A single sample cannot tell "mining
+# forward from the rewind" from "climbing back over the old chain" — only the
+# IDENTITY of the block above the target can, which is what `rewind_stuck`
+# below compares.
+#
+# Measured bounds, kept because a future cut-reset path would need them:
+#   Pact state   BlockHistory 742,644..846,115 — a 103,471-block window
+#   --reorg-limit 480 by default; a deeper reorg is refused
+
+# The hash of the block ONE ABOVE the target, which is the only thing that can
+# distinguish a real rewind from a re-adoption. Same hash after as before means
+# the node is back on the branch the rewind was supposed to abandon.
+hash_above() {
+    local h="$1"
+    curl -sS --max-time 15 "${HOM_BASE}/cut" 2>/dev/null | python3 -c '
+import json,sys
+try: d = json.load(sys.stdin)
+except Exception: sys.exit(1)
+c = d.get("hashes", {}).get("0", {})
+print(c.get("hash",""))
+'
+}
+
+pact_earliest() {
+    sudo python3 - "$RUN" <<'PYEOF' 2>/dev/null
+import sqlite3, sys, os
+f = os.path.join(sys.argv[1], "0", "sqlite", "pact-v1-chain-0.sqlite")
+try:
+    con = sqlite3.connect(f"file:{f}?mode=ro&immutable=1", uri=True)
+    print(con.execute("select min(blockheight) from BlockHistory").fetchone()[0])
+except Exception:
+    pass
+PYEOF
+}
+
+# The newest checkpoint whose recorded height is <= $1, as "name height".
+ckpt_at_or_below() {
+    local want="$1"
+    [[ -d "$CHECKPOINTS" ]] || return 1
+    local best="" besth=-1 n h
+    for d in "$CHECKPOINTS"/*/; do
+        [[ -d "$d/0" && -f "${d}meta.txt" ]] || continue
+        n=$(basename "$d"); h=$(awk -F= '$1=="height"{print $2}' "${d}meta.txt")
+        [[ "$h" =~ ^[0-9]+$ ]] || continue
+        (( h <= want && h > besth )) && { best="$n"; besth="$h"; }
+    done
+    [[ -n "$best" ]] && { printf '%s %s' "$best" "$besth"; return 0; }
+    return 1
+}
+
+cmd_rewind() {
+    local want="${1:-}"
+    [[ "$want" =~ ^[0-9]{1,12}$ ]] || die "rewind needs a block height — homunculus rewind <height>"
+
+    local hit name h
+    if ! hit="$(ckpt_at_or_below "$want")"; then
+        bad "no checkpoint at or below block $want"
+        say ""
+        say "    A rewind only sticks if the database is REPLACED. Re-pointing the cut"
+        say "    with --initial-block-height-limit leaves every block above $want in"
+        say "    rocksDb, valid and heavier, and the node climbs straight back up it —"
+        say "    measured on 2026-12-20, see the comment above this function."
+        say ""
+        say "    So there has to be a checkpoint from at or below that height:"
+        say ""
+        cmd_checkpoints
+        say ""
+        say "      take one now, before the next run :  homunculus checkpoint"
+        exit 1
+    fi
+    name="${hit%% *}"; h="${hit##* }"
+
+    if (( h < want )); then
+        warn "nearest checkpoint at or below $want is '$name' at block $h"
+        say "    landing on $h, which is $(( want - h )) block(s) earlier than asked."
+    fi
+    cmd_rollback "$name"
+}
+
 cmd_down()  { docker rm -f "$HOM_CONTAINER" >/dev/null 2>&1 && ok "stopped" || warn "not running"; }
 cmd_nuke()  { cmd_down; sudo rm -rf "$RUN"; ok "working copy deleted (snapshot kept)"; }
 cmd_reset() {
     hdr "resetting to the pristine snapshot"
     cmd_down
     cmd_up --fresh
+}
+
+# =============================================================================
+# THE EXPLORER MUST BE TOLD WHEN THE CHAIN UNDERNEATH IT IS REPLACED.
+# =============================================================================
+#
+# Reported live, 2026-12-20, after a clone + reset:
+#   *"it mixed the databases? i thought that wasnt possible ... the last 3
+#    transactions on the master chain are here, but the issued standard is also
+#    here, this shouldnt be possible"*
+#
+# It was not the node. The node was a clean mainnet clone at 846,392 and had
+# never heard of the older transaction. The explorer's Postgres held BOTH: rows
+# 846,105..846,142 indexed from the PREVIOUS homunculus chain (including that
+# `SWP|C_IssueStandard` at 846,106) and rows 846,392+ indexed from the new one.
+# One database, two different chains, nothing to tell them apart — so the UI
+# listed them together and it read exactly like a corrupted node.
+#
+# `up --fresh` and `reset` REPLACE the chain and said nothing to the explorer,
+# which went on appending. `rollback` already re-indexed because that hazard was
+# obvious there; it is the same hazard here and it was missed. The explorer is
+# now re-pointed by the SAME call in all three places.
+explorer_follow_chain() {
+    local h="$1"
+    docker ps --format '{{.Names}}' | grep -q explorer_backend_homunculus || {
+        say "    explorer is not running — nothing to re-index"; return 0; }
+    hdr "re-indexing the explorer from $h"
+    say "    the chain under it was replaced; its old rows describe a DIFFERENT chain"
+    cmd_explorer reset "$h"
 }
 
 # =============================================================================
@@ -635,7 +954,7 @@ cmd_diffenv() {
     say "    KNOWN_PEER_INFO absent    nothing to peer with"
     say "    IGNORE_BOOTSTRAP_NODES    do not dial the real network"
     say "    ENABLE_MINING_*           the mocknet must mine its own blocks"
-    say "    ENABLE_BACKUP_API=false   the mocknet is not a backup source"
+    say "    ENABLE_BACKUP_API=true    the mocknet backs up ITSELF (checkpoints)"
     say "    CLUSTER_ID, SERVICE_PORT  log tag and internal port only"
     say ""
     warn "anything listed above and NOT in that list is an untested difference"
@@ -687,13 +1006,17 @@ case "${1:-}" in
     down)    shift; cmd_down   "$@" ;;
     nuke)    shift; cmd_nuke   "$@" ;;
     reset)   shift; cmd_reset  "$@" ;;
+    checkpoint)  shift; cmd_checkpoint  "$@" ;;
+    checkpoints) shift; cmd_checkpoints "$@" ;;
+    rollback)    shift; cmd_rollback    "$@" ;;
+    rewind)      shift; cmd_rewind      "$@" ;;
     status)  shift; cmd_status "$@" ;;
     watch)   shift; cmd_watch  "$@" ;;
     logs)    shift; cmd_logs   "$@" ;;
     diffenv) shift; cmd_diffenv "$@" ;;
     explorer) shift; cmd_explorer "$@" ;;
     all)     shift; cmd_all    "$@" ;;
-    env)     set | grep -E '^(HOM_|SRC_|BUILD_DIR|SNAPSHOT|RUN)' | sort ;;
+    env)     set | grep -E '^(HOM_|SRC_|BUILD_DIR|SNAPSHOT|CHECKPOINTS|RUN)' | sort ;;
     ""|-h|--help|help)
         sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown command: $1  (try: homunculus help)" ;;

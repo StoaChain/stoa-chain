@@ -51,12 +51,26 @@ ALLOWED_ACTIONS = {
     "explorer-up": ["explorer", "up"],
     "explorer-down": ["explorer", "down"],
     "explorer-reset": ["explorer", "reset"],
+    # ROLL BACK TO A BLOCK YOU MARKED, which is a different thing from `reset`.
+    # `reset` returns to the pristine clone and takes every deployed contract
+    # with it; a checkpoint is the chain at a height you chose to keep, so a
+    # failed test can be retried without redeploying the rounds under it.
+    "checkpoint": ["checkpoint"],
+    "rollback": ["rollback"],
 }
 
 # Actions that may be given a block height. Nothing else from a request ever
 # reaches a command line, and a height must be digits and nothing else.
 HEIGHT_ACTIONS = {"explorer-up", "explorer-reset"}
 HEIGHT_RE = re.compile(r"^[0-9]{1,12}$")
+
+# Actions that may be given a checkpoint NAME — the second, and only other,
+# class of request data that reaches a command line. The pattern is the same
+# one `homunculus.sh`'s own `ckpt_ok` enforces, duplicated here ON PURPOSE:
+# this process is the network-facing one, and a validator that trusts the
+# program it is about to exec is not a validator. Both must pass.
+NAME_ACTIONS = {"checkpoint", "rollback"}
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
 
 EXPLORER_FRONTEND_PORT = os.environ.get("HOM_EXPLORER_FRONTEND_PORT", "3022")
 EXPLORER_BACKEND_PORT = os.environ.get("HOM_EXPLORER_BACKEND_PORT", "3023")
@@ -251,10 +265,13 @@ def du(path: Path) -> str:
 # jobs
 # --------------------------------------------------------------------------- #
 
-def start_job(action: str, height: str | None = None) -> str:
+def start_job(action: str, height: str | None = None,
+              name: str | None = None) -> str:
     argv = list(ALLOWED_ACTIONS[action])
     if height and action in HEIGHT_ACTIONS:
         argv.append(height)      # already validated against HEIGHT_RE
+    if name and action in NAME_ACTIONS:
+        argv.append(name)        # already validated against NAME_RE
     jid = uuid.uuid4().hex[:12]
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
     log = JOBS_DIR / f"{jid}.log"
@@ -307,6 +324,36 @@ def any_job_running() -> str | None:
 # status
 # --------------------------------------------------------------------------- #
 
+def checkpoints() -> list[dict]:
+    """Every named checkpoint, newest first — name, height, when, size.
+
+    Read off the directory rather than a registry, so a checkpoint deleted with
+    `rm -rf` simply stops being listed. A registry would outlive its directory
+    and offer a rollback to something that is not there — the same rot the Pact
+    side's `_patronslots.py` was fixed for.
+    """
+    root = HOM_ROOT / "checkpoints"
+    if not root.is_dir():
+        return []
+    out = []
+    for d in sorted(root.iterdir()):
+        if not (d / "0").is_dir():
+            continue                      # half-written or not a checkpoint
+        meta = {}
+        f = d / "meta.txt"
+        if f.is_file():
+            for line in f.read_text().splitlines():
+                if "=" in line:
+                    k, _, v = line.partition("=")
+                    meta[k] = v
+        out.append({"name": d.name,
+                    "height": meta.get("height", "?"),
+                    "taken": meta.get("taken", "?"),
+                    "size": du(d)})
+    out.sort(key=lambda r: r["taken"], reverse=True)
+    return out
+
+
 def status() -> dict:
     cfg = env_file()
     rows = container_rows()
@@ -334,6 +381,7 @@ def status() -> dict:
         "snapshot": {"present": (HOM_ROOT / "snapshot" / "0").is_dir(),
                      "size": du(HOM_ROOT / "snapshot")},
         "run": {"present": (HOM_ROOT / "run" / "0").is_dir()},
+        "checkpoints": checkpoints(),
         "manifest": man,
         "nodes": rows,
         "mock": mock,
@@ -398,6 +446,7 @@ class Handler(BaseHTTPRequestHandler):
         if action not in ALLOWED_ACTIONS:
             return self._json({"error": f"unknown action {action!r}"}, 400)
         height = None
+        name = None
         try:
             n = int(self.headers.get("Content-Length") or 0)
             if n:
@@ -407,13 +456,24 @@ class Handler(BaseHTTPRequestHandler):
                     if not HEIGHT_RE.match(raw):
                         return self._json({"error": "height must be digits"}, 400)
                     height = raw
+                rawn = str(body.get("name") or "").strip()
+                if rawn:
+                    if not NAME_RE.match(rawn):
+                        return self._json(
+                            {"error": "name: letters, digits, . _ - only (max 40)"}, 400)
+                    name = rawn
         except Exception:
             return self._json({"error": "bad request body"}, 400)
+        # ROLLBACK WITHOUT A NAME IS REFUSED RATHER THAN DEFAULTED. There is no
+        # sensible default: "the most recent" is a guess about intent, and the
+        # operation discards blocks.
+        if action == "rollback" and not name:
+            return self._json({"error": "rollback needs a checkpoint name"}, 400)
         busy = any_job_running()
         if busy:
             return self._json({"error": "another job is running",
                                "job": busy}, 409)
-        self._json({"job": start_job(action, height)})
+        self._json({"job": start_job(action, height, name)})
 
 
 PAGE = r"""<!doctype html>
@@ -536,6 +596,31 @@ PAGE = r"""<!doctype html>
       It does not touch the mocknet chain.
     </div>
   </section>
+
+  <section>
+    <h2>Checkpoints</h2>
+    <div class="actions">
+      <input id="ckptname" placeholder="name (default: the block height)" style="min-width:16rem">
+      <button class="primary" data-a="checkpoint" id="b-checkpoint">Checkpoint this chain</button>
+    </div>
+    <div id="ckpts" class="dim">&#8230;</div>
+    <div class="note">
+      A checkpoint is the chain <b>at a height you marked</b>, and rolling back to
+      one is how you retry a test without redeploying what is under it.
+      <b>Reset</b> above is a different thing: it returns to the pristine clone and
+      discards every contract deployed since.
+      <br><br>
+      Taking one and rolling back both <b>stop the node</b> for the length of a
+      copy (about 7&nbsp;GB), then start it again. Rolling back discards every
+      block mined since the checkpoint &mdash; the chain re-mines forward from it,
+      so the request keys of the discarded blocks are gone for good &mdash; and
+      re-indexes the explorer, which would otherwise be describing blocks that no
+      longer exist.
+      <br><br>
+      This is a restore, not a rewind: Chainweb has no operator-facing &ldquo;rewind
+      to height&rdquo;, so you can only return to a block you marked in advance.
+    </div>
+  </section>
 </main>
 <script>
 const $ = s => document.querySelector(s);
@@ -643,7 +728,7 @@ async function refresh(){
     const s = await (await fetch('/api/status')).json();
     $('#hdr').textContent =
       `${s.source.container||'?'} → ${s.network} · ${new Date().toLocaleTimeString()}`;
-    renderNodes(s); renderMock(s); renderExplorer(s); setBusy(s);
+    renderNodes(s); renderMock(s); renderExplorer(s); renderCkpts(s.checkpoints); setBusy(s);
     if (s.busy && !pollJob) watch(s.busy);
   }catch(e){ $('#hdr').textContent = 'dashboard unreachable'; }
 }
@@ -665,6 +750,42 @@ async function watch(jid){
   tick();
 }
 
+function renderCkpts(list){
+  const el = $('#ckpts');
+  if (!list || !list.length){
+    el.innerHTML = '<span class="dim">none yet \u2014 take one before a test run</span>';
+    return;
+  }
+  el.innerHTML = list.map(c =>
+    `<div class="row">
+       <span class="pill">block ${c.height}</span>
+       <b>${esc(c.name)}</b>
+       <span class="dim">${esc(c.taken)} \u00b7 ${esc(c.size||'?')}</span>
+       <button data-roll="${esc(c.name)}">Roll back to this</button>
+     </div>`).join('');
+  el.querySelectorAll('button[data-roll]').forEach(b=>{
+    b.addEventListener('click', ()=> rollback(b.dataset.roll));
+  });
+}
+
+/* ESCAPED BECAUSE IT IS INTERPOLATED INTO HTML. The name is operator-supplied
+   and server-validated, so nothing dangerous can reach here today — escaping
+   anyway costs nothing and does not depend on a validator two processes away
+   staying exactly as strict as it is now. */
+function esc(t){ return String(t==null?'':t).replace(/[&<>"']/g,
+  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+async function rollback(name){
+  if (!confirm('Roll back to "'+name+'"?\n\nEvery block mined since is discarded and '
+             + 'the chain re-mines forward from it. The explorer is re-indexed.')) return;
+  const r = await fetch('/api/action/rollback', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({name})});
+  const j = await r.json();
+  if (j.job) watch(j.job); else alert(j.error||'failed');
+  refresh();
+}
+
 document.querySelectorAll('button[data-a]').forEach(b=>{
   b.addEventListener('click', async ()=>{
     const a = b.dataset.a;
@@ -678,6 +799,12 @@ document.querySelectorAll('button[data-a]').forEach(b=>{
     if (CONFIRM[a] && !confirm(CONFIRM[a])) return;
 
     let body = {};
+    if (a==='checkpoint'){
+      const n = ($('#ckptname').value||'').trim();
+      if (n && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(n)){
+        alert('name: letters, digits, . _ - only (max 40)'); return; }
+      if (n) body.name = n;
+    }
     if (a==='explorer-up' || a==='explorer-reset'){
       const h = ($('#exph').value||'').trim();
       if (h && !/^[0-9]{1,12}$/.test(h)){ alert('height must be digits'); return; }
