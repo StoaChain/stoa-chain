@@ -158,6 +158,7 @@ mainnet = ChainwebVersion
         Chainweb31 -> AllChains (ForkAtBlockHeight $ BlockHeight 6_510_742) -- 2026-01-08 00:00:00+00:00
         Chainweb32-> AllChains (ForkAtForkNumber 1)
         StoaMinGasPrice -> AllChains ForkNever
+        Pact6Fork -> AllChains ForkNever
 
     , _versionGraphs =
         (to20ChainsMainnet, twentyChainGraph) `Above`

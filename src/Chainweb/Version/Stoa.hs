@@ -90,6 +90,7 @@ stoa = ChainwebVersion
         -- is safe at any time before it is reached; moving it earlier is safe
         -- only while it stays ahead of the tip.
         StoaMinGasPrice -> AllChains (ForkAtBlockHeight $ BlockHeight 600_000)
+        Pact6Fork -> AllChains ForkNever
 
         _ -> AllChains ForkAtGenesis
     , _versionUpgrades = AllChains mempty

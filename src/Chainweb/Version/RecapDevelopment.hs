@@ -83,6 +83,7 @@ recapDevnet = ChainwebVersion
         Chainweb31 -> AllChains $ ForkAtBlockHeight $ BlockHeight 710
         Chainweb32 -> AllChains $ ForkAtGenesis
         StoaMinGasPrice -> AllChains ForkNever
+        Pact6Fork -> AllChains ForkNever
 
     , _versionUpgrades = foldr (chainZip HM.union) (AllChains mempty)
         [ indexByForkHeights recapDevnet

@@ -138,6 +138,7 @@ testnet04 = ChainwebVersion
         Chainweb31 -> AllChains ForkNever
         Chainweb32 -> AllChains ForkNever
         StoaMinGasPrice -> AllChains ForkNever
+        Pact6Fork -> AllChains ForkNever
         
     , _versionGraphs =
         (to20ChainsTestnet, twentyChainGraph) `Above`

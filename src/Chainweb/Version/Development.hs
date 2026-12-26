@@ -36,6 +36,7 @@ devnet = ChainwebVersion
         -- StoaChain-only fork; must NOT be swallowed by the wildcard below,
         -- or devnet would enforce the Stoa gas floor from genesis.
         StoaMinGasPrice -> AllChains ForkNever
+        Pact6Fork -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis
     , _versionUpgrades = AllChains mempty
     , _versionGraphs = Bottom (minBound, twentyChainGraph)

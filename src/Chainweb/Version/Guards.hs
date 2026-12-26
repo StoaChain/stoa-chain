@@ -35,6 +35,7 @@ module Chainweb.Version.Guards
     , enforceKeysetFormats
     , doCheckTxHash
     , enforceStoaMinGasPrice
+    , atOrAfterPact6
     , chainweb213Pact
     , chainweb214Pact
     , chainweb215Pact
@@ -247,6 +248,16 @@ doCheckTxHash = checkFork atOrAfter CheckTxHash
 -- 'atOrAfter': the rule applies AT the activation height, not one block later.
 enforceStoaMinGasPrice :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
 enforceStoaMinGasPrice = checkFork atOrAfter StoaMinGasPrice
+
+-- | StoaChain only: is the Pact 6 engine active at consensus? From this
+-- fork height Stoa executes and stores pact state through Pact 6
+-- (@Pact6.Core.*@) instead of Pact 5 (@Pact.Core.*@). 'ForkNever' on every
+-- version, and currently 'ForkNever' on stoa too until the dispatch path is
+-- wired and an activation height is chosen, so this is always false for now.
+--
+-- 'atOrAfter': the switch applies AT the activation height, not one block later.
+atOrAfterPact6 :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
+atOrAfterPact6 = checkFork atOrAfter Pact6Fork
 
 -- | Fork for musl trans funs
 pact44NewTrans :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
