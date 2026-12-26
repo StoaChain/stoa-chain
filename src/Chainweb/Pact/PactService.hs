@@ -50,10 +50,8 @@ import Control.Exception.Safe
 import Control.Lens hiding ((:>))
 import Control.Monad
 import Control.Monad.Reader
-import Control.Monad.State.Strict
 
 import Data.Either
-import Data.Foldable (toList)
 import Data.IORef
 import qualified Data.HashMap.Strict as HM
 import Data.LogMessage
@@ -74,13 +72,10 @@ import Prelude hiding (lookup)
 import qualified Streaming as Stream
 import qualified Streaming.Prelude as Stream
 
-import qualified Pact.Gas as Pact4
-import Pact.Interpreter(PactDbEnv(..))
 import qualified Pact.JSON.Encode as J
 import qualified Pact.Types.Command as Pact4
 import qualified Pact.Types.Hash as Pact4
 import qualified Pact.Types.Runtime as Pact4 hiding (catchesPactError)
-import qualified Pact.Types.Pretty as Pact4
 
 import qualified Pact.Core.Builtin as Pact5
 import qualified Pact.Core.Persistence as Pact5
@@ -90,8 +85,6 @@ import qualified Pact.Core.Command.Types as Pact5
 import qualified Pact.Core.Command.RPC as Pact5
 import qualified Pact.Core.Hash as Pact5
 
-import qualified Chainweb.Pact4.TransactionExec as Pact4
-import qualified Chainweb.Pact4.Validations as Pact4
 
 import Chainweb.BlockHash
 import Chainweb.BlockHeader
@@ -103,10 +96,8 @@ import Chainweb.Mempool.Mempool as Mempool
 import Chainweb.Miner.Pact
 
 import Chainweb.Pact.PactService.Pact4.ExecBlock
-import qualified Chainweb.Pact4.Backend.ChainwebPactDb as Pact4
 import Chainweb.Pact.Service.PactQueue (PactQueue, getNextRequest)
 import Chainweb.Pact.Types
-import Chainweb.Pact4.SPV qualified as Pact4
 import Chainweb.Pact5.SPV qualified as Pact5
 import Chainweb.Payload
 import Chainweb.Payload.PayloadStore
@@ -115,14 +106,11 @@ import qualified Chainweb.Pact4.Transaction as Pact4
 import Chainweb.TreeDB
 import Chainweb.Utils hiding (check)
 import Chainweb.Version
-import Chainweb.Version.Guards
 import Utils.Logging.Trace
 import Chainweb.Counter
 import Data.Time.Clock
 import Text.Printf
 import Data.Time.Format.ISO8601
-import qualified Chainweb.Pact.PactService.Pact4.ExecBlock as Pact4
-import qualified Chainweb.Pact4.Types as Pact4
 import qualified Chainweb.Pact5.Backend.ChainwebPactDb as Pact5
 import qualified Data.ByteString.Short as SB
 import Data.Coerce (coerce)
@@ -131,7 +119,6 @@ import qualified Chainweb.Pact5.Types as Pact5
 import qualified Chainweb.Pact.PactService.Pact5.ExecBlock as Pact5
 import qualified Pact.Core.Evaluate as Pact5
 import qualified Pact.Core.Names as Pact5
-import Data.Functor.Product
 import qualified Chainweb.Pact5.TransactionExec as Pact5
 import qualified Chainweb.Pact5.Transaction as Pact5
 import Control.Monad.Except
@@ -276,13 +263,9 @@ initializeCoinContract v cid pwo = do
         Just currentBlockHeader ->
             if currentBlockHeader /= ParentHeader genesisHeader
             then
-                unless (pact5 v cid (view (parentHeader . blockHeight . to succ) currentBlockHeader)) $ do
-                    !mc <- Checkpointer.readFrom (Just currentBlockHeader)
-                        (SomeBlockM $ Pair Pact4.readInitModules (error "pact5")) >>= \case
-                            NoHistory -> throwM $ BlockHeaderLookupFailure
-                                $ "initializeCoinContract: internal error: latest block not found: " <> sshow currentBlockHeader
-                            Historical mc -> return mc
-                    Pact4.updateInitCache mc currentBlockHeader
+                -- Pact 5 primes no init-module cache; on a Pact-5-at-genesis chain
+                -- this branch only ever guarded the (now removed) Pact-4 engine.
+                return ()
             else do
                 logWarnPact "initializeCoinContract: Starting from genesis."
                 validateGenesis
@@ -495,43 +478,7 @@ execNewBlock mpAccess miner fill newBlockParent = pactLabel "execNewBlock" $ do
     v <- view chainwebVersion
     cid <- view chainId
     Checkpointer.readFrom (Just newBlockParent) $
-        -- TODO: after the Pact 5 fork is complete, the Pact 4 case below will
-        -- be unnecessary; the genesis blocks are already handled by 'execNewGenesisBlock'.
-        SomeBlockM $ Pair
-            (do
-                blockDbEnv <- view psBlockDbEnv
-                initCache <- initModuleCacheForBlock
-                coinbaseOutput <- Pact4.runCoinbase
-                    miner
-                    (Pact4.EnforceCoinbaseFailure True) (Pact4.CoinbaseUsePrecompiled True)
-                    initCache
-                let pactDb = Pact4._cpPactDbEnv blockDbEnv
-                finalBlockState <- fmap Pact4._benvBlockState
-                    $ liftIO
-                    $ readMVar
-                    $ pdPactDbVar
-                    $ pactDb
-                let blockInProgress = BlockInProgress
-                        { _blockInProgressModuleCache = Pact4ModuleCache initCache
-                        -- ^ we do not use the module cache populated by coinbase in
-                        -- subsequent transactions
-                        , _blockInProgressHandle = BlockHandle (Pact4._bsTxId finalBlockState) (Pact4._bsPendingBlock finalBlockState)
-                        , _blockInProgressParentHeader = Just newBlockParent
-                        , _blockInProgressRemainingGasLimit = blockGasLimit
-                        , _blockInProgressTransactions = Transactions
-                            { _transactionCoinbase = coinbaseOutput
-                            , _transactionPairs = mempty
-                            }
-                        , _blockInProgressMiner = miner
-                        , _blockInProgressPactVersion = Pact4T
-                        , _blockInProgressChainwebVersion = v
-                        , _blockInProgressChainId = cid
-                        }
-                case fill of
-                    NewBlockFill -> ForPact4 <$> Pact4.continueBlock mpAccess blockInProgress
-                    NewBlockEmpty -> return (ForPact4 blockInProgress)
-            )
-
+        SomeBlockM $
             (do
                 coinbaseOutput <- Pact5.runCoinbase miner >>= \case
                     Left coinbaseError -> internalError $ "Error during coinbase: " <> sshow coinbaseError
@@ -567,10 +514,10 @@ execContinueBlock
 execContinueBlock mpAccess blockInProgress = pactLabel "execNewBlock" $ do
     Checkpointer.readFrom newBlockParent $
         case _blockInProgressPactVersion blockInProgress of
-            -- TODO: after the Pact 5 fork is complete, the Pact 4 case below will
-            -- be unnecessary; the genesis blocks are already handled by 'execNewGenesisBlock'.
-            Pact4T -> SomeBlockM $ Pair (Pact4.continueBlock mpAccess blockInProgress) (error "pact5")
-            Pact5T -> SomeBlockM $ Pair (error "pact4") (Pact5.continueBlock mpAccess blockInProgress)
+            -- Layer-B version tags still carry a nominal Pact4T; the engine is gone,
+            -- so this arm is an unreachable bottom (Stoa is Pact-5-only).
+            Pact4T -> SomeBlockM (error "Pact 4 engine removed; Stoa is Pact-5-only")
+            Pact5T -> SomeBlockM (Pact5.continueBlock mpAccess blockInProgress)
     where
     newBlockParent = _blockInProgressParentHeader blockInProgress
 
@@ -582,23 +529,7 @@ execNewGenesisBlock
     -> Vector Pact4.UnparsedTransaction
     -> PactServiceM logger tbl PayloadWithOutputs
 execNewGenesisBlock miner newTrans = pactLabel "execNewGenesisBlock" $ do
-    historicalBlock <- Checkpointer.readFrom Nothing $ SomeBlockM $ Pair
-        (do
-            logger <- view (psServiceEnv . psLogger)
-            v <- view chainwebVersion
-            cid <- view chainId
-            txs <- liftIO $ traverse (runExceptT . Pact4.checkParse logger v cid (genesisBlockHeight v cid)) newTrans
-            parsedTxs <- case partitionEithers (V.toList txs) of
-                ([], validTxs) -> return (V.fromList validTxs)
-                (errs, _) -> internalError $ "Invalid genesis txs: " <> sshow errs
-            -- NEW GENESIS COINBASE: Reject bad coinbase, use date rule for precompilation
-            results <-
-                Pact4.execTransactions miner parsedTxs
-                (Pact4.EnforceCoinbaseFailure True)
-                (Pact4.CoinbaseUsePrecompiled False) Nothing Nothing
-                >>= throwCommandInvalidError
-            return $! toPayloadWithOutputs Pact4T miner results
-        )
+    historicalBlock <- Checkpointer.readFrom Nothing $ SomeBlockM $
         (do
             v <- view chainwebVersion
             cid <- view chainId
@@ -713,8 +644,7 @@ execReadOnlyReplay lowerBound maybeUpperBound = pactLabel "execReadOnlyReplay" $
                 $ (handleMissingBlock =<<)
                 $ runPact
                 $ Checkpointer.readFrom (Just $ ParentHeader bhParent) $
-                    SomeBlockM $ Pair
-                        (void $ Pact4.execBlock bh (CheckablePayloadWithOutputs payload))
+                    SomeBlockM
                         (void $ Pact5.execExistingBlock bh (CheckablePayloadWithOutputs payload))
             )
         validationFailed <- readIORef validationFailedRef
@@ -766,7 +696,6 @@ execLocal cwtx preflight sigVerify rdepth = pactLabel "execLocal" $ do
     e@PactServiceEnv{..} <- ask
 
     let !cmd = Pact4.payloadObj <$> cwtx
-        !pm = Pact4.publicMetaOf cmd
         !v = _chainwebVersion e
         !cid = _chainId e
 
@@ -780,82 +709,6 @@ execLocal cwtx preflight sigVerify rdepth = pactLabel "execLocal" $ do
     let timeoutLimit
             | _psEnableLocalTimeout = Just (2 * 1_000_000)
             | otherwise = Nothing
-
-    let localPact4 = do
-            pc <- view psParentHeader
-            let spv = Pact4.pactSPV bhdb (_parentHeader pc)
-            ctx <- Pact4.getTxContext noMiner pm
-            let bh = Pact4.ctxCurrentBlockHeight ctx
-            let gasModel = Pact4.getGasModel ctx
-            mc <- Pact4.getInitCache
-            dbEnv <- Pact4._cpPactDbEnv <$> view psBlockDbEnv
-            logger <- view (psServiceEnv . psLogger)
-
-            evalContT $ withEarlyReturn $ \earlyReturn -> do
-                pact4Cwtx <- liftIO (runExceptT (Pact4.checkParse logger v cid bh cwtx)) >>= \case
-                    Left err -> earlyReturn $
-                        let
-                            parseError = Pact4.CommandResult
-                                { _crReqKey = Pact4.cmdToRequestKey cmd
-                                , _crTxId = Nothing
-                                , _crResult = Pact4.PactResult (Left (Pact4.PactError Pact4.SyntaxError Pact4.noInfo [] (sshow err)))
-                                , _crGas = cmd ^. Pact4.cmdPayload . Pact4.pMeta . Pact4.pmGasLimit . to int
-                                , _crLogs = Nothing
-                                , _crContinuation = Nothing
-                                , _crMetaData = Nothing
-                                , _crEvents = []
-                                }
-                        in case preflight of
-                            Just PreflightSimulation -> Pact4LocalResultWithWarns parseError []
-                            _ -> Pact4LocalResultLegacy parseError
-                    Right pact4Cwtx -> return pact4Cwtx
-                case (preflight, sigVerify) of
-                    (_, Just NoVerify) -> do
-                        let payloadBS = SB.fromShort (Pact4._cmdPayload $ Pact4.payloadBytes <$> cwtx)
-                        let validated = Pact4.verifyHash @'Pact4.Blake2b_256 (Pact4._cmdHash cmd) payloadBS
-                        case validated of
-                            Left err -> earlyReturn $ review _MetadataValidationFailure $ NonEmpty.singleton $ Text.pack err
-                            Right _ -> return ()
-                    _ -> do
-                        let validated = Pact4.assertCommand pact4Cwtx (validPPKSchemes v cid bh) (isWebAuthnPrefixLegal v cid bh)
-                        case validated of
-                            Left err -> earlyReturn $ review _MetadataValidationFailure (pure $ displayAssertCommandError err)
-                            Right () -> return ()
-
-                --
-                -- if the ?preflight query parameter is set to True, we run the `applyCmd` workflow
-                -- otherwise, we prefer the old (default) behavior. When no preflight flag is
-                -- specified, we run the old behavior. When it is set to true, we also do metadata
-                -- validations.
-                --
-                case preflight of
-                    Just PreflightSimulation -> do
-                        lift (Pact4.liftPactServiceM (Pact4.assertPreflightMetadata cmd ctx sigVerify)) >>= \case
-                            Left err -> earlyReturn $ review _MetadataValidationFailure err
-                            Right () -> return ()
-                        let initialGas = Pact4.initialGasOf $ Pact4._cmdPayload pact4Cwtx
-                        T3 cr _mc warns <- liftIO $ Pact4.applyCmd
-                            _psVersion _psLogger _psGasLogger Nothing dbEnv
-                            noMiner gasModel ctx (TxBlockIdx 0) spv (Pact4.payloadObj <$> pact4Cwtx)
-                            initialGas mc ApplyLocal
-
-                        let cr' = hashPact4TxLogs cr
-                            warns' = Pact4.renderCompactText <$> toList warns
-                        pure $ Pact4LocalResultWithWarns cr' warns'
-                    _ -> liftIO $ do
-                        let execConfig = Pact4.mkExecutionConfig $
-                                [ Pact4.FlagAllowReadInLocal | _psAllowReadsInLocal ] ++
-                                Pact4.enablePactEvents' v cid bh ++
-                                Pact4.enforceKeysetFormats' v cid bh ++
-                                Pact4.disableReturnRTC v cid bh
-
-                        cr <- Pact4.applyLocal
-                            _psLogger _psGasLogger dbEnv
-                            gasModel ctx spv
-                            pact4Cwtx mc execConfig
-
-                        let cr' = hashPact4TxLogs cr
-                        pure $ Pact4LocalResultLegacy cr'
 
     let localPact5 = do
             ph <- view psParentHeader
@@ -958,7 +811,7 @@ execLocal cwtx preflight sigVerify rdepth = pactLabel "execLocal" $ do
                         pure $ Pact5LocalResultLegacy (hashPact5TxLogs cr)
 
     let doLocal = Checkpointer.readFromNthParent (fromIntegral rewindDepth)
-            $ SomeBlockM $ Pair localPact4 localPact5
+            $ SomeBlockM localPact5
 
     case timeoutLimit of
         Nothing -> doLocal
@@ -1062,19 +915,14 @@ execValidateBlock memPoolAccess headerToValidate payloadToValidate = pactLabel "
                                     <> ". BlockPayloadHash: " <> encodeToText (view blockPayloadHash forkBh)
                                     <> ". Block: " <> encodeToText (ObjectEncoded forkBh)
                                 Just x -> return $ payloadWithOutputsToPayloadData x
-                            SomeBlockM $ Pair
-                                (void $ Pact4.execBlock forkBh (CheckablePayload payload))
+                            SomeBlockM
                                 (void $ Pact5.execExistingBlock forkBh (CheckablePayload payload))
                             return ([], forkBh)
                             )
 
                     -- run the new block, the one we're validating, and
                     -- validate its hashes
-                    let runThisBlock = Stream.yield $ SomeBlockM $ Pair
-                            (do
-                                !output <- Pact4.execBlock headerToValidate payloadToValidate
-                                return ([output], headerToValidate)
-                            )
+                    let runThisBlock = Stream.yield $ SomeBlockM
                             (do
                                 !(gas, pwo) <- Pact5.execExistingBlock headerToValidate payloadToValidate
                                 return ([(fromIntegral (Pact5._gas gas), pwo)], headerToValidate)
@@ -1150,27 +998,9 @@ execPreInsertCheckReq txs = pactLabel "execPreInsertCheckReq" $ do
     let requestKeys = V.map Pact4.cmdToRequestKey txs
     logInfoPact $ "(request keys = " <> sshow requestKeys <> ")"
     psEnv <- ask
-    psState <- get
     logger <- view psLogger
     let timeoutLimit = fromIntegral $ (\(Micros n) -> n) $ _psPreInsertCheckTimeout psEnv
-    let act = Checkpointer.readFromLatest $ SomeBlockM $ Pair
-            (do
-                pdb <- view psBlockDbEnv
-                pc <- view psParentHeader
-                let
-                    parentTime = ParentCreationTime (view blockCreationTime $ _parentHeader pc)
-                    currHeight = succ $ view blockHeight $ _parentHeader pc
-                    v = _chainwebVersion pc
-                    cid = _chainId pc
-                liftIO $ forM txs $ \tx -> do
-                    let isGenesis = False
-                    fmap (either Just (\_ -> Nothing)) $ runExceptT $ do
-                        parsedTx <- Pact4.validateRawChainwebTx
-                            logger v cid pdb parentTime currHeight tx
-                        ExceptT $ evalPactServiceM psState psEnv . Pact4.runPactBlockM pc isGenesis pdb
-                            $ attemptBuyGasPact4 noMiner parsedTx
-                        return parsedTx
-            )
+    let act = Checkpointer.readFromLatest $ SomeBlockM $
             (do
                 db <- view psBlockDbEnv
                 ph <- view psParentHeader
@@ -1219,47 +1049,6 @@ execPreInsertCheckReq txs = pactLabel "execPreInsertCheckReq" $ do
                 logDebug_ logger $ "Mempool pre-insert check result: " <> sshow result
                 pure result
 
-    where
-    attemptBuyGasPact4
-        :: forall logger tbl. (Logger logger)
-        => Miner
-        -> Pact4.Transaction
-        -> Pact4.PactBlockM logger tbl (Either InsertError ())
-    attemptBuyGasPact4 miner tx = Pact4.localLabelBlock ("transaction", "attemptBuyGas") $ do
-            mcache <- Pact4.getInitCache
-            l <- view (psServiceEnv . psLogger)
-            do
-                let cmd = Pact4.payloadObj <$> tx
-                    gasPrice = view Pact4.cmdGasPrice cmd
-                    gasLimit = fromIntegral $ view Pact4.cmdGasLimit cmd
-                    txst = Pact4.TransactionState
-                        { _txCache = mcache
-                        , _txLogs = mempty
-                        , _txGasUsed = 0
-                        , _txGasId = Nothing
-                        , _txGasModel = Pact4._geGasModel Pact4.freeGasEnv
-                        , _txWarnings = mempty
-                        }
-                let !nid = Pact4.networkIdOf cmd
-                let !rk = Pact4.cmdToRequestKey cmd
-                pd <- Pact4.getTxContext miner (Pact4.publicMetaOf cmd)
-                bhdb <- view (psServiceEnv . psBlockHeaderDb)
-                dbEnv <- Pact4._cpPactDbEnv <$> view psBlockDbEnv
-                spv <- Pact4.pactSPV bhdb . _parentHeader <$> view psParentHeader
-                let ec = Pact4.mkExecutionConfig $
-                        [ Pact4.FlagDisableModuleInstall
-                        , Pact4.FlagDisableHistoryInTransactionalMode ] ++
-                        Pact4.disableReturnRTC (Pact4.ctxVersion pd) (Pact4.ctxChainId pd) (Pact4.ctxCurrentBlockHeight pd)
-                let buyGasEnv = Pact4.TransactionEnv Pact4.Transactional dbEnv l Nothing (Pact4.ctxToPublicData pd) spv nid gasPrice rk gasLimit ec Nothing Nothing
-
-                cr <- liftIO
-                    $! Pact4.catchesPactError l Pact4.CensorsUnexpectedError
-                    $! Pact4.execTransactionM buyGasEnv txst
-                    $! Pact4.buyGas pd cmd miner
-
-                return $ bimap (InsertErrorBuyGas . sshow) (\_ -> ()) cr
-
-
 execLookupPactTxs
     :: (CanReadablePayloadCas tbl, Logger logger)
     => Maybe ConfirmationDepth
@@ -1269,11 +1058,7 @@ execLookupPactTxs confDepth txs = pactLabel "execLookupPactTxs" $ do
     if V.null txs then return mempty else go
     where
     go = Checkpointer.readFromNthParent (maybe 0 (fromIntegral . _confirmationDepth) confDepth) $
-        SomeBlockM $ Pair
-        (do
-            dbenv <- view psBlockDbEnv
-            fmap (HM.mapKeys coerce) $ liftIO $ Pact4._cpLookupProcessedTx dbenv (coerce txs)
-        )
+        SomeBlockM
         (do
             dbenv <- view psBlockDbEnv
             fmap (HM.mapKeys coerce) $ liftIO $ Pact5.lookupPactTransactions dbenv (coerce txs)

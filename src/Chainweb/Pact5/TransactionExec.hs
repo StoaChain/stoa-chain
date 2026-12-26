@@ -558,8 +558,6 @@ applyUpgrades
   -> TxContext
   -> IO ()
 applyUpgrades logger db txCtx
-    | Just Pact4Upgrade{} <-
-        v ^? versionUpgrades . atChain cid . ix currentHeight = error "Expected Pact 4 upgrade, got Pact 5"
     | Just Pact5Upgrade{_pact5UpgradeTransactions = upgradeTxs} <-
         v ^? versionUpgrades . atChain cid . ix currentHeight = applyUpgrade upgradeTxs
      | otherwise = return ()
