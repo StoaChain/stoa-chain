@@ -53,7 +53,6 @@ import Chainweb.Pact.Backend.SQLite.DirectV2 (close_v2)
 import Chainweb.Pact.Backend.Utils
 import Chainweb.Pact.PactService
 import Chainweb.Pact.PactService (initialPayloadState, withPactService)
-import Chainweb.Pact.PactService.Checkpointer (SomeBlockM (..), readFrom, restoreAndSave)
 import Chainweb.Pact.PactService.Checkpointer.Internal (initCheckpointerResources)
 import Chainweb.Pact.PactService.Pact4.ExecBlock ()
 import Chainweb.Pact.Service.BlockValidation
@@ -76,7 +75,6 @@ import Chainweb.Payload (PayloadWithOutputs_ (_payloadWithOutputsPayloadHash), T
 import Chainweb.Payload.PayloadStore
 import Chainweb.Storage.Table.RocksDB
 import Chainweb.Test.Cut.TestBlockDb (TestBlockDb (_bdbPayloadDb, _bdbWebBlockHeaderDb), addTestBlockDb, getCutTestBlockDb, getParentTestBlockDb, mkTestBlockDb, setCutTestBlockDb)
-import Chainweb.Test.Pact4.Utils (stdoutDummyLogger, testPactServiceConfig, withBlockHeaderDb)
 import Chainweb.Test.Pact5.CmdBuilder
 import Chainweb.Test.Pact5.Utils
 import Chainweb.Test.TestVersions

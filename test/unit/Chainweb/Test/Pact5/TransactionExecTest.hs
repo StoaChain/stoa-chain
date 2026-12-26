@@ -39,7 +39,6 @@ import Control.Monad.IO.Class
 import Control.Monad.Reader
 import Control.Monad.Trans.Resource
 import Data.Decimal
-import Data.Functor.Product
 import Data.HashMap.Strict qualified as HashMap
 import Data.IORef
 import Data.Maybe (fromMaybe)
@@ -117,7 +116,7 @@ readFromAfterGenesis ver rdb act = runResourceT $ do
             throwIfNoHistory =<<
                 readFrom
                     (Just $ ParentHeader (gh ver cid))
-                    (SomeBlockM $ Pair (error "Pact4") act)
+                    (SomeBlockM act)
         return a
 
 buyGasShouldTakeGasTokensFromTheTransactionSender :: RocksDb -> IO ()

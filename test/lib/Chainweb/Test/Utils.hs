@@ -135,6 +135,9 @@ module Chainweb.Test.Utils
 , withPactDir
 , NodeDbDirs(..)
 , withTempDir
+, withBlockHeaderDb
+, stdoutDummyLogger
+, sigmaCompact
 ) where
 
 import Control.Concurrent
@@ -200,8 +203,8 @@ import UnliftIO.Async
 
 import Chainweb.BlockCreationTime
 import Chainweb.BlockHeader
-import Chainweb.BlockHeaderDB
-import Chainweb.BlockHeaderDB.Internal
+import Chainweb.BlockHeaderDB hiding (withBlockHeaderDb)
+import Chainweb.BlockHeaderDB.Internal hiding (withBlockHeaderDb)
 import Chainweb.BlockHeight
 import Chainweb.BlockWeight
 import Chainweb.ChainId
@@ -217,6 +220,7 @@ import Chainweb.Difficulty (targetToDifficulty)
 import Chainweb.Graph
 import Chainweb.HostAddress
 import Chainweb.Logger
+import Chainweb.Pact.Backend.Compaction qualified as Sigma
 import Chainweb.Mempool.Mempool (MempoolBackend(..), TransactionHash(..), BlockFill(..), mockBlockGasLimit)
 import Chainweb.MerkleUniverse
 import Chainweb.Miner.Config
@@ -1250,3 +1254,30 @@ toPact5CommandResult cr4 = case Aeson.eitherDecodeStrictText (J.encodeText cr4) 
 
 pact4Poll :: Pact4.Poll -> Pact5.PollRequest
 pact4Poll (Pact4.Poll rks) = Pact5.PollRequest $ toPact5RequestKey <$> rks
+
+-- Relocated from Chainweb.Test.Pact4.Utils (Track 2 A1). Generic test helpers
+-- with no Pact-4 engine dependency; kept Pact-5/general tests use them.
+
+withBlockHeaderDb
+    :: IO RocksDb
+    -> BlockHeader
+    -> (IO BlockHeaderDb -> TestTree)
+    -> TestTree
+withBlockHeaderDb iordb b = withResource start stop
+  where
+    start = do
+        rdb <- testRocksDb "withBlockHeaderDb" =<< iordb
+        testBlockHeaderDb rdb b
+    stop = closeBlockHeaderDb
+
+stdoutDummyLogger :: GenericLogger
+stdoutDummyLogger = genericLogger Error (putStrLn . T.unpack)
+
+sigmaCompact :: ()
+  => SQLiteEnv
+  -> SQLiteEnv
+  -> BlockHeight
+  -> IO ()
+sigmaCompact srcDb targetDb targetBlockHeight = do
+  Sigma.withDefaultLogger Warn $ \logger -> do
+    Sigma.doCompactPactState logger Sigma.defaultRetainment targetBlockHeight srcDb targetDb
