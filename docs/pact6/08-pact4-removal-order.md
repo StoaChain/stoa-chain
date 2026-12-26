@@ -267,3 +267,30 @@ Pact-5 genesis payloads, `pact-tng`, `pact-json`, and the Stoa coin contract.
 - **Verifier replay corpus.** Step 3 needs blocks that actually exercised each plugin;
   if the live chain has none for a given plugin, construct them on Homunculus before trusting
   the swap.
+
+---
+
+## 7. CORRECTION — 2026-12-26 (found while attempting Step 2)
+
+Step 1 landed and passed its replay gate (see `12` §7). Attempting **Step 2 (TxId/TxLog)**
+revealed that §3's premise — "Step 1 turns every subsequent shared-type swap into a
+single-consumer change" — is **false for any type the dead-but-still-present Pact-4 engine
+SOURCE still names.** Specifically:
+
+- `BlockHandle (pv)` in `Chainweb.Pact.Backend.Types:148` has `_blockHandleTxId :: !Pact4.TxId`.
+  It is a **shared** type (both engines' block handles) and `Pact5/Backend/ChainwebPactDb.hs`
+  bridges it to Pact-5 `TxId` via a `coerced` lens (`latestTxId`, :494). Retyping the field,
+  or `blockHistoryInsert`'s signature, breaks that bridge AND the Pact-4 engine source
+  (`Pact4/Backend/ChainwebPactDb.hs:840` uses the same shared handle).
+
+Consequence: collapsing the engine **dispatch** (Step 1) does NOT make the shared types
+single-consumer, because the Pact-4 engine **source** still compiles and names them. The
+class-(b)/shared re-roots (TxId, GasLimit, GasPrice, KeySet, verifier interface) are only
+genuinely single-consumer once the **Pact-4 engine source is deleted (Step 7)**. So the
+clean order is: Step 1 (done) → **delete the Pact-4 engine source + its test tree early**
+(the part NOT gated on the Kadena versions) → then the shared-type re-roots become trivial.
+
+The only truly-isolated part of Step 2 is deleting the dead `toPactTxLog` adapter
+(`Pact5/Backend/ChainwebPactDb.hs`, no consumer anywhere) — fold it into whichever step
+touches that file next. The Step-7 engine-source deletion is itself gated on the
+"one repo or two" Kadena-version decision (`00-PROGRAM.md` §9) — a maintainer call.
