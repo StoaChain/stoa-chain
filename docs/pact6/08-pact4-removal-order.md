@@ -1,0 +1,269 @@
+# 08 — Pact 4 removal: the dependency-ordered plan
+
+Status: **plan**, derived from the tree at `upgrade/chainweb-3.2.1` on 2026-12-26.
+This is Track 2 of [`00-PROGRAM.md`](00-PROGRAM.md). Builds on the established facts
+in §2 there; does not re-derive them.
+
+All line numbers were read from this working tree and verified. Pact-4 types live
+in the `pact` package (`Pact.Types.*`, `Pact.Parse`, `Pact.Gas`); Pact-5 types live
+in `pact-tng` (`Pact.Core.*`); `Pact.JSON.*` is the shared `pact-json` package and is
+**not** in scope — keep it.
+
+---
+
+## 0. What this plan removes, and what "clean" means here
+
+The job is to make the Pact-5 execution path, the mempool, and the `/send` surface
+stop naming any `pact` (Pact-4) type, then delete the Pact-4 engine and unlink the
+package. Because Stoa executed **zero** blocks under Pact 4 (`00-PROGRAM.md` §2.1),
+the Pact-4 engine is deleted, not kept as a historical engine — the clean Pact 5 that
+survives is the historical engine. No execution semantics on our chain change.
+
+Two things the task's framing ("six modules, then the mempool/REST surface") under-counts,
+and this plan makes explicit:
+
+1. The six modules sit on top of **shared hub types** — `GasLimit`/`GasPrice` in
+   `Chainweb.Pact.Types` + `Chainweb.Mempool.Mempool`, the verifier-plugin interface in
+   `Chainweb.VerifierPlugin`, the `KeySet` inside `Chainweb.Miner.Pact.Miner`. These are
+   consumed by **both** engines today, so they cannot be re-rooted on Pact 5 until the
+   Pact-4 engine stops consuming them.
+2. `pact` cannot be unlinked after only the six modules + mempool/REST are converted.
+   The **long pole** is the in-tree Kadena versions (`mainnet`, `testnet04`,
+   `recapDevnet`, `devnet`) and their ~18 `Chainweb.Pact.Transactions.*` upgrade-payload
+   modules — all `[Pact4.Transaction]` — plus the Pact-4 test tree and the Pact-4 uses in
+   `cwtools`. See §5.
+
+---
+
+## 1. The complete Pact-4 surface (enumerated, with replacements)
+
+### 1a. The six Pact-5-path modules
+
+| # | site | Pact-4 thing | `pact-tng` replacement | class |
+|---|---|---|---|---|
+| 1 | `Pact5/Transaction.hs:20,39,93,95` | export + `import Chainweb.Pact4.Transaction qualified as Pact4`; `parsePact4Command :: Pact4.UnparsedTransaction -> …`; `codecEncode Pact4.rawCommandCodec bs` | new Pact-5 carrier `Chainweb.Pact5.Transaction.UnparsedTransaction` (newtype over the serialised `Command Text` bytes) + its codec; body becomes `parseCommand` (already present at `:83`) | **a** |
+| 2 | `Pact5/Validations.hs:66,67,83` | `import Pact.Types.Gas as Pact4`; `import Pact.Parse as Pact4`; `Pact4.GasLimit (Pact4.ParsedInteger bgl) <- view psBlockGasLimit` | `psBlockGasLimit` becomes `Pact.Core.Gas.Types.GasLimit`; the `ParsedInteger` unwrap vanishes (Pact-5 `GasLimit` wraps `Gas Word64` directly). `:93` already converts to `P.GasLimit $ P.Gas …` — that line becomes the identity | **b** (via the `GasLimit` retype, step 4) |
+| 3 | `Pact5/TransactionExec.hs:124,132,133,134,135` + `196–228` + `561` | imports `Pact.Types.{Gas,Verifier,Capability,Names,Runtime} as Pact4`; `runVerifiers` builds `pact4TxVerifiers` (`Pact4.ModuleName/QualifiedName/Verifier/SigCapability/ParsedVerifierProof`) and calls `runVerifierPlugins` with `Pact4.Gas`; `:561` `Just Pact4Upgrade{} -> error "Expected Pact 4 upgrade, got Pact 5"` | delete the Pact5→Pact4 verifier down-conversion once the plugin interface is Pact-5 (`Pact.Core.Verifiers.Verifier`, `Pact.Core.Capabilities.CapToken`, `Pact.Core.Names.{QualifiedName,ModuleName}`, `Pact.Core.Gas.Types.Gas`); delete the `Pact4Upgrade` guard when that constructor is removed | **b** (verifier) / **a** (dead guard) |
+| 4 | `Pact5/Backend/ChainwebPactDb.hs:69,131,705–706,773` | `import Pact.Types.Persistence qualified as Pact4`; `toPactTxLog :: Pact.TxLog Pact.RowData -> Pact4.TxLog Pact.RowData`; `blockHistoryInsert :: Pact4.TxId -> …` | `Pact.Core.Persistence.TxId`; **delete** `toPactTxLog` — it is exported (`:69`) but has **no consumer anywhere in `src/`** (dead adapter) | **a** |
+| 5 | `Pact5/Templates.hs:41,98` | `import Pact.Types.KeySet as Pact4`; `convertKeySet :: Pact4.KeySet -> PactValue` | `Pact.Core.Guards.KeySet`; drop the `StableEncoding . decodeOrThrow . J.encode` JSON bridge once `Miner.Pact.MinerKeys` is Pact-5 (step 6) | **b** |
+| 6 | `Pact/PactService/Pact5/ExecBlock.hs:74,79,274,277,322,548–549,596,599` | `import Pact.Types.Gas as Pact4`; `import Chainweb.Pact4.Transaction as Pact4`; `execNewTransactions :: Miner -> Pact4.GasLimit -> … -> (…, Pact4.GasLimit, Bool)`; `fromIntegral @Pact5.SatWord @Pact4.GasLimit`; `InsertErrorUndersized (Pact4.GasPrice (ParsedDecimal …)) (Pact4.GasPrice …)`; `validateRawChainwebTx :: … -> Pact4.UnparsedTransaction -> ExceptT InsertError IO Pact5.Transaction`; `Pact5.parsePact4Command tx` | `GasLimit`/`GasPrice` → `Pact.Core.Gas.Types.*` (steps 4); the two `fromIntegral`/`GasLimit` bridges at `:281,:322` collapse to identity; `Pact4.UnparsedTransaction` → the new carrier; `parsePact4Command` → `parseCommand` | **b** (gas) / **a** (envelope) |
+
+### 1b. The shared hub types the six modules stand on
+
+| site | Pact-4 thing | replacement | note |
+|---|---|---|---|
+| `Chainweb.Pact.Types:506` | `_psBlockGasLimit :: !Pact4.GasLimit` (in **shared** `PactServiceEnv`) | `Pact.Core.Gas.Types.GasLimit` | read by `PactService.hs:197,494`, `Pact5/ExecBlock.hs:168`, `Pact5/Validations.hs:83`, and the Pact-4 `ExecBlock.hs:729` |
+| `Chainweb.Pact.Types:551` | `_pactNewBlockGasLimit :: !Pact4.GasLimit` | same | fed from config |
+| `Chainweb.Pact.Types:1159` | `_blockInProgressRemainingGasLimit :: !Pact4.GasLimit` | same | |
+| `Chainweb.Pact.Types:471` | `MempoolPreBlockCheck Pact4.UnparsedTransaction to` | new carrier | |
+| `Chainweb.Chainweb.Configuration:391` | `_configBlockGasLimit :: !Mempool.GasLimit` (re-exported Pact-4 `GasLimit`) | `Pact.Core.Gas.Types.GasLimit` | default `1_600_000` (`:456`) |
+| `Chainweb.Mempool.Mempool:136,210,213,230,231–233` | `import Pact.Types.Gas (GasLimit,GasPrice)`; `txGasPrice :: t -> GasPrice`; `txGasLimit :: t -> GasLimit`; `InsertErrorOversized GasLimit`; `InsertErrorUndersized GasPrice GasPrice` | `Pact.Core.Gas.Types.{GasLimit,GasPrice}` | `InsertError`/`TransactionConfig` are the mempool's public vocabulary |
+| `Chainweb.VerifierPlugin:38–41,56,72–79` | `import Pact.Types.{Capability,Gas,PactValue,Verifier}`; `STRef s Gas`; `runVerifierPlugins :: … -> Gas -> [Verifier ParsedVerifierProof] -> IO (Either VerifierError Gas)` | `Pact.Core.Gas.Types.Gas`, `Pact.Core.Verifiers.{Verifier,ParsedVerifierProof}`, `Pact.Core.PactValue.PactValue`, `Pact.Core.Capabilities` | `VerifierError` is already Pact-5 (`Pact.Core.Errors`) — the interface is a 4/5 chimera |
+| plugins: `VerifierPlugin/Allow.hs`, `Hyperlane/Announcement.hs`, `Hyperlane/Message/{After225,Before225}.hs`, `SignedList.hs` | Pact-4 `Gas`/`PactValue`/`Verifier` | Pact-5 equivalents | 5 of the 8 plugin files |
+| `Chainweb.Miner.Pact:65,80` | `import Pact.Types.KeySet as Pact4`; `newtype MinerKeys = MinerKeys Pact4.KeySet` | `Pact.Core.Guards.KeySet` | `Miner` embeds this; it flows into coinbase, config, mining coordination |
+| `Chainweb.Version:453–465,482` | `data PactUpgrade where Pact4Upgrade { _pact4UpgradeTransactions :: [Pact4.Transaction], … } \| Pact5Upgrade { … [Pact5.Transaction] }`; `pact4Upgrade` | drop the `Pact4Upgrade` constructor and `pact4Upgrade` | gated on removing every version that uses it (§5) |
+
+### 1c. The wire envelope → mempool → `/send` surface
+
+The mempool transaction type is `Pact4.UnparsedTransaction = Command (PayloadWithText PublicMeta Text)` (`Chainweb.Pact4.Transaction:98`). It threads through:
+
+| site | Pact-4 thing |
+|---|---|
+| `Chainweb.Pact4.Transaction:98,129` | `UnparsedTransaction`; `rawCommandCodec :: Codec UnparsedTransaction` |
+| `Chainweb.hs:273,276,777` | `Mempool.InMemConfig Pact4.UnparsedTransaction`; `_inmemTxBlockSizeLimit = gl` (a `GasLimit` wearing the word "size"); `mempoolsToServe :: [(ChainId, MempoolBackend Pact4.UnparsedTransaction)]` |
+| `Chainweb.Mempool.Consensus:60,119–120,171,183,193` | `mpcMempool :: MempoolBackend Pact4.UnparsedTransaction`; `HashableTrans (PayloadWithText PublicMeta Text)`; `toCWTransaction = codecDecode Pact4.rawCommandCodec` (fork-recovery re-insert) |
+| `Chainweb.WebPactExecutionService:42,51,52,111,132` | `Pact4.UnparsedTransaction`; `Vector (Pact4.Command (Pact4.PayloadWithText Pact4.PublicMeta Text))` |
+| `Chainweb.Pact.RestAPI.Server:147,259–272,282,306,328,613` | `_pactServerDataMempool`; `sendHandler :: … -> MempoolBackend Pact4.UnparsedTransaction -> Pact4.SubmitBatch -> Handler Pact4.RequestKeys` (Pact-4 end-to-end, carries `-- TODO: convert to Pact 5` at `:255`); `checkResult :: … (Either InsertError Pact4.UnparsedTransaction)`; `pollHandler`/`listenHandler` take the Pact-4 mempool but already speak `Pact5.PollRequest`/`ListenRequest` |
+| `Pact5/ExecBlock.hs:596` | `validateRawChainwebTx :: … -> Pact4.UnparsedTransaction -> ExceptT InsertError IO Pact5.Transaction` — the mempool→block seam |
+
+Replacement for the whole column: a Pact-5-native carrier. The thinnest correct form is a
+newtype over the serialised `Command Text` bytes with a codec mirroring `rawCommandCodec`,
+exposing `txGasPrice`/`txGasLimit`/`txMetadata`/hash via `Pact.Core.Command.Types` accessors.
+`/send`'s batch/response types move to `Pact.Core.Command.Server.*` (already imported for
+poll/listen at `Server.hs:138`).
+
+---
+
+## 2. Classification, with justification
+
+**Class (a) — pure newtype/alias swap over identical bytes; replay-safe by construction.**
+
+- **Wire envelope** (items 1, 6-envelope, 1c). Justified by `00-PROGRAM.md` §2.2:
+  `parsePact4Command` round-trips the mempool bytes through `rawCommandCodec` back into
+  `Aeson.decodeStrict'` and hands them to Pact 5's own `parseCommand`. The serialised
+  bytes never change; the hash (`txHasher`) is taken over those same bytes
+  (`Pact4.Transaction:119–125` hashes `_cmdHash`). A newtype carrying the same
+  `ShortByteString` reproduces every byte and every hash.
+- **`TxId`** (item 4). Pact-4 and Pact-5 `TxId` are both integer newtypes; the value is
+  only ever written as a SQLite `SInt` column (`ChainwebPactDb.hs:778`). The on-disk datum
+  is the integer, not the Haskell type.
+- **`toPactTxLog`** (item 4) and the **`Pact4Upgrade` guard** (item 3, `:561`): dead on our
+  chain — no `src/` consumer / no Stoa upgrade exists — so these are deletions, not swaps.
+
+**Class (b) — representation change; prove bit-identical by full replay (R2) before fleet.**
+
+- **`GasLimit`** (items 2, 6, 1b). Pact-4 `GasLimit = GasLimit ParsedInteger` (an `Integer`)
+  vs Pact-5 `GasLimit = GasLimit (Gas Word64)`. Different carrier type **and** different JSON
+  encoding. It is a consensus parameter (block validation `assertBlockGasLimit`, mempool
+  admission). The tree already bridges the two with `fromIntegral`
+  (`Validations.hs:93`, `Pact5/ExecBlock.hs:281,322`), which is exactly why a canonical swap
+  must be proven, not assumed. **This is the same type the gas redesign changes
+  (`00-PROGRAM.md` §4 / `07-gas-and-block-size.md`) — coordinate the two.**
+- **`GasPrice`** (items 6, 1b). Pact-4 `GasPrice ParsedDecimal` vs Pact-5 `GasPrice Decimal`.
+  Lives in `InsertError`/`TransactionConfig` and the min-gas-price floor (Yin engine).
+  It drives mempool **admission ordering**, which selects block contents — so the check is
+  admission-equivalence, not only pure replay.
+- **Verifier interface** (item 3, 1b). Re-typing `runVerifierPlugins` + the 5 plugins from
+  Pact-4 `Gas`/`Verifier`/`Capability`/`PactValue` to Pact-5 changes the gas-accounting path
+  inside verification; verifier gas is charged to the tx and decides tx success → block
+  outputs. Highest semantic risk item in the track. (`TransactionExec.hs:runVerifiers`
+  currently does a Pact5→Pact4 down-conversion *precisely because* the interface is Pact-4;
+  removing that conversion is the change under test.)
+- **`KeySet`** (items 5, 1b). The miner keyset is injected into coinbase/fund-tx data as a
+  `PactValue` (`Templates.hs:90–100`) and `Miner` is JSON-serialised. Re-rooting
+  `MinerKeys` on `Pact.Core.Guards.KeySet` is safe only if the resulting `PactValue` and
+  the `Miner` JSON are byte-identical.
+
+---
+
+## 3. Dependency order
+
+Principle: **a shared type that the Pact-4 engine still consumes cannot be re-rooted on
+Pact 5 until that engine is gone.** `GasLimit`, `GasPrice`, `KeySet`/`Miner` are all consumed
+by both engines today, and the mempool cannot yield a Pact-5 carrier while the Pact-4 block
+builder still reads `Pact4.UnparsedTransaction` from it. So the Pact-4 **engine dispatch** is
+collapsed early (safe on Stoa — the branch was never taken), which turns every subsequent
+shared-type swap into a single-consumer change.
+
+Each step below is the minimal set of files that compiles as a unit and is replay-checkable
+on its own. Steps 4–7 are individually large but cannot be split finer without leaving the
+tree non-compiling.
+
+**Step 0 — add the Pact-5 carrier (no wiring).** New `Chainweb.Pact5.Transaction.UnparsedTransaction`
++ codec, mirroring `rawCommandCodec` over identical bytes. Compiles alongside Pact 4; nothing
+uses it yet. *Verify:* codec round-trips a corpus of live mempool bytes to identical output. (a)
+
+**Step 1 — collapse the engine dispatch to Pact-5-only.** In `Chainweb.Pact.PactService`
+delete the Pact-4 arm of the `SomeBlockM $ Pair Pact4.readInitModules (error "pact5")`
+dispatch (`:281`) and the Pact-4 coinbase/exec branches (`:504–518`), drop
+`import … PactService.Pact4.ExecBlock`; delete the `Pact4Upgrade{}` guard at
+`TransactionExec.hs:561`. *Verify:* full replay from genesis — on Stoa the Pact-4 arm was
+never reached (Pact 5 at genesis), so output is unchanged. (a for Stoa; it also ends
+Kadena-mainnet replay capability — accepted per `00-PROGRAM.md` R4.)
+
+**Step 2 — `TxId`/`TxLog`** (`Pact5/Backend/ChainwebPactDb.hs`). Swap `Pact4.TxId` →
+`Pact.Core.Persistence.TxId` at `:773`; delete the dead `toPactTxLog` (`:69,705–706`).
+Touches only this module + the checkpointer-internal caller of `blockHistoryInsert`.
+*Verify:* integer column identical; trivial replay. (a)
+
+**Step 3 — verifier-plugin interface** (`Chainweb.VerifierPlugin` + the 5 plugins + the
+`runVerifiers` call site in `Pact5/TransactionExec.hs:196–228`). Re-type `Gas`/`Verifier`/
+`Capability`/`PactValue` on `pact-tng`; delete the Pact5→Pact4 down-conversion. *Verify:*
+replay every block containing a verifier tx (Hyperlane / SignedList / Allow); verifier-gas
+and tx outcomes must match. (b)
+
+**Step 4 — `GasLimit`/`GasPrice`** across the now-single-consumer shared hub:
+`Chainweb.Pact.Types` (`:506,:551,:1159`), `Chainweb.Chainweb.Configuration:391`,
+`Chainweb.Mempool.Mempool` (`InsertError`, `TransactionConfig`), and the collapse of the
+`fromIntegral`/`GasLimit` bridges in `Pact5/Validations.hs:83,93` and
+`Pact5/ExecBlock.hs:281,322`. *Verify:* full replay (block-gas-limit is consensus) **and**
+a mempool-admission diff on a captured tx stream (GasPrice ordering). Co-design with the gas
+workstream. (b)
+
+**Step 5 — `KeySet`/`Miner`** (`Chainweb.Miner.Pact:80`, `Pact5/Templates.hs:98`). Re-root
+`MinerKeys` on `Pact.Core.Guards.KeySet`; simplify `convertKeySet`. *Verify:* `Miner` JSON
+byte-identical; replay coinbase outputs. (b)
+
+**Step 6 — wire envelope + mempool + REST + consensus + web service.** Swap
+`Pact4.UnparsedTransaction` → the Step-0 carrier in `Chainweb.hs` (`:273,276,777`),
+`Chainweb.Chainweb.ChainResources`, `Chainweb.Mempool.{Mempool,InMem,Consensus}`,
+`Chainweb.WebPactExecutionService`, `Chainweb.Pact.Types:471`,
+`Pact5/ExecBlock.hs:596` (`validateRawChainwebTx`), and `Chainweb.Pact.RestAPI.Server`
+(`/send`, `/poll`, `/listen`, `:147,259–272,282,306,328,613`). `parsePact4Command` →
+`parseCommand`; `/send` batch/response types → `Pact.Core.Command.Server.*`. *Verify:*
+bytes/hash identical (a, §2.2); admission getters already covered by Step 4. This is the
+largest diff but semantically a newtype swap. (a)
+
+**Step 7 — delete the Pact-4 engine** (§5) and the Pact-4-only machinery left in
+`Chainweb.Pact.Types` (`CommandResultFor Pact4`, `ModuleCacheFor Pact4`,
+`TransactionFor Pact4`, `Pact4GasPurchaseFailure`, `hashPact4TxLogs`, `pact4CommandToBytes`,
+`pactLoggers`, `_Pact4LocalResult*`). After this the Pact-5 path names no `pact` type.
+
+**Step 8 — unlink `pact`** (§5, last). Nothing compiles against it; remove the dependency.
+
+Steps 1–6 are each reversible and independently shippable behind replay; Step 1 is the only
+one whose correctness rests on the Stoa-specific fact (no Pact-4 blocks), so it carries the
+replay burden for the whole track.
+
+---
+
+## 4. What unlinks `pact`, and the full gate list
+
+**The unlink itself** is four edits:
+
+- `chainweb.cabal:436` — `, pact >= 4.2.0.1` (library `build-depends`).
+- `chainweb.cabal:565` — `, pact` (the `chainweb-tests` test-suite `build-depends`).
+- `cabal.project:64–68` — the `package pact` stanza (`ghc-options`, flags).
+- `cabal.project:95–98` — the `source-repository-package` for `https://github.com/StoaChain/pact.git`
+  (tag `ef859d8b…`). Leave the `pact-5` SRP at `:100–103` and `pact-json` untouched.
+
+**But the unlink only type-checks once every `pact` consumer below is gone.** After the six
+modules + mempool/REST (Steps 1–6) these still reference `pact`:
+
+1. **The Pact-4 engine source** — `src/Chainweb/Pact4/*` (9 files) + `src/Chainweb/Pact/PactService/Pact4/ExecBlock.hs`. Remove from `chainweb.cabal` exposed-modules
+   (`:254,306,327,334,339–344`).
+2. **`Chainweb.Pact.Types` Pact-4-only machinery** — the type-family instances and helpers
+   listed in Step 7.
+3. **The verifier plugins' residue** — once Step 3 is done, none; confirm.
+4. **The in-tree Kadena versions (the long pole)** — `Chainweb.Version.{Mainnet,Testnet04,Development,RecapDevelopment}` use `pact4Upgrade` and import `Pact.Types.{Runtime,Verifier}` (e.g. `Mainnet.hs:26–27,206–210`). They are **wired into the registry**: `Chainweb.Version.Registry` seeds `[(mainnet,…),(testnet04,…)]` (`:60`), refuses to unregister them (`:78–79`), and `knownVersions = [mainnet, testnet04, recapDevnet, devnet, stoa]` (`:204`). Dropping `pact` therefore requires either deleting these versions (and rewriting the registry's baked-in defaults + `findKnownVersion`/`knownVersions`) or porting their genesis+upgrades to Pact 5. This is the open "one repo or two" question in `00-PROGRAM.md` §9.
+5. **The upgrade-payload modules** — `Chainweb.Pact.Transactions.*`: `CoinV3..V6`, `FungibleV2`, `Mainnet0..9`, `MainnetKAD`, `Other`, `RecapDevelopment` (~18 modules, `chainweb.cabal:351–368`), each `transactions :: [Pact4.Transaction]` (e.g. `CoinV3Transactions.hs:10,13`). They feed only the Kadena versions in (4); they fall with them.
+6. **Kadena Pact-4 genesis payloads** — the non-Pact5 `Chainweb.BlockHeader.Genesis.*` modules imported by the versions in (4).
+7. **The Pact-4 test tree** — §5.
+8. **`cwtools`** — `cwtools/cwtools.cabal` lists `pact` for `compact`/`ea`/`header-dump`/`db-checksum`/`pact-diff` (`:135,165,224,314`); sources `ea/Ea.hs`, `header-dump/Main.hs`, `txstream/Main.hs`, `db-checksum/Main.hs` import Pact-4. `ea` (the genesis generator) and `pact-diff` need porting or their Pact-4 paths removed before `pact` leaves `cwtools.cabal`.
+
+The `node/` executable links no `pact` directly (`node/chainweb-node.cabal` has no `pact`
+entry) — it inherits from the library, so it is **not** a gate.
+
+---
+
+## 5. The Pact-4 source + test footprint to delete
+
+**Engine source (10 files).**
+`src/Chainweb/Pact4/`: `Backend/ChainwebPactDb.hs`, `ModuleCache.hs`, `NoCoinbase.hs`,
+`SPV.hs`, `Templates.hs`, `Transaction.hs`, `TransactionExec.hs`, `Types.hs`,
+`Validations.hs` (9 files, ≈4,038 lines per `00-PROGRAM.md` §2.3) **plus**
+`src/Chainweb/Pact/PactService/Pact4/ExecBlock.hs` (the Pact-4 block executor, separate dir).
+
+**Test tree (22 files, ≈11,286 lines).**
+`test/lib/Chainweb/Test/Pact4/`: `Utils.hs`, `VerifierPluginTest/Transaction.hs`,
+`VerifierPluginTest/Transaction/Message/{After225,Before225}.hs`,
+`VerifierPluginTest/Transaction/Utils.hs`, `VerifierPluginTest/Unit.hs` (6).
+`test/unit/Chainweb/Test/Pact4/`: `Checkpointer`, `DbCacheTest`, `GrandHash`,
+`ModuleCacheOnRestart`, `NoCoinbase`, `PactExec`, `PactMultiChainTest`, `PactReplay`,
+`PactSingleChainTest`, `RemotePactTest`, `RewardsTest`, `SPV`, `SQLite`, `TTL`,
+`TransactionTests`, `VerifierPluginTest` (16).
+Remove the matching `chainweb.cabal` entries at `:507–512` and `:645–660`.
+
+**Kadena-version baggage (the long pole, §4 items 4–6).** Deleted or Pact-5-ported together
+with the registry rewrite: `Chainweb.Version.{Mainnet,Testnet04,Development,RecapDevelopment}`,
+the ~18 `Chainweb.Pact.Transactions.*` modules (`chainweb.cabal:351–368`), and their Pact-4
+genesis payloads.
+
+**Keep:** the whole `Chainweb.Pact5.*` tree (≈2,953 lines), `Chainweb.Version.Stoa` and its
+Pact-5 genesis payloads, `pact-tng`, `pact-json`, and the Stoa coin contract.
+
+---
+
+## 6. Watch-items
+
+- **R1 interaction.** Removing the `Pact4Upgrade` constructor (Step 1 / `Chainweb.Version`)
+  is a change to the shared fork/upgrade vocabulary. It is safe on Stoa (`_versionUpgrades = AllChains mempty`) but is gated on the Kadena-version decision in §4(4). Do not remove the
+  constructor while any registered version still carries a `pact4Upgrade` list.
+- **Step 1 carries the track.** Every later shared-type swap is clean *because* Step 1
+  removed the second consumer. If Step 1's replay is not clean, stop — nothing downstream is
+  valid.
+- **Gas coupling.** Step 4 (`GasLimit`) and `07-gas-and-block-size.md` edit the same type.
+  Sequence them as one design, or Step 4 will be redone when the gas model lands.
+- **Verifier replay corpus.** Step 3 needs blocks that actually exercised each plugin;
+  if the live chain has none for a given plugin, construct them on Homunculus before trusting
+  the swap.
