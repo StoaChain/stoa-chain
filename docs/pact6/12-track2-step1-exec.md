@@ -304,3 +304,32 @@ for whoever executes on AncientIntel.
   downstream is valid.
 * **MEMORY `stoa-forkatgenesis-forward-hazard`.** Leaving the `Pact4Upgrade` constructor and the
   `Version/Stoa.hs` `_ → ForkAtGenesis` wildcard untouched is correct and intentional for Step 1.
+
+---
+
+## 7. VALIDATION — 2026-12-26 (Step 1 landed + both gates green)
+
+Committed as `27a128c8a` on `chainweb-4.0`. Edits applied exactly per §2 (carrier
+collapse in Checkpointer, all 10 PactService dispatch sites, the Pact5/TransactionExec
+guard, bench). 14 now-dead imports pruned via `-Werror` (the compiler was the oracle;
+the unqualified `Chainweb.Pact.PactService.Pact4.ExecBlock` import predicted droppable
+in §3 was in fact still used and kept). Net -297 lines.
+
+**Compile gate (AncientIntel, GHC 9.10.1) — PASS.** `cabal build chainweb:lib:chainweb
+chainweb-node` links clean under -Werror; `cabal build bench` compiles. (Target note:
+`chainweb-node` is its own package, not `chainweb:chainweb-node`.)
+
+**R2 replay gate (the correctness proof) — PASS.** Read-only full-history replay of the
+live Stoa DB (7.3 GB snapshot, `~/replay-db` → copy `~/replay-run`) under the
+Pact-4-removed binary, via the existing `~/replay-good.sh` procedure:
+
+    chainweb-node --chainweb-version stoa --read-only-replay --database-directory ~/replay-run ...
+
+Replayed genesis → tip on all 10 chains (initial cut height 550,567-550,568), logged
+`finished fast forward replay`, exit 0, with NO mismatch / validation-failure / exception.
+On Stoa `pact5 v cid h` is True from genesis, so every removed Pact-4 arm was dead at
+runtime; the gate confirms the Layer-A collapse changed nothing on-chain. ~3.5 min at
+~3000 blocks/sec/chain.
+
+Per §6 the track is now unblocked: the later Track 2 steps (`08`) may layer on. The
+binary used is kept at `~/chainweb-node-p4removed` on the box.
