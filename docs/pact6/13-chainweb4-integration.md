@@ -505,3 +505,41 @@ Host-side mechanics for dual operation:
 - `pact-6.cabal:176-190` — `pact-6:pact-request-api` exposes `Pact.Core.Command.*` (collides with `pact-tng:pact-request-api`)
 - `pact-6.cabal:149-153` — `pact-6:pact-crypto` exposes `Pact.Core.Crypto.*`
 - `docs/design/03-persistence.md` — option (a): Pact 6 reads+writes Pact 5's row encoding; DB needs no migration
+
+---
+
+## VALIDATION — 2026-12-26 (de-risk experiment, BUILD_EXIT=0)
+
+Proven on AncientIntel: pact6 (`Pact6.Core.*`) and Pact 5 / pact-tng (`Pact.Core.*`)
+build together in one chainweb library component. `lib:chainweb` compiled 241/241
+under GHC 9.10.1; `Chainweb.Version.Guards` imported both engines' `Pact.Core.*`
+(pact-tng as `Pact5`, pact6 as `Pact6`) with zero ambiguity. Option B (mixins
+rename at the boundary) is confirmed.
+
+### Validated stanza (chainweb.cabal main library)
+
+    build-depends:
+        ..., pact-tng, pact-tng:pact-request-api, pact6
+    mixins:
+        pact6 (Pact.Core.Names as Pact6.Core.Names)
+
+Full integration extends the parenthesised module list. A machine-local pin is
+used on the build box (`cabal.project.local: packages: ~/pact6-src`) because it
+has no private-repo creds.
+
+### Corrections to this doc (would break a copy-paste)
+1. The package is **`pact6`**, not `pact-6` (cabal rejects `pact-6`). Use `pact6`
+   / `pact6:pact-request-api` in build-depends and mixins.
+2. pact6 has **no** `cryptonite-ed25519` / `build-tool` flags — do not mirror
+   pact-tng's `flags:` line (it errors). Use `package pact6 / ghc-options:
+   -Wwarn -Wno-missed-extra-shared-lib`.
+
+### Shared-dep unification (risk the doc raised): held
+pact6's own cabal.project is ignored as a local package; chainweb's pins govern,
+and pact6 compiled against chainweb's pact-json / ethereum-bridge / ralist with
+no manual reconciliation. Re-check on every pact6 pin bump.
+
+### Pre-existing blocker flagged (not pact6-related)
+`cabal.project.freeze` in the chainweb repo is a GHC **9.10.2** freeze, but the
+build box has GHC **9.10.1** — the freeze cannot configure a fresh build. Install
+9.10.2 or regenerate the freeze on 9.10.1.
