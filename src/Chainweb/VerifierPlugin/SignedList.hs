@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -18,6 +19,8 @@
 -- Verification process:
 --   • Computes SHA3-256 over the UTF-8 concatenation of the message parts
 --     (nested lists are recursively hashed and concatenated as needed).
+--     Decimal parts are canonicalised to minimal scale first, so that the same
+--     amount hashes identically however many trailing zeros it was written with.
 --   • Verifies the signature using the provided public key and computed hash.
 --
 -- If any check fails, the transaction aborts with a VerifierError.
@@ -30,7 +33,7 @@ import Control.Monad.Except
 import Data.Function ((&))
 
 import qualified Data.Set as Set
-import Data.Decimal (Decimal)
+import Data.Decimal (Decimal, normalizeDecimal)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import qualified Data.Vector as V
@@ -135,9 +138,18 @@ foldHashList gp gasRef = \case
       let bs = T.encodeUtf8 t
       pure (bs, Just (PLiteral (LString t)))
 
+    -- A Decimal part is an asset amount. Canonicalise it to minimal scale
+    -- before hashing, so that the same amount has the same preimage however it
+    -- was written: Show honours decimalPlaces, and both Pact's
+    -- round/floor/ceiling-with-precision and the {"decimal": "..."} wire form
+    -- can deliver trailing zeros. Without this, a signature over 1.00 fails
+    -- against a capability for 1 -- and fails indistinguishably from a forgery.
+    -- This also makes the digest agree with the capability comparison below,
+    -- which is already scale-blind (Data.Decimal's Eq compares values).
     foldNode (HLNDecimal d) = do
-      let bs = T.encodeUtf8 (T.pack (show d))
-      pure (bs, Just (PLiteral (LDecimal d)))
+      let !canonical = normalizeDecimal d
+          bs = T.encodeUtf8 (T.pack (show canonical))
+      pure (bs, Just (PLiteral (LDecimal canonical)))
 
     foldNode (HLNHashHex hexTxt) = do
       bs <- decodeHex hexTxt
@@ -166,16 +178,18 @@ decodeHex hexTxt = do
 -- | The SHA3-256 preimage this plugin folds a message list down to, together
 -- with the stripped message parts it compares against the capability.
 --
--- Exported so that the preimage is directly assertable. It needs to be: the
--- preimage of a 'Decimal' component is @show@ of that 'Decimal', which honours
--- 'decimalPlaces', so @1.00@ and @1@ are the same number with different
--- preimages and therefore different digests. No end-to-end fixture can isolate
--- that -- with one frozen signature, every scale rendering fails
+-- Exported so that the preimage is directly assertable. It needs to be:
+-- 'Data.Decimal.Show' honours 'decimalPlaces', so the scale a 'Decimal' part
+-- carries is part of the bytes that get hashed, and no end-to-end fixture can
+-- isolate that -- with one frozen signature, every scale rendering fails
 -- indistinguishably from a genuinely bad signature.
 --
--- The scale that reaches here is decided by Pact's decimal codec before the
--- plugin sees it: a bare JSON number is canonicalised, while the
--- @{"decimal": "..."}@ form preserves the scale as written.
+-- The scale that reaches the plugin is decided by Pact's decimal codec: a bare
+-- JSON number is canonicalised to minimal scale, while the
+-- @{"decimal": "..."}@ form preserves the scale as written (and which form an
+-- encoder picks depends on whether the mantissa is a safe integer). 'foldHashList'
+-- therefore canonicalises every 'Decimal' to minimal scale before hashing, so the
+-- digest is a function of the amount and not of how it was serialised.
 hashListPreimage :: PactValue -> Either T.Text (BS.ByteString, PactValue)
 hashListPreimage pv = runST $ do
     -- gas is irrelevant here; this reports the preimage, not the charge

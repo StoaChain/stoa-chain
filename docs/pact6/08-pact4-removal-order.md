@@ -368,3 +368,75 @@ To make the preimage assertable at all, `Chainweb.VerifierPlugin.SignedList` now
 `hashListPreimage`. It is needed because no end-to-end fixture can isolate this: with one
 frozen signature, every scale rendering fails indistinguishably from a genuinely bad
 signature.
+
+### 8.3 Resolution: the preimage canonicalises the amount (B2)
+
+`foldHashList` now folds `show (normalizeDecimal d)` rather than `show d`, and hands
+the canonicalised value back as the stripped message part. Minimal scale, nothing else.
+
+**What the `Decimal` actually is.** A `signed_list` message part that is a `Decimal` is
+the amount in a FinP2P instruction -- the fixtures are
+`["issue","finp2p","citi:102:<uuid>","finId",<pubkey>,<amount>]`. So the question is not
+abstract: it is whether `1`, `1.00` and `1.000000000000` of an asset are the same amount.
+They are, and before this change they produced three digests, so a genuine institutional
+signature over a padded amount failed as `"Signature verification failed"` -- indistinguishable
+from a forgery.
+
+**Padded amounts are the normal case, not an edge case.** Pact's `round`/`floor`/`ceiling`
+with a precision argument are implemented with `Data.Decimal`'s `roundTo'`, which sets the
+scale to *exactly* the requested precision and pads with zeros. `(round amount 12)` -- the
+standard token-precision idiom -- therefore yields `1.500000000000`. `*` and `/` normalise
+(their `Num`/`Fractional` instances call `normalizeDecimal`), but `+` and `-` use `roundMax`
+and inherit the wider operand's scale, and the `{"decimal": "..."}` wire form preserves
+whatever was written.
+
+**It also removes a contradiction inside the plugin.** `Data.Decimal`'s `Eq` is value-based
+(`roundMax`, then compare mantissas), so the `strippedMsgParts == capMsgParts` check at the
+plugin's entry point was *already* scale-blind. Only the digest was not. The plugin therefore
+asserted both "`1.00` and `1` are the same list" (capability check) and "they are different
+lists" (signature check). This is the reviewable form of the fix: the digest now agrees with
+the equality the plugin already relies on.
+
+**Why minimal scale and not "exactly one trailing zero on whole amounts".** The proposal on
+the table was to render whole amounts as `2.0`, to keep them visibly distinct from integers.
+Two findings killed that half:
+
+1. It is unnecessary. `parseHashListNode` has **no integer case** -- `PLiteral (LInteger _)`
+   falls through to `"Invalid PactValue type for hashing"` and the whole message is rejected.
+   Every number in a signed list is necessarily a `Decimal`, so there is no integer for `2.0`
+   to distinguish itself from. (On the wire the distinction is not the decimal point either:
+   `integerCodec` encodes integers as `{"int": n}`, so a **bare** JSON number decodes as a
+   `Decimal`.)
+2. It is expensive. Forcing scale 1 rewrites `1` to `1.0`, changing the preimage of every
+   whole amount and invalidating every existing signature vector. **There is no private key in
+   the repo** -- only `slPubKey` and `slSignature`, inherited from upstream -- so those vectors
+   cannot be regenerated, only replaced with ones we mint ourselves. They are the only
+   independent check that our digest matches upstream's implementation.
+
+Minimal scale costs neither: a bare `1` already arrives at scale 0 (`dec (Number n)` is
+`fromRational . toRational`) and `normalizeDecimal` leaves it there, so the upstream vectors
+keep verifying. Confirmed by the gate: all five `Pact5 SignedList Plugin Tests` pass,
+`signedListValidatorTestNested` (the FinP2P amount fixture) among them, and
+`signedListValidatorTest - bad signature` still fails -- the change converges representations
+without weakening verification.
+
+**Scope.** Plugin-local, deliberately. The same canonicalisation inside `LegacyCodec` would
+change every `Decimal` in Pact, coin balances included. Not that.
+
+**Two residuals in the same function, both still open.** Neither is caused by this change and
+both share its window -- free to change while verifier coverage is zero, fork-gated from the
+first transaction that uses the plugin:
+
+- **No domain separation.** `foldHashList` does `BS.concat chunks` with no delimiter and no
+  type tag, so the string `"1.0"` and the decimal `1.0` produce identical preimages, and
+  `["ab","c"]` collides with `["a","bc"]`. A nested list contributes a bare 32-byte digest,
+  so a 32-byte string collides with it too.
+- **The fold is unmetered.** The only charge is the flat `Gas 650` for signature verification;
+  hex decoding and SHA3 are free at any input size, and this change adds per-node `Rational`
+  work on top. Verifier gas belongs to the lane that owns `Chainweb.Test.Stoa.VerifierGas`.
+
+**Note for the verifier-corpus lane.** Two cases in `Chainweb.Test.Stoa.VerifierGas` pinned
+the pre-fix behaviour and now assert the wrong thing -- the `{"decimal":"1.00"}` and
+`{"decimal":"1.0000"}` cases expecting `"Signature verification failed"`. Both should now
+expect the flat-650 charge. The bare-number cases, the `{"decimal":"1"}` case and
+"the capability check itself is scale-insensitive" are all unaffected.
