@@ -50,6 +50,7 @@ import qualified Chainweb.Test.Mempool.RestAPI (tests)
 import qualified Chainweb.Test.Mempool.Sync (tests)
 import qualified Chainweb.Test.MinerReward (tests)
 import qualified Chainweb.Test.Stoa.GasFloor (tests)
+import qualified Chainweb.Test.Stoa.VerifierGas (tests)
 import qualified Chainweb.Test.Stoa.YinTransition (tests)
 import qualified Chainweb.Test.Mining (tests)
 import qualified Chainweb.Test.Misc (tests)
@@ -132,6 +133,7 @@ suite rdb =
         , Chainweb.Test.Mining.tests rdb
         , Chainweb.Test.MinerReward.tests
         , Chainweb.Test.Stoa.GasFloor.tests
+        , Chainweb.Test.Stoa.VerifierGas.tests
         , Chainweb.Test.Misc.tests
         , Chainweb.Test.Version.tests
         , testProperties "Chainweb.Test.Chainweb.Utils.Paging" Chainweb.Test.Chainweb.Utils.Paging.properties
