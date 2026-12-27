@@ -23,9 +23,11 @@ import qualified Data.Set as Set
 
 import Ethereum.Misc hiding (Word256)
 
-import Pact.Types.Runtime
-import Pact.Types.PactValue
-import Pact.Types.Capability
+import Pact.Core.Capabilities (CapToken(..))
+import Pact.Core.Gas.Types (Gas(..))
+import Pact.Core.Literal
+import Pact.Core.PactValue
+import Pact.Core.Signer (SigCapability(..))
 
 import Chainweb.VerifierPlugin.Hyperlane.Utils
 import Chainweb.Utils.Serialization (putRawByteString, runPutS, putWord32be)
@@ -38,7 +40,7 @@ plugin :: VerifierPlugin
 plugin = VerifierPlugin $ \_ proof caps gasRef -> do
   -- extract capability values
   (capLocation, capSigner, capMailboxAddress) <- case Set.toList caps of
-    [cap] -> case _scArgs cap of
+    [SigCapability (CapToken _ capArgs)] -> case capArgs of
       [location, sig, mailbox] -> return (location, sig, mailbox)
       _ -> throwError $ VerifierError "Incorrect number of capability arguments. Expected: storageLocation, signer."
     _ -> throwError $ VerifierError "Expected one capability."
@@ -83,11 +85,11 @@ plugin = VerifierPlugin $ \_ proof caps gasRef -> do
           putRawByteString $ Text.encodeUtf8 storageLocationText
 
   signatureBinary <- do
-    chargeGas gasRef 5
+    chargeGas gasRef (Gas 5)
     sig <- decodeB64UrlNoPaddingText signatureBase64
     return sig
 
-  address <- chargeGas gasRef 16250 >> recoverAddress announcementDigest signatureBinary
+  address <- chargeGas gasRef (Gas 16250) >> recoverAddress announcementDigest signatureBinary
   let addressPactValue = PLiteral . LString . encodeHex <$> address
 
   case addressPactValue of

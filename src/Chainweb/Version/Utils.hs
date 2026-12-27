@@ -90,7 +90,7 @@ import Chainweb.Utils
 import Chainweb.Utils.Rule
 import Chainweb.Version
 
-import Pact.Types.Verifier
+import Pact.Core.Names (VerifierName(..))
 
 -- -------------------------------------------------------------------------- --
 --  Utils

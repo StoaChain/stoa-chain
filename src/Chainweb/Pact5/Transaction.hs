@@ -1,8 +1,10 @@
+{-# language BangPatterns #-}
 {-# language DeriveAnyClass #-}
 {-# language DeriveFunctor #-}
 {-# language DeriveGeneric #-}
 {-# language DerivingStrategies #-}
 {-# language FlexibleContexts #-}
+{-# language FlexibleInstances #-}
 {-# language ImportQualifiedPost #-}
 {-# language LambdaCase #-}
 {-# language OverloadedStrings #-}
@@ -12,34 +14,58 @@
 
 module Chainweb.Pact5.Transaction
   ( Transaction
+  , UnparsedTransaction
+  , unparseTransaction
+  , HashableTrans(..)
   , PayloadWithText
   , payloadBytes
   , payloadObj
   , payloadCodec
+  , rawCommandCodec
+  , unparsedCommand
   , parseCommand
-  , parsePact4Command
+  , parseUnparsedTransaction
+  , cmdGasLimit
+  , cmdGasPrice
+  , cmdTimeToLive
+  , cmdCreationTime
   ) where
 
 import "aeson" Data.Aeson qualified as Aeson
 import "base" Data.Function
 import "base" GHC.Generics (Generic)
 import "bytestring" Data.ByteString.Char8 (ByteString)
+import "bytestring" Data.ByteString.Char8 qualified as B
 import "bytestring" Data.ByteString.Short qualified as SB
 import "deepseq" Control.DeepSeq
+import "hashable" Data.Hashable
 import "lens" Control.Lens
 import "pact-json" Pact.JSON.Encode qualified as J
 import "pact-json" Pact.JSON.Encode (Encode(..))
 import "pact-tng" Pact.Core.ChainData
 import "pact-tng" Pact.Core.Command.Types
 import "pact-tng" Pact.Core.Errors
+import "pact-tng" Pact.Core.Gas.Types (GasPrice)
+import "pact-tng" Pact.Core.Hash (Hash(..))
 import "pact-tng" Pact.Core.Info
 import "pact-tng" Pact.Core.Pretty qualified as Pact5
 import "text" Data.Text (Text)
 import "text" Data.Text.Encoding (decodeUtf8, encodeUtf8)
-import Chainweb.Pact4.Transaction qualified as Pact4
 import Chainweb.Utils
+import Chainweb.Utils.Serialization
 
 type Transaction = Command (PayloadWithText PublicMeta ParsedCode)
+
+-- | Pact 5 commands with the code left unparsed, as used in the mempool.
+--
+-- This is the wire envelope the mempool gossips. Both its JSON encoding
+-- ('rawCommandCodec') and the transaction identity it carries ('_cmdHash')
+-- are byte-identical to the Pact-4 carrier this replaces.
+type UnparsedTransaction = Command (PayloadWithText PublicMeta Text)
+
+-- | Throw away the parsed representation of the Pact code.
+unparseTransaction :: Transaction -> UnparsedTransaction
+unparseTransaction cmd = cmd <&> fmap _pcCode
 
 data PayloadWithText meta code = UnsafePayloadWithText
     { _payloadBytes :: !SB.ShortByteString
@@ -66,6 +92,61 @@ payloadObj :: Getter (PayloadWithText meta code) (Payload meta code)
 payloadObj = to _payloadObj
 {-# inline conlike payloadObj #-}
 
+-- | Hashable newtype of Transaction.
+--
+-- Hashes on the first 8 bytes of the command hash, exactly as the Pact-4
+-- carrier did. The command hash itself is unchanged, so mempool bucketing is
+-- preserved across the carrier swap.
+newtype HashableTrans a = HashableTrans { unHashable :: Command a }
+    deriving (Eq, Functor, Ord)
+
+instance Hashable (HashableTrans (PayloadWithText meta code)) where
+    hashWithSalt s (HashableTrans t) = hashWithSalt s hashCode
+      where
+        hc = unHash (_cmdHash t)
+        decHC = runGetEitherS getWord64le
+        !hashCode = either error id $ decHC (B.take 8 $ SB.fromShort hc)
+    {-# INLINE hashWithSalt #-}
+
+-- | A codec for the transaction type used in the mempool.
+--
+rawCommandCodec :: Codec UnparsedTransaction
+rawCommandCodec = Codec enc dec
+    where
+    enc cmd = J.encodeStrict $ J.text . decodeUtf8 . SB.fromShort . _payloadBytes <$> cmd
+    dec bs = unparsedCommand =<< Aeson.eitherDecodeStrict' bs
+
+-- | Wrap a signed command whose payload is still raw JSON text in the mempool
+-- carrier, keeping the original payload bytes verbatim so that the command
+-- hash still describes them.
+unparsedCommand :: Command Text -> Either String UnparsedTransaction
+unparsedCommand cmd = do
+    let p = encodeUtf8 $ _cmdPayload cmd
+    payloadObject <- Aeson.eitherDecodeStrict' @(Payload (StableEncoding PublicMeta) Text) p
+    let payloadWithText = UnsafePayloadWithText
+            { _payloadBytes = SB.toShort p
+            , _payloadObj = over pMeta _stableEncoding payloadObject
+            }
+    return $ payloadWithText <$ cmd
+
+-- | Access the gas limit/supply of a public chain command payload
+cmdGasLimit :: Lens' (Command (Payload PublicMeta c)) GasLimit
+cmdGasLimit = cmdPayload . pMeta . pmGasLimit
+{-# INLINE cmdGasLimit #-}
+
+-- | Get the gas price of a public chain command payload
+cmdGasPrice :: Lens' (Command (Payload PublicMeta c)) GasPrice
+cmdGasPrice = cmdPayload . pMeta . pmGasPrice
+{-# INLINE cmdGasPrice #-}
+
+cmdTimeToLive :: Lens' (Command (Payload PublicMeta c)) TTLSeconds
+cmdTimeToLive = cmdPayload . pMeta . pmTTL
+{-# INLINE cmdTimeToLive #-}
+
+cmdCreationTime :: Lens' (Command (Payload PublicMeta c)) TxCreationTime
+cmdCreationTime = cmdPayload . pMeta . pmCreationTime
+{-# INLINE cmdCreationTime #-}
+
 -- | A codec for Pact5's (Command PayloadWithText) transactions.
 --
 payloadCodec
@@ -87,17 +168,13 @@ parseCommand cmd = do
     parsedCmd <- over (_Right . cmdPayload . pMeta) _stableEncoding $ unsafeParseCommand cmd'
     return (parsedCmd & cmdPayload %~ \obj -> UnsafePayloadWithText { _payloadBytes = code, _payloadObj = obj })
 
+-- | Parse the Pact code of a command that came off the mempool wire.
+parseUnparsedTransaction :: UnparsedTransaction -> Either (PactError SpanInfo) Transaction
+parseUnparsedTransaction cmd =
+    parseCommand (decodeUtf8 . SB.fromShort . _payloadBytes <$> cmd)
+
 encodePayload :: PayloadWithText meta code -> ByteString
 encodePayload = SB.fromShort . _payloadBytes
-
-parsePact4Command :: Pact4.UnparsedTransaction -> Either (Either Text (PactError SpanInfo)) Transaction
-parsePact4Command bs =
-  case Aeson.decodeStrict' (codecEncode Pact4.rawCommandCodec bs) of
-      -- Note: this can only ever emit a `ParseError`, which by default are quite small.
-      -- Still, `pretty` instances are scary, but this cannot make it into block outputs so this should
-      -- be okay
-      Just (cmd :: Command Text) -> over _Left Right $ parseCommand cmd
-      Nothing -> Left $ Left "decode PayloadWithText failed"
 
 -- decodePayload
 --     :: ByteString

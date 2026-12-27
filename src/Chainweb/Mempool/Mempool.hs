@@ -74,7 +74,7 @@ module Chainweb.Mempool.Mempool
   , bfTxHashes
   , bfCount
 
-  , pact4TransactionConfig
+  , pact5TransactionConfig
   , mockCodec
   , mockEncode
   , mockBlockGasLimit
@@ -86,7 +86,6 @@ module Chainweb.Mempool.Mempool
   , syncMempools'
   , GasLimit(..)
   , GasPrice(..)
-  , pact4RequestKeyToTransactionHash
   , pact5RequestKeyToTransactionHash
   ) where
 ------------------------------------------------------------------------------
@@ -131,21 +130,19 @@ import System.LogLevel
 
 import qualified Pact.JSON.Encode as J
 import Pact.Parse (ParsedDecimal(..), ParsedInteger(..))
-import Pact.Types.ChainMeta (TTLSeconds(..), TxCreationTime(..))
-import Pact.Types.Command
 import Pact.Types.Gas (GasLimit(..), GasPrice(..))
-import qualified Pact.Types.Hash as Pact4
 
 import Chainweb.BlockHash
 import Chainweb.BlockHeight
 import Chainweb.Time (Micros(..), Time(..), TimeSpan(..))
 import qualified Chainweb.Time as Time
-import qualified Chainweb.Pact4.Transaction as Pact4
+import qualified Chainweb.Pact5.Transaction as Pact5Tx
 import Chainweb.Utils
 import Chainweb.Utils.Serialization
 import Data.LogMessage (LogFunctionText)
-import qualified Pact.Types.Command as Pact4
+import qualified Pact.Core.ChainData as Pact5
 import qualified Pact.Core.Command.Types as Pact5
+import qualified Pact.Core.Gas.Types as Pact5
 import qualified Pact.Core.Hash as Pact5
 
 ------------------------------------------------------------------------------
@@ -383,10 +380,17 @@ noopMempool = do
 
 ------------------------------------------------------------------------------
 
-pact4TransactionConfig
-    :: TransactionConfig Pact4.UnparsedTransaction
-pact4TransactionConfig = TransactionConfig
-    { txCodec = Pact4.rawCommandCodec
+-- | The mempool's view of a Pact transaction.
+--
+-- The carrier is Pact 5's unparsed command; its codec and its transaction
+-- hash are byte-identical to the Pact-4 carrier this replaces. The gas
+-- accessors convert Pact 5's gas types into the mempool's own (which are
+-- still Pact 4's, and are part of the mempool REST API's wire format); both
+-- conversions are value-preserving.
+pact5TransactionConfig
+    :: TransactionConfig Pact5Tx.UnparsedTransaction
+pact5TransactionConfig = TransactionConfig
+    { txCodec = Pact5Tx.rawCommandCodec
     , txHasher = commandHash
     , txHashMeta = chainwebTestHashMeta
     , txGasPrice = getGasPrice
@@ -396,20 +400,23 @@ pact4TransactionConfig = TransactionConfig
 
 
   where
-    getGasPrice = view Pact4.cmdGasPrice . fmap Pact4.payloadObj
-    getGasLimit = view Pact4.cmdGasLimit . fmap Pact4.payloadObj
-    getTimeToLive = view Pact4.cmdTimeToLive . fmap Pact4.payloadObj
-    getCreationTime = view Pact4.cmdCreationTime . fmap Pact4.payloadObj
-    commandHash c = let (Pact4.Hash !h) = Pact4.toUntypedHash $ _cmdHash c
+    payload = fmap (view Pact5Tx.payloadObj)
+    getGasPrice t = case view Pact5Tx.cmdGasPrice (payload t) of
+        Pact5.GasPrice d -> GasPrice (ParsedDecimal d)
+    getGasLimit t = case view Pact5Tx.cmdGasLimit (payload t) of
+        Pact5.GasLimit (Pact5.Gas g) -> GasLimit (ParsedInteger (fromIntegral g))
+    getTimeToLive = view Pact5Tx.cmdTimeToLive . payload
+    getCreationTime = view Pact5Tx.cmdCreationTime . payload
+    commandHash c = let !h = Pact5.unHash (Pact5._cmdHash c)
                     in TransactionHash h
     txmeta t =
         TransactionMetadata
         (toMicros ct)
         (toMicros $ ct + min maxDuration ttl)
       where
-        (TxCreationTime ct) = getCreationTime t
+        (Pact5.TxCreationTime ct) = getCreationTime t
         toMicros = Time . TimeSpan . Micros . fromIntegral . (1000000 *)
-        (TTLSeconds ttl) = getTimeToLive t
+        (Pact5.TTLSeconds ttl) = getTimeToLive t
         -- TODO: this should be defaultMaxTTL + 1 but that causes an import cycle right now
         maxDuration = 2 * 24 * 60 * 60 + 1
 
@@ -621,9 +628,6 @@ instance HasTextRepresentation TransactionHash where
   fromText = (TransactionHash . SB.toShort <$>) . decodeB64UrlNoPaddingText
   {-# INLINE toText #-}
   {-# INLINE fromText #-}
-
-pact4RequestKeyToTransactionHash :: Pact4.RequestKey -> TransactionHash
-pact4RequestKeyToTransactionHash = TransactionHash . Pact4.unHash . Pact4.unRequestKey
 
 pact5RequestKeyToTransactionHash :: Pact5.RequestKey -> TransactionHash
 pact5RequestKeyToTransactionHash = TransactionHash . Pact5.unHash . Pact5.unRequestKey

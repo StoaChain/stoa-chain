@@ -110,7 +110,7 @@ benchApplyCmd ver rdb act =
             deleteNamespaceRocksDb env.testBlockDbRocksDb
     in
     C.perBatchEnvWithCleanup setupEnv cleanupEnv $ \ ~env -> do
-        T2 a _finalPactState <- runPactServiceM (PactServiceState mempty) env.pactServiceEnv $ do
+        T2 a _finalPactState <- runPactServiceM PactServiceState env.pactServiceEnv $ do
             throwIfNoHistory =<<
                 readFrom
                     (Just $ ParentHeader (gh ver chain0))

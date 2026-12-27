@@ -34,12 +34,11 @@ import Chainweb.Miner.Pact
 import Chainweb.Pact.Backend.Types (SQLiteEnv)
 import Chainweb.Pact.Backend.Utils (openSQLiteConnection, closeSQLiteConnection, chainwebPragmas)
 import Chainweb.Pact.PactService
-import Chainweb.Pact.PactService.Pact4.ExecBlock ()
 import Chainweb.Pact.Service.BlockValidation
 import Chainweb.Pact.Service.PactInProcApi
 import Chainweb.Pact.Service.PactQueue
 import Chainweb.Pact.Types
-import Chainweb.Pact4.Transaction qualified as Pact4
+import Chainweb.Pact5.Transaction qualified as Pact5Tx
 import Chainweb.Payload
 import Chainweb.Storage.Table.RocksDB
 import Chainweb.Test.Cut.TestBlockDb (TestBlockDb(..), addTestBlockDb, getCutTestBlockDb, setCutTestBlockDb, getParentTestBlockDb, mkTestBlockDbIO)
@@ -113,7 +112,7 @@ data Fixture = Fixture
     { _chainwebVersion :: !ChainwebVersion
     , _fixtureBlockDb :: !TestBlockDb
     , _fixtureBlockDbRocksDb :: !RocksDb
-    , _fixtureMempools :: !(ChainMap (MempoolBackend Pact4.UnparsedTransaction))
+    , _fixtureMempools :: !(ChainMap (MempoolBackend Pact5Tx.UnparsedTransaction))
     , _fixturePactQueues :: !(ChainMap PactQueue)
     , _fixturePactServiceThreads :: !(ChainMap ThreadId)
     , _fixturePactServiceSqls :: !(ChainMap SQLiteEnv)
@@ -206,7 +205,7 @@ revert Fixture{..} c = do
 -- it adds empty blocks!
 advanceAllChains :: ()
     => Fixture
-    -> ChainMap (BlockHeader -> PactQueue -> MempoolBackend Pact4.UnparsedTransaction -> IO PayloadWithOutputs)
+    -> ChainMap (BlockHeader -> PactQueue -> MempoolBackend Pact5Tx.UnparsedTransaction -> IO PayloadWithOutputs)
     -> IO (ChainMap (Vector TestPact5CommandResult))
 advanceAllChains Fixture{..} blocks = do
     commandResults <-

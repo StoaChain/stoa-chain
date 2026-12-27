@@ -29,7 +29,6 @@ module Chainweb.Pact.PactService
     , execNewBlock
     , execContinueBlock
     , execValidateBlock
-    , execTransactions
     , execLocal
     , execLookupPactTxs
     , execPreInsertCheckReq
@@ -73,14 +72,13 @@ import qualified Streaming as Stream
 import qualified Streaming.Prelude as Stream
 
 import qualified Pact.JSON.Encode as J
-import qualified Pact.Types.Command as Pact4
-import qualified Pact.Types.Hash as Pact4
 import qualified Pact.Types.Runtime as Pact4 hiding (catchesPactError)
 
 import qualified Pact.Core.Builtin as Pact5
 import qualified Pact.Core.Persistence as Pact5
 import qualified Pact.Core.Gas as Pact5
 import qualified Pact.Core.Info as Pact5
+import qualified Pact.Core.ChainData as Pact5
 import qualified Pact.Core.Command.Types as Pact5
 import qualified Pact.Core.Command.RPC as Pact5
 import qualified Pact.Core.Hash as Pact5
@@ -95,14 +93,12 @@ import Chainweb.Logger
 import Chainweb.Mempool.Mempool as Mempool
 import Chainweb.Miner.Pact
 
-import Chainweb.Pact.PactService.Pact4.ExecBlock
 import Chainweb.Pact.Service.PactQueue (PactQueue, getNextRequest)
 import Chainweb.Pact.Types
 import Chainweb.Pact5.SPV qualified as Pact5
 import Chainweb.Payload
 import Chainweb.Payload.PayloadStore
 import Chainweb.Time
-import qualified Chainweb.Pact4.Transaction as Pact4
 import Chainweb.TreeDB
 import Chainweb.Utils hiding (check)
 import Chainweb.Version
@@ -186,7 +182,7 @@ withPactService ver cid chainwebLogger txFailuresCounter bhDb pdb sqlenv config 
                     , _psTxFailuresCounter = txFailuresCounter
                     , _psTxTimeLimit = _pactTxTimeLimit config
                     }
-            !pst = PactServiceState mempty
+            !pst = PactServiceState
 
         runPactServiceM pst pse $ do
             when (_pactFullHistoryRequired config) $ do
@@ -514,9 +510,6 @@ execContinueBlock
 execContinueBlock mpAccess blockInProgress = pactLabel "execNewBlock" $ do
     Checkpointer.readFrom newBlockParent $
         case _blockInProgressPactVersion blockInProgress of
-            -- Layer-B version tags still carry a nominal Pact4T; the engine is gone,
-            -- so this arm is an unreachable bottom (Stoa is Pact-5-only).
-            Pact4T -> SomeBlockM (error "Pact 4 engine removed; Stoa is Pact-5-only")
             Pact5T -> SomeBlockM (Pact5.continueBlock mpAccess blockInProgress)
     where
     newBlockParent = _blockInProgressParentHeader blockInProgress
@@ -526,7 +519,7 @@ execContinueBlock mpAccess blockInProgress = pactLabel "execNewBlock" $ do
 execNewGenesisBlock
     :: (Logger logger, CanReadablePayloadCas tbl)
     => Miner
-    -> Vector Pact4.UnparsedTransaction
+    -> Vector Pact5.UnparsedTransaction
     -> PactServiceM logger tbl PayloadWithOutputs
 execNewGenesisBlock miner newTrans = pactLabel "execNewGenesisBlock" $ do
     historicalBlock <- Checkpointer.readFrom Nothing $ SomeBlockM $
@@ -683,7 +676,7 @@ execReadOnlyReplay lowerBound maybeUpperBound = pactLabel "execReadOnlyReplay" $
 
 execLocal
     :: (Logger logger, CanReadablePayloadCas tbl)
-    => Pact4.UnparsedTransaction
+    => Pact5.UnparsedTransaction
     -> Maybe LocalPreflightSimulation
     -- ^ preflight flag
     -> Maybe LocalSignatureVerification
@@ -695,7 +688,7 @@ execLocal cwtx preflight sigVerify rdepth = pactLabel "execLocal" $ do
 
     e@PactServiceEnv{..} <- ask
 
-    let !cmd = Pact4.payloadObj <$> cwtx
+    let !cmd = view Pact5.payloadObj <$> cwtx
         !v = _chainwebVersion e
         !cid = _chainId e
 
@@ -710,32 +703,27 @@ execLocal cwtx preflight sigVerify rdepth = pactLabel "execLocal" $ do
             | _psEnableLocalTimeout = Just (2 * 1_000_000)
             | otherwise = Nothing
 
+    -- The gas limit the command asked for, used as the reported gas on the
+    -- error paths below exactly as before the carrier swap.
+    let !requestedGas = case cmd ^. Pact5.cmdPayload . Pact5.pMeta . to Pact5._pmGasLimit of
+            Pact5.GasLimit g -> g
+
     let localPact5 = do
             ph <- view psParentHeader
-            let pact5RequestKey = Pact5.RequestKey (Pact5.Hash $ Pact4.unHash $ Pact4.toUntypedHash $ Pact4._cmdHash cwtx)
+            let pact5RequestKey = Pact5.RequestKey (Pact5._cmdHash cwtx)
             evalContT $ withEarlyReturn $ \earlyReturn -> do
-                pact5Cmd <- case Pact5.parsePact4Command cwtx of
-                    Left (Left errText) -> do
-                        earlyReturn $ Pact5LocalResultLegacy Pact5.CommandResult
-                            { _crReqKey = pact5RequestKey
-                            , _crTxId = Nothing
-                            , _crResult = Pact5.PactResultErr $
-                                Pact5.pactErrorToOnChainError $ Pact5.PEParseError
-                                    (Pact5.ParsingError $ "pact 4/5 parsing compatibility mismatch: " <> errText)
-                                    (Pact5.LineInfo 0)
-                            , _crGas = Pact5.Gas $ fromIntegral $ cmd ^. Pact4.cmdPayload . Pact4.pMeta . Pact4.pmGasLimit
-                            , _crLogs = Nothing
-                            , _crContinuation = Nothing
-                            , _crMetaData = Nothing
-                            , _crEvents = []
-                            }
-                    Left (Right (fmap Pact5.spanInfoToLineInfo -> parseError)) ->
+                -- The mempool carrier is now a Pact-5 command, so the old
+                -- Pact-4 -> Pact-5 conversion arm (and the "parsing
+                -- compatibility mismatch" result it could produce) is gone;
+                -- only a genuine parse error remains.
+                pact5Cmd <- case Pact5.parseUnparsedTransaction cwtx of
+                    Left (fmap Pact5.spanInfoToLineInfo -> parseError) ->
                         earlyReturn $ Pact5LocalResultLegacy Pact5.CommandResult
                             { _crReqKey = pact5RequestKey
                             , _crTxId = Nothing
                             , _crResult = Pact5.PactResultErr $
                                 Pact5.pactErrorToOnChainError parseError
-                            , _crGas = Pact5.Gas $ fromIntegral $ cmd ^. Pact4.cmdPayload . Pact4.pMeta . Pact4.pmGasLimit
+                            , _crGas = requestedGas
                             , _crLogs = Nothing
                             , _crContinuation = Nothing
                             , _crMetaData = Nothing
@@ -748,7 +736,7 @@ execLocal cwtx preflight sigVerify rdepth = pactLabel "execLocal" $ do
                 -- TODO: unify preflight, newblock, and validateblock tx metadata validation
                 case (preflight, sigVerify) of
                     (_, Just NoVerify) -> do
-                        let payloadBS = SB.fromShort (Pact4._cmdPayload $ Pact4.payloadBytes <$> cwtx)
+                        let payloadBS = SB.fromShort (Pact5._cmdPayload $ view Pact5.payloadBytes <$> cwtx)
                         let validated = Pact5.verifyHash (Pact5._cmdHash pact5Cmd) payloadBS
                         case validated of
                             Left err -> earlyReturn $
@@ -779,7 +767,7 @@ execLocal cwtx preflight sigVerify rdepth = pactLabel "execLocal" $ do
                         commandResult <- case applyCmdResult of
                             Left err ->
                                 earlyReturn $ Pact5LocalResultWithWarns Pact5.CommandResult
-                                    { _crReqKey = Pact5.RequestKey (Pact5.Hash $ Pact4.unHash $ Pact4.toUntypedHash $ Pact4._cmdHash cwtx)
+                                    { _crReqKey = pact5RequestKey
                                     , _crTxId = Nothing
                                     , _crResult = Pact5.PactResultErr $
                                         Pact5.PactOnChainError
@@ -788,7 +776,7 @@ execLocal cwtx preflight sigVerify rdepth = pactLabel "execLocal" $ do
                                             (Pact5.ErrorType "EvalError")
                                             (Pact5.mkBoundedText $ prettyPact5GasPurchaseFailure err)
                                             (Pact5.LocatedErrorInfo Pact5.TopLevelErrorOrigin Pact5.noInfo)
-                                    , _crGas = Pact5.Gas $ fromIntegral $ cmd ^. Pact4.cmdPayload . Pact4.pMeta . Pact4.pmGasLimit
+                                    , _crGas = requestedGas
                                     , _crLogs = Nothing
                                     , _crContinuation = Nothing
                                     , _crMetaData = Nothing
@@ -992,10 +980,10 @@ execHistoricalLookup bh d k =
 
 execPreInsertCheckReq
     :: (CanReadablePayloadCas tbl, Logger logger)
-    => Vector Pact4.UnparsedTransaction
+    => Vector Pact5.UnparsedTransaction
     -> PactServiceM logger tbl (Vector (Maybe Mempool.InsertError))
 execPreInsertCheckReq txs = pactLabel "execPreInsertCheckReq" $ do
-    let requestKeys = V.map Pact4.cmdToRequestKey txs
+    let requestKeys = V.map Pact5.cmdToRequestKey txs
     logInfoPact $ "(request keys = " <> sshow requestKeys <> ")"
     psEnv <- ask
     logger <- view psLogger

@@ -66,7 +66,6 @@ module Chainweb.Pact5.Backend.ChainwebPactDb
     , blockHandlerDb
     , blockHandlerLogger
     , toTxLog
-    , toPactTxLog
     , domainTableName
     , convRowKey
     , commitBlockStateToDatabase
@@ -128,7 +127,6 @@ import Pact.Core.Persistence (throwDbOpErrorGasM)
 import Pact.Core.Persistence qualified as Pact
 import Pact.Core.Serialise qualified as Pact
 import Pact.Core.StableEncoding (encodeStable)
-import Pact.Types.Persistence qualified as Pact4
 import Prelude hiding (concat, log)
 
 data InternalDbException = InternalDbException CallStack Text
@@ -492,7 +490,7 @@ withTableExistenceCheck tableName action = do
             TableExists -> throwOnDbError (Just <$> action)
 
 latestTxId :: Lens' BlockState Pact.TxId
-latestTxId = bsBlockHandle . blockHandleTxId . coerced
+latestTxId = bsBlockHandle . blockHandleTxId
 
 writeSys
     :: Pact.Domain k v Pact.CoreBuiltin Pact.Info
@@ -702,9 +700,6 @@ toTxLog version cid bh d key value = do
         Nothing -> internalDbError $ "toTxLog: Unexpected value, unable to deserialize log: " <> sshow value
         Just v -> return $! Pact.TxLog d (fromUtf8 key) v
 
-toPactTxLog :: Pact.TxLog Pact.RowData -> Pact4.TxLog Pact.RowData
-toPactTxLog (Pact.TxLog d k v) = Pact4.TxLog d k v
-
 commitBlockStateToDatabase :: SQLiteEnv -> BlockHash -> BlockHeight -> BlockHandle Pact5 -> IO ()
 commitBlockStateToDatabase db hsh bh blockHandle = throwOnDbError $ do
     let newTables = _pendingTableCreation $ _blockHandlePending blockHandle
@@ -770,12 +765,12 @@ commitBlockStateToDatabase db hsh bh blockHandle = throwOnDbError $ do
             mutq = "INSERT OR IGNORE INTO VersionedTableMutation VALUES (?,?);"
 
     -- | Record a block as being in the history of the checkpointer.
-    blockHistoryInsert :: Pact4.TxId -> ExceptT SQ3.Error IO ()
+    blockHistoryInsert :: Pact.TxId -> ExceptT SQ3.Error IO ()
     blockHistoryInsert t =
         exec' db stmt
             [ SInt (fromIntegral bh)
             , SBlob (runPutS (encodeBlockHash hsh))
-            , SInt (fromIntegral t)
+            , SInt (fromIntegral (Pact._txId t))
             ]
         where
         stmt = "INSERT INTO BlockHistory ('blockheight','hash','endingtxid') VALUES (?,?,?);"

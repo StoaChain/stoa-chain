@@ -10,7 +10,6 @@
 
 module Chainweb.Test.Pact5.Utils
     ( initCheckpointer
-    , pactTxFrom4To5
 
         -- * Logging
     , getTestLogLevel
@@ -38,8 +37,6 @@ module Chainweb.Test.Pact5.Utils
     where
 
 import Chainweb.Chainweb (validatingMempoolConfig)
-import "pact" Pact.Types.Command qualified as Pact4
-import "pact" Pact.Types.Hash qualified as Pact4
 import Chainweb.ChainId
 import Chainweb.Logger
 import Chainweb.Mempool.Consensus
@@ -50,41 +47,32 @@ import Chainweb.Pact.PactService.Checkpointer.Internal (initCheckpointerResource
 import Chainweb.Pact.Backend.Types (Checkpointer, IntraBlockPersistence(..), SQLiteEnv)
 import Chainweb.Pact.Backend.Utils (openSQLiteConnection, closeSQLiteConnection, chainwebPragmas)
 import Chainweb.Pact.PactService
-import Chainweb.Pact.PactService.Pact4.ExecBlock ()
 import Chainweb.Pact.Service.PactInProcApi
 import Chainweb.Pact.Service.PactQueue
 import Chainweb.Pact.Types
-import Chainweb.Pact4.Transaction qualified as Pact4
 import Chainweb.Pact5.Transaction qualified as Pact5
 import Chainweb.Payload.PayloadStore
 import Chainweb.Payload.PayloadStore.RocksDB
 import Chainweb.Storage.Table.RocksDB
-import Chainweb.Utils
 import Chainweb.Version
 import Chainweb.WebBlockHeaderDB
 import Chainweb.WebPactExecutionService
 import Control.Concurrent hiding (throwTo)
 import Control.Exception (AsyncException (..), throwTo)
-import Control.Lens hiding (elements, only)
 import Control.Monad
 import Control.Monad.IO.Class
 import Control.Monad.Trans.Resource (ResourceT, allocate)
 import Control.Monad.Trans.Resource qualified as Resource
-import Data.Aeson qualified as Aeson
-import Data.ByteString.Short qualified as SBS
 import Data.HashSet (HashSet)
 import Data.HashSet qualified as HashSet
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as Text
-import Data.Text.Encoding qualified as Text
 import Data.Text.IO qualified as Text
 import Data.Vector (Vector)
 import Data.Vector qualified as Vector
 import Pact.Core.Command.Types qualified as Pact5
 import Pact.Core.Hash qualified as Pact5
-import Pact.Core.Pretty qualified as Pact5
-import Pact.JSON.Encode qualified as J
 import Pact.Types.Gas qualified as Pact4
 import System.Environment (lookupEnv)
 import System.LogLevel
@@ -125,7 +113,7 @@ withMempool :: ()
     => ChainwebVersion
     -> ChainId
     -> PactQueue
-    -> ResourceT IO (MempoolBackend Pact4.UnparsedTransaction)
+    -> ResourceT IO (MempoolBackend Pact5.UnparsedTransaction)
 withMempool v cid pactQueue = do
     pactExecutionServiceVar <- liftIO $ newMVar (mkPactExecutionService pactQueue)
     let mempoolCfg = validatingMempoolConfig cid v (Pact4.GasLimit 150_000) (Pact4.GasPrice 1e-8) pactExecutionServiceVar
@@ -136,7 +124,7 @@ withRunPactService :: (Logger logger)
     -> ChainwebVersion
     -> ChainId
     -> PactQueue
-    -> MempoolBackend Pact4.UnparsedTransaction
+    -> MempoolBackend Pact5.UnparsedTransaction
     -> WebBlockHeaderDb
     -> PayloadDb RocksDbTable
     -> PactServiceConfig
@@ -151,42 +139,25 @@ withRunPactService logger v cid pactQueue mempool webBHDb payloadDb pactServiceC
         (forkIO $ runPactService v cid logger Nothing pactQueue mempoolAccess blockHeaderDb payloadDb sqlite pactServiceConfig) --bhdb (_bdbPayloadDb tdb) sqlite pactServiceConfig)
         (\tid -> throwTo tid ThreadKilled)
 
--- | Insert a 'Pact5.Transaction' into the mempool. The mempool currently operates by default on
---   'Pact4.UnparsedTransaction's, so the txs have to be converted.
-mempoolInsertPact5 :: MempoolBackend Pact4.UnparsedTransaction -> InsertType -> [Pact5.Transaction] -> IO ()
-mempoolInsertPact5 mp insertType txs = do
-    let unparsedTxs :: [Pact4.UnparsedTransaction]
-        unparsedTxs = flip map txs $ \tx ->
-            case codecDecode Pact4.rawCommandCodec (codecEncode Pact5.payloadCodec tx) of
-                Left err -> error err
-                Right a -> a
-    mempoolInsert mp insertType $ Vector.fromList unparsedTxs
+-- | Insert a 'Pact5.Transaction' into the mempool, which carries commands
+-- with their Pact code left unparsed.
+mempoolInsertPact5 :: MempoolBackend Pact5.UnparsedTransaction -> InsertType -> [Pact5.Transaction] -> IO ()
+mempoolInsertPact5 mp insertType txs =
+    mempoolInsert mp insertType $ Vector.fromList (map Pact5.unparseTransaction txs)
 
 -- | Looks up transactions in the mempool. Returns a set which indicates pending membership of the mempool.
-mempoolLookupPact5 :: MempoolBackend Pact4.UnparsedTransaction -> Vector Pact5.Hash -> IO (HashSet Pact5.Hash)
+mempoolLookupPact5 :: MempoolBackend Pact5.UnparsedTransaction -> Vector Pact5.Hash -> IO (HashSet Pact5.Hash)
 mempoolLookupPact5 mp hashes = do
     results <- mempoolLookup mp $ Vector.map (TransactionHash . Pact5.unHash) hashes
     return $ HashSet.fromList $ Vector.toList $ flip Vector.mapMaybe results $ \case
         Missing -> Nothing
-        Pending tx -> Just $ Pact5.Hash $ Pact4.unHash $ Pact4.toUntypedHash $ Pact4._cmdHash tx
+        Pending tx -> Just $ Pact5._cmdHash tx
 
 -- | Initializes a checkpointer for a given chain.
 initCheckpointer :: ChainwebVersion -> ChainId -> SQLiteEnv -> IO (Checkpointer GenericLogger)
 initCheckpointer v cid sql = do
     logLevel <- getTestLogLevel
     initCheckpointerResources defaultModuleCacheLimit sql DoNotPersistIntraBlockWrites (genericLogger logLevel (testLogFn logLevel)) v cid
-
-pactTxFrom4To5 :: Pact4.Transaction -> Pact5.Transaction
-pactTxFrom4To5 tx =
-  let
-    e = do
-      let json = J.encode (fmap (Text.decodeUtf8 . SBS.fromShort . Pact4.payloadBytes) tx)
-      cmdWithPayload <- Aeson.eitherDecode @(Pact5.Command Text) json
-      over _Left Pact5.renderCompactString $ Pact5.parseCommand cmdWithPayload
-  in
-  case e of
-    Left err -> error err
-    Right cmds -> cmds
 
 getTestLogLevel :: IO LogLevel
 getTestLogLevel = do

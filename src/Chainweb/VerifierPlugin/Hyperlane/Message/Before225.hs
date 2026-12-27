@@ -28,9 +28,11 @@ import Data.STRef
 
 import Ethereum.Misc hiding (Word256)
 
-import Pact.Types.Runtime hiding (ChainId)
-import Pact.Types.PactValue
-import Pact.Types.Capability
+import Pact.Core.Capabilities (CapToken(..))
+import Pact.Core.Gas.Types (Gas(..))
+import Pact.Core.Literal
+import Pact.Core.PactValue
+import Pact.Core.Signer (SigCapability(..))
 
 import Chainweb.Utils.Serialization (putRawByteString, runPutS, runGetS, putWord32be)
 
@@ -41,7 +43,7 @@ import Chainweb.Utils (encodeB64UrlNoPaddingText, decodeB64UrlNoPaddingText, ssh
 import Pact.Core.Errors (VerifierError(..))
 
 base64DecodeGasCost :: Gas
-base64DecodeGasCost = 5
+base64DecodeGasCost = Gas 5
 
 runPlugin :: forall s
         . PactValue
@@ -50,11 +52,11 @@ runPlugin :: forall s
         -> ExceptT VerifierError (ST s) ()
 runPlugin proof caps gasRef = do
   -- extract capability values
-  SigCapability{..} <- case Set.toList caps of
-    [cap] -> return cap
+  capArgs <- case Set.toList caps of
+    [SigCapability (CapToken _ as)] -> return as
     _ -> throwError $ VerifierError "Expected one capability."
 
-  (capMessageBody, capRecipient, capSigners) <- case _scArgs of
+  (capMessageBody, capRecipient, capSigners) <- case capArgs of
       [mb, r, sigs] -> return (mb, r, sigs)
       _ -> throwError $ VerifierError $ "Incorrect number of capability arguments. Expected: messageBody, recipient, signers."
 
@@ -111,7 +113,7 @@ runPlugin proof caps gasRef = do
           putRawByteString messageId
 
   -- 16250 is a gas cost of the address recovery
-  addresses <- catMaybes <$> mapM (\sig -> chargeGas gasRef 16250 >> recoverAddress digest sig) mmimSignatures
+  addresses <- catMaybes <$> mapM (\sig -> chargeGas gasRef (Gas 16250) >> recoverAddress digest sig) mmimSignatures
   let addressesVals = PList $ V.fromList $ map (PLiteral . LString . encodeHex) addresses
 
   -- Note, that we check the signers for the full equality including their order and amount.

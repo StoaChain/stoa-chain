@@ -159,7 +159,6 @@ withMiningCoordination logger conf cdb inner
 
             forM_ mContinuableBlockInProgress $ \continuableBlockInProgress -> do
                 maybeNewBlock <- case continuableBlockInProgress of
-                    ForPact4 block -> fmap ForPact4 <$> _pactContinueBlock pact cid block
                     ForPact5 block -> fmap ForPact5 <$> _pactContinueBlock pact cid block
                 -- if continuing returns NoHistory then the parent header
                 -- isn't available in the checkpointer right now.

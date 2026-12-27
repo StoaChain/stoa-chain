@@ -58,7 +58,6 @@ module Chainweb.Pact.Types
     --
     -- * Pact Service State
   , PactServiceState(..)
-  , psInitCache
   , PactException(..)
   , finalizeBlock
   , RunnableBlock(..)
@@ -88,12 +87,8 @@ module Chainweb.Pact.Types
   , _LocalResultWithWarns
   , _LocalResultLegacy
   , _LocalTimeout
-  , pattern Pact4LocalResultLegacy
-  , _Pact4LocalResultLegacy
   , pattern Pact5LocalResultLegacy
   , _Pact5LocalResultLegacy
-  , pattern Pact4LocalResultWithWarns
-  , _Pact4LocalResultWithWarns
   , pattern Pact5LocalResultWithWarns
   , _Pact5LocalResultWithWarns
   , LocalReq(..)
@@ -112,7 +107,6 @@ module Chainweb.Pact.Types
   , RequestStatus(..)
   , internalError
   , LocalSignatureVerification(..)
-  , Pact4GasPurchaseFailure(..)
   , CoinbaseFailure(..)
   , Pact5CoinbaseError(..)
   , Pact5BuyGasError(..)
@@ -131,15 +125,10 @@ module Chainweb.Pact.Types
   , ModuleCacheFor(..)
   , BlockValidationFailureMsg(..)
   , toPayloadWithOutputs
-  , hashPact4TxLogs
   , hashPact5TxLogs
   , PactServiceConfig(..)
   , RequestCancelled(..)
   , convertPact5Error
-
-
-  -- * Module cache
-  , ModuleInitCache
 
     -- * Pact Service Monad
   , PactServiceM(..)
@@ -158,7 +147,6 @@ module Chainweb.Pact.Types
 
   -- , tracePactBlockM
   -- , tracePactBlockM'
-  , pactLoggers
   , logg_
   , logInfo_
   , logWarn_
@@ -176,7 +164,6 @@ module Chainweb.Pact.Types
     -- * types
   , TxTimeout(..)
   , ApplyCmdExecutionContext(..)
-  , Pact4TxFailureLog(..)
   , Pact5TxFailureLog(..)
   , AssertCommandError(..)
   , displayAssertCommandError
@@ -204,7 +191,6 @@ import Control.Monad.State.Strict
 import Data.Aeson hiding (Error,(.=))
 import Data.IORef
 import Data.LogMessage
-import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
@@ -239,12 +225,9 @@ import Chainweb.Time
 import Chainweb.Utils
 import Chainweb.Version
 import Data.Word
-import qualified Chainweb.Pact4.Transaction as Pact4
-import qualified Chainweb.Pact4.ModuleCache as Pact4
 import Data.Vector (Vector)
 import qualified Chainweb.Pact5.Transaction as Pact5
 import Data.ByteString (ByteString)
-import qualified Pact.Types.Persistence as Pact4
 import Data.Map (Map)
 import qualified Pact.Core.Persistence as Pact5
 import Data.HashMap.Strict (HashMap)
@@ -257,7 +240,6 @@ import qualified Pact.Types.Runtime as Pact4
 import qualified Pact.JSON.Encode as J
 import Numeric.Natural
 import qualified Pact.Types.Command as Pact4
-import qualified Pact.Types.Logger as Pact4
 import qualified Data.List.NonEmpty as NE
 import Control.Concurrent.STM
 import Chainweb.Payload
@@ -275,8 +257,8 @@ import qualified Data.Text.Lazy.Encoding as TL
 -- key in history, if any
 -- Not intended for public API use; ToJSONs are for logging output.
 data BlockTxHistory = BlockTxHistory
-  { _blockTxHistory :: !(Map Pact4.TxId [Pact5.TxLog Pact5.RowData])
-  , _blockPrevHistory :: !(Map Pact4.RowKey (Pact5.TxLog Pact5.RowData))
+  { _blockTxHistory :: !(Map Pact5.TxId [Pact5.TxLog Pact5.RowData])
+  , _blockPrevHistory :: !(Map Pact5.RowKey (Pact5.TxLog Pact5.RowData))
   }
   deriving (Eq,Generic)
 instance Show BlockTxHistory where
@@ -287,8 +269,7 @@ instance Show BlockTxHistory where
 -- and knows its parent header (Nothing if it's a genesis block).
 -- Reports back its own header and some extra value.
 data RunnableBlock logger a
-  = Pact4RunnableBlock (PactDbFor logger Pact4 -> Maybe ParentHeader -> IO (a, BlockHeader))
-  | Pact5RunnableBlock (PactDbFor logger Pact5 -> Maybe ParentHeader -> BlockHandle Pact5 -> IO ((a, BlockHeader), BlockHandle Pact5))
+  = Pact5RunnableBlock (PactDbFor logger Pact5 -> Maybe ParentHeader -> BlockHandle Pact5 -> IO ((a, BlockHeader), BlockHandle Pact5))
 
 -- -------------------------------------------------------------------------- --
 -- Coinbase output utils
@@ -302,14 +283,12 @@ newtype BlockValidationFailureMsg = BlockValidationFailureMsg Text
     deriving (Eq, Ord, Generic)
     deriving newtype (Show, J.Encode)
 
-data CoinbaseFailure
-  = Pact4CoinbaseFailure !Text
-  | Pact5CoinbaseFailure !Pact5CoinbaseError
+newtype CoinbaseFailure
+  = Pact5CoinbaseFailure Pact5CoinbaseError
   deriving stock (Eq, Show)
 
 instance J.Encode CoinbaseFailure where
   build = \case
-    Pact4CoinbaseFailure e -> J.build e
     Pact5CoinbaseFailure e -> J.build e
 
 data Pact5CoinbaseError
@@ -351,12 +330,6 @@ prettyPact5GasPurchaseFailure = \case
     RedeemGasPactError err -> Pact5.renderText err
   PurchaseGasTxTooBigForGasLimit rk -> sshow rk <> " Failed to purchas gas: tx too big for gas limit"
 
-data Pact4GasPurchaseFailure = Pact4GasPurchaseFailure !TransactionHash !Pact4.PactError
-  deriving (Eq, Show)
-
-instance J.Encode Pact4GasPurchaseFailure where
-    build (Pact4GasPurchaseFailure h e) = J.build (J.Array (h, e))
-
 -- | Exceptions thrown by PactService components that
 -- are _not_ recorded in blockchain record.
 --
@@ -364,10 +337,8 @@ data PactException
   = BlockValidationFailure !BlockValidationFailureMsg
   -- TODO: use this CallStack in the Show instance somehow, or the displayException impl.
   | PactInternalError !CallStack !Text
-  | PactTransactionExecError !Pact4.PactHash !Text
   | CoinbaseFailure !CoinbaseFailure
   | NoBlockValidatedYet
-  | Pact4TransactionValidationException !(NonEmpty (Pact4.PactHash, Text))
   | Pact5TransactionValidationException !(NonEmpty (Pact5.Hash, Text))
   | Pact5GenesisCommandFailed !Pact5.Hash !Text
   | Pact5GenesisCommandsInvalid ![InsertError]
@@ -382,7 +353,6 @@ data PactException
           -- ^ target header
       }
   | BlockHeaderLookupFailure !Text
-  | Pact4BuyGasFailure !Pact4GasPurchaseFailure
   | Pact5BuyGasFailure !Pact5GasPurchaseFailure
   | MempoolFillFailure !Text
   | BlockGasLimitExceeded !Pact4.Gas
@@ -399,10 +369,8 @@ instance Show PactException where
 instance J.Encode PactException where
   build (BlockValidationFailure msg) = tagged "BlockValidationFailure" msg
   build (PactInternalError _stack msg) = tagged "PactInternalError" msg
-  build (PactTransactionExecError h msg) = tagged "PactTransactionExecError" (J.Array (h, msg))
   build (CoinbaseFailure msg) = tagged "CoinbaseFailure" msg
   build NoBlockValidatedYet = tagged "NoBlockValidatedYet" J.null
-  build (Pact4TransactionValidationException l) = tagged "TransactionValidationException" (J.Array $ J.Array <$> l)
   build (Pact5TransactionValidationException l) = tagged "TransactionValidationException" (J.Array $ J.Array <$> l)
   build (PactDuplicateTableError msg) = tagged "PactDuplicateTableError" msg
   build (TransactionDecodeFailure msg) = tagged "TransactionDecodeFailure" msg
@@ -412,7 +380,6 @@ instance J.Encode PactException where
     , "_rewindExceededTarget" J..= J.encodeWithAeson (ObjectEncoded <$> _rewindExceededTarget o)
     ]
   build (BlockHeaderLookupFailure msg) = tagged "BlockHeaderLookupFailure" msg
-  build (Pact4BuyGasFailure failure) = tagged "BuyGasFailure" failure
   build (Pact5BuyGasFailure failure) = tagged "BuyGasFailure" (sshow @_ @Text failure)
   build (MempoolFillFailure msg) = tagged "MempoolFillFailure" msg
   build (Pact5GenesisCommandFailed hash text) = tagged "BlockGasLimitExceeded" (J.Array $ [sshow @_ @Text hash, text])
@@ -432,12 +399,8 @@ tagged t v = J.object
 instance Eq PactException where
   BlockValidationFailure m == BlockValidationFailure m' = m == m'
   PactInternalError _ m == PactInternalError _ m' = m == m'
-  PactTransactionExecError h m == PactTransactionExecError h' m' =
-    h == h' && m == m'
   CoinbaseFailure e == CoinbaseFailure e' = e == e'
   NoBlockValidatedYet == NoBlockValidatedYet = True
-  Pact4TransactionValidationException txs == Pact4TransactionValidationException txs' =
-    txs == txs'
   Pact5TransactionValidationException txs == Pact5TransactionValidationException txs' =
     txs == txs'
   Pact5GenesisCommandFailed txHash err == Pact5GenesisCommandFailed txHash' err' =
@@ -452,7 +415,6 @@ instance Eq PactException where
     l == l' && lt == lt' && t == t'
   BlockHeaderLookupFailure m == BlockHeaderLookupFailure m' =
     m == m'
-  Pact4BuyGasFailure f == Pact4BuyGasFailure f' = f == f'
   MempoolFillFailure m == MempoolFillFailure m' = m == m'
   BlockGasLimitExceeded g == BlockGasLimitExceeded g' = g == g'
   FullHistoryRequired e g == FullHistoryRequired e' g' =
@@ -468,7 +430,7 @@ newtype RewindLimit = RewindLimit { _rewindLimit :: Word64 }
 data MemPoolAccess = MemPoolAccess
   { mpaGetBlock
         :: !(forall to. BlockFill
-        -> MempoolPreBlockCheck Pact4.UnparsedTransaction to
+        -> MempoolPreBlockCheck Pact5.UnparsedTransaction to
         -> BlockHeight
         -> BlockHash
         -> BlockCreationTime
@@ -606,15 +568,6 @@ newtype TxTimeout = TxTimeout TransactionHash
     deriving Show
 instance Exception TxTimeout
 
-data Pact4TxFailureLog = Pact4TxFailureLog !Pact4.RequestKey !Pact4.PactError !Text
-  deriving stock (Generic)
-  deriving anyclass (NFData, Typeable)
-instance LogMessage Pact4TxFailureLog where
-  logText (Pact4TxFailureLog rk err msg) =
-    msg <> ": " <> sshow rk <> ": " <> sshow err
-instance Show Pact4TxFailureLog where
-  show m = T.unpack (logText m)
-
 data Pact5TxFailureLog = Pact5TxFailureLog !Pact5.RequestKey !Text
   deriving stock (Generic)
   deriving anyclass (NFData, Typeable)
@@ -631,13 +584,11 @@ defaultOnFatalError lf pex t = do
   where
     errMsg = T.pack (show pex) <> "\n" <> t
 
-type ModuleInitCache = M.Map BlockHeight Pact4.ModuleCache
 
+-- | PactService's mutable state. The Pact-4 engine kept a block-scoped
+-- module cache here; Pact 5 keeps none, so nothing is left to carry.
 data PactServiceState = PactServiceState
-    { _psInitCache :: !ModuleInitCache
-    }
-
-makeLenses ''PactServiceState
+    deriving stock (Eq, Show)
 
 data PactBlockEnv logger pv tbl = PactBlockEnv
   { _psServiceEnv :: !(PactServiceEnv logger tbl)
@@ -727,25 +678,6 @@ execPactServiceM st env act
 -- -------------------------------------------------------------------------- --
 -- Pact Logger
 
-pactLogLevel :: String -> LogLevel
-pactLogLevel "INFO" = Info
-pactLogLevel "ERROR" = Error
-pactLogLevel "DEBUG" = Debug
-pactLogLevel "WARN" = Warn
-pactLogLevel _ = Info
-
--- | Create Pact Loggers that use the the chainweb logging system as backend.
---
-pactLoggers :: Logger logger => logger -> Pact4.Loggers
-pactLoggers logger = Pact4.Loggers $ Pact4.mkLogger (error "ignored") fun (Pact4.LogRules mempty)
-  where
-    fun :: Pact4.LoggerLogFun
-    fun _ (Pact4.LogName n) cat msg = do
-        let namedLogger = addLabel ("logger", T.pack n) logger
-        logFunctionText namedLogger (pactLogLevel cat) $ T.pack msg
-
--- | Write log message
---
 logg_ :: (MonadIO m, Logger logger) => logger -> LogLevel -> Text -> m ()
 logg_ logger level msg = liftIO $ logFunction logger level msg
 
@@ -848,16 +780,6 @@ pattern ConvertLocalResultLegacy :: (FromJSON a, J.Encode a) => a -> LocalResult
 pattern ConvertLocalResultLegacy cr <- LocalResultLegacy (Aeson.decode . TL.encodeUtf8 . TL.fromStrict . J.getJsonText -> Just cr) where
   ConvertLocalResultLegacy cr = LocalResultLegacy (J.encodeJsonText cr)
 
-pattern Pact4LocalResultLegacy
-  :: Pact4.CommandResult Pact4.Hash
-  -> LocalResult
-pattern Pact4LocalResultLegacy cr <- ConvertLocalResultLegacy cr where
-  Pact4LocalResultLegacy cr = ConvertLocalResultLegacy cr
-_Pact4LocalResultLegacy :: Prism' LocalResult (Pact4.CommandResult Pact4.Hash)
-_Pact4LocalResultLegacy = prism' Pact4LocalResultLegacy $ \case
-  Pact4LocalResultLegacy cr -> Just cr
-  _ -> Nothing
-
 pattern Pact5LocalResultLegacy
   :: Pact5.CommandResult Pact5.Hash Pact5.PactOnChainError
   -> LocalResult
@@ -871,17 +793,6 @@ _Pact5LocalResultLegacy = prism' Pact5LocalResultLegacy $ \case
 pattern ConvertLocalResultWithWarns :: (FromJSON a, J.Encode a) => a -> [Text] -> LocalResult
 pattern ConvertLocalResultWithWarns cr warns <- LocalResultWithWarns (Aeson.decode . TL.encodeUtf8 . TL.fromStrict . J.getJsonText -> Just cr) warns where
   ConvertLocalResultWithWarns cr warns = LocalResultWithWarns (J.encodeJsonText cr) warns
-
-pattern Pact4LocalResultWithWarns
-  :: Pact4.CommandResult Pact4.Hash
-  -> [Text]
-  -> LocalResult
-pattern Pact4LocalResultWithWarns cr warns <- ConvertLocalResultWithWarns cr warns where
-  Pact4LocalResultWithWarns cr warns = ConvertLocalResultWithWarns cr warns
-_Pact4LocalResultWithWarns :: Prism' LocalResult (Pact4.CommandResult Pact4.Hash, [Text])
-_Pact4LocalResultWithWarns = prism' (uncurry Pact4LocalResultWithWarns) $ \case
-  Pact4LocalResultWithWarns cr warns -> Just (cr, warns)
-  _ -> Nothing
 
 pattern Pact5LocalResultWithWarns
   :: Pact5.CommandResult Pact5.Hash Pact5.PactOnChainError
@@ -1048,7 +959,7 @@ instance Show (ContinueBlockReq pv) where
   showsPrec p (ContinueBlockReq bip) =
       showParen (p > 10) $
         showString "ContinueBlockReq " . showsPrec 11 p . showString " " .
-        (case _blockInProgressPactVersion bip of {Pact4T -> showsPrec 11 bip; Pact5T -> showsPrec 11 bip})
+        (case _blockInProgressPactVersion bip of {Pact5T -> showsPrec 11 bip})
 
 data ValidateBlockReq = ValidateBlockReq
     { _valBlockHeader :: !BlockHeader
@@ -1056,7 +967,7 @@ data ValidateBlockReq = ValidateBlockReq
     } deriving stock Show
 
 data LocalReq = LocalReq
-    { _localRequest :: !Pact4.UnparsedTransaction
+    { _localRequest :: !Pact5.UnparsedTransaction
     , _localPreflight :: !(Maybe LocalPreflightSimulation)
     , _localSigVerification :: !(Maybe LocalSignatureVerification)
     , _localRewindDepth :: !(Maybe RewindDepth)
@@ -1072,7 +983,7 @@ instance Show LookupPactTxsReq where
         "LookupPactTxsReq@" ++ show m
 
 data PreInsertCheckReq = PreInsertCheckReq
-    { _preInsCheckTxs :: !(Vector (Pact4.Command (Pact4.PayloadWithText Pact4.PublicMeta Text)))
+    { _preInsCheckTxs :: !(Vector Pact5.UnparsedTransaction)
     }
 instance Show PreInsertCheckReq where
     show (PreInsertCheckReq v) =
@@ -1133,9 +1044,6 @@ newtype TransactionOutputProofB64 = TransactionOutputProofB64 Text
 
 
 data family ModuleCacheFor (pv :: PactVersion)
-newtype instance ModuleCacheFor Pact4
-  = Pact4ModuleCache Pact4.ModuleCache
-  deriving newtype (Eq, Show, Monoid, Semigroup)
 data instance ModuleCacheFor Pact5
   = Pact5NoModuleCache
   deriving (Eq, Show)
@@ -1145,7 +1053,6 @@ instance Semigroup (ModuleCacheFor Pact5) where
   _ <> _ = Pact5NoModuleCache
 
 type family CommandResultFor (pv :: PactVersion) where
-  CommandResultFor Pact4 = Pact4.CommandResult [Pact4.TxLogJson]
   CommandResultFor Pact5 = Pact5.CommandResult [Pact5.TxLog ByteString] (Pact5.PactError Pact5.Info)
 
 -- State from a block in progress, which is used to extend blocks after
@@ -1165,13 +1072,6 @@ data BlockInProgress pv = BlockInProgress
 instance Eq (BlockInProgress pv) where
   bip == bip' =
     case (_blockInProgressPactVersion bip, _blockInProgressPactVersion bip') of
-      (Pact4T, Pact4T) ->
-        _blockInProgressHandle bip == _blockInProgressHandle bip' &&
-        _blockInProgressModuleCache bip == _blockInProgressModuleCache bip' &&
-        _blockInProgressParentHeader bip == _blockInProgressParentHeader bip' &&
-        _blockInProgressRemainingGasLimit bip == _blockInProgressRemainingGasLimit  bip' &&
-        _blockInProgressMiner bip == _blockInProgressMiner bip' &&
-        _blockInProgressTransactions bip == _blockInProgressTransactions  bip'
       (Pact5T, Pact5T) ->
         _blockInProgressHandle bip == _blockInProgressHandle bip' &&
         _blockInProgressModuleCache bip == _blockInProgressModuleCache bip' &&
@@ -1201,8 +1101,6 @@ blockInProgressParent bip =
 instance Show (BlockInProgress pv) where
   show bip = unwords
     [ case _blockInProgressPactVersion bip of
-      Pact4T ->
-        "Pact4 block,"
       Pact5T ->
         "Pact5 block,"
     , T.unpack (blockHashToTextShort $ fromMaybe
@@ -1219,19 +1117,6 @@ finalizeBlock bip =
     (_blockInProgressPactVersion bip)
     (_blockInProgressMiner bip)
     (_blockInProgressTransactions bip)
-
-pact4CommandToBytes :: Pact4.Command Text -> Transaction
-pact4CommandToBytes cwTrans =
-    let plBytes = J.encodeStrict cwTrans
-    in Transaction { _transactionBytes = plBytes }
-
-pact4CommandResultToBytes :: Pact4.CommandResult Pact4.Hash -> TransactionOutput
-pact4CommandResultToBytes cr =
-    let outBytes = J.encodeStrict cr
-    in TransactionOutput { _transactionOutputBytes = outBytes }
-
-hashPact4TxLogs :: Pact4.CommandResult [Pact4.TxLogJson] -> Pact4.CommandResult Pact4.Hash
-hashPact4TxLogs = over (Pact4.crLogs . _Just) $ Pact4.pactHash . Pact4.encodeTxLogJsonArray
 
 pact5CommandToBytes :: Pact5.Command Text -> Transaction
 pact5CommandToBytes tx = Transaction
@@ -1254,21 +1139,6 @@ hashPact5TxLogs cr = cr & over (Pact5.crLogs . _Just)
   (\ls -> Pact5.hashTxLogs ls)
 
 toPayloadWithOutputs :: PactVersionT pv -> Miner -> Transactions pv (CommandResultFor pv) -> PayloadWithOutputs
-toPayloadWithOutputs Pact4T mi ts =
-    let oldSeq = _transactionPairs ts
-        trans = cmdBSToTx . fst <$> oldSeq
-        transOuts = pact4CommandResultToBytes . hashPact4TxLogs . snd <$> oldSeq
-
-        miner = toMinerData mi
-        cb = CoinbaseOutput $ J.encodeStrict $ hashPact4TxLogs $ _transactionCoinbase ts
-        blockTrans = snd $ newBlockTransactions miner trans
-        cmdBSToTx = pact4CommandToBytes
-          . fmap (T.decodeUtf8 . SB.fromShort . Pact4.payloadBytes)
-        blockOuts = snd $ newBlockOutputs cb transOuts
-
-        blockPL = blockPayload blockTrans blockOuts
-        plData = payloadData blockTrans blockPL
-    in payloadWithOutputs plData cb transOuts
 toPayloadWithOutputs Pact5T mi ts =
     let
         oldSeq :: Vector (TransactionFor Pact5, CommandResultFor Pact5)
@@ -1297,7 +1167,6 @@ toPayloadWithOutputs Pact5T mi ts =
     in payloadWithOutputs plData cb transOuts
 
 type family TransactionFor (pv :: PactVersion) where
-  TransactionFor Pact4 = Pact4.Transaction
   TransactionFor Pact5 = Pact5.Transaction
 
 data Transactions (pv :: PactVersion) r = Transactions
@@ -1305,11 +1174,8 @@ data Transactions (pv :: PactVersion) r = Transactions
     , _transactionCoinbase :: !(CommandResultFor pv)
     }
     deriving stock (Functor, Foldable, Traversable, Generic)
-deriving stock instance Eq r => Eq (Transactions Pact4 r)
 deriving stock instance Eq r => Eq (Transactions Pact5 r)
-deriving stock instance Show r => Show (Transactions Pact4 r)
 deriving stock instance Show r => Show (Transactions Pact5 r)
-deriving anyclass instance NFData r => NFData (Transactions Pact4 r)
 -- why doesn't this compile?
 -- deriving anyclass instance NFData r => NFData (Transactions Pact5 r)
 instance NFData r => NFData (Transactions Pact5 r) where

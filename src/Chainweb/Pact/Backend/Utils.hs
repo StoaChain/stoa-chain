@@ -84,8 +84,8 @@ import System.LogLevel
 
 -- pact
 
-import qualified Pact.Types.Persistence as Pact4
 import qualified Pact.Types.SQLite as Pact4
+import qualified Pact.Core.Persistence as Pact5
 import Pact.Types.Util (AsString(..))
 
 
@@ -366,12 +366,12 @@ doLookupSuccessful db curHeight hashes = do
         return $! T3 txhash' (fromIntegral blockheight) blockhash'
     go _ = fail "impossible"
 
-getEndTxId :: Text -> SQLiteEnv -> Maybe ParentHeader -> IO (Historical Pact4.TxId)
+getEndTxId :: Text -> SQLiteEnv -> Maybe ParentHeader -> IO (Historical Pact5.TxId)
 getEndTxId msg sql pc = case pc of
-    Nothing -> return (Historical 0)
+    Nothing -> return (Historical (Pact5.TxId 0))
     Just (ParentHeader ph) -> getEndTxId' msg sql (view blockHeight ph) (view blockHash ph)
 
-getEndTxId' :: Text -> SQLiteEnv -> BlockHeight -> BlockHash -> IO (Historical Pact4.TxId)
+getEndTxId' :: Text -> SQLiteEnv -> BlockHeight -> BlockHash -> IO (Historical Pact5.TxId)
 getEndTxId' msg sql bh bhsh = do
     r <- Pact4.qry sql
       "SELECT endingtxid FROM BlockHistory WHERE blockheight = ? and hash = ?;"
@@ -380,7 +380,7 @@ getEndTxId' msg sql bh bhsh = do
       ]
       [Pact4.RInt]
     case r of
-      [[Pact4.SInt tid]] -> return $ Historical (Pact4.TxId (fromIntegral tid))
+      [[Pact4.SInt tid]] -> return $ Historical (Pact5.TxId (fromIntegral tid))
       [] -> return NoHistory
       _ -> internalError $ msg <> ".getEndTxId: expected single-row int result, got " <> sshow r
 
@@ -390,10 +390,10 @@ getEndTxId' msg sql bh bhsh = do
 rewindDbTo
     :: SQLiteEnv
     -> Maybe ParentHeader
-    -> IO Pact4.TxId
+    -> IO Pact5.TxId
 rewindDbTo db Nothing = do
   rewindDbToGenesis db
-  return 0
+  return (Pact5.TxId 0)
 rewindDbTo db mh@(Just (ParentHeader ph)) = do
     !historicalEndingTxId <- getEndTxId "rewindDbToBlock" db mh
     endingTxId <- case historicalEndingTxId of
@@ -431,7 +431,7 @@ rewindDbToGenesis db = do
 rewindDbToBlock
   :: Database
   -> BlockHeight
-  -> Pact4.TxId
+  -> Pact5.TxId
   -> IO ()
 rewindDbToBlock db bh endingTxId = do
     tableMaintenanceRowsVersionedSystemTables
@@ -477,7 +477,7 @@ rewindDbToBlock db bh endingTxId = do
         let toVacuumTblNames = HashSet.difference mutatedTables droppedtbls
         forM_ toVacuumTblNames $ \tblname ->
             Pact4.exec' db ("DELETE FROM " <> tbl (Utf8 tblname) <> " WHERE txid >= ?")
-                  [Pact4.SInt $! fromIntegral endingTxId]
+                  [Pact4.SInt $! fromIntegral (Pact5._txId endingTxId)]
         Pact4.exec' db "DELETE FROM VersionedTableMutation WHERE blockheight > ?;"
               [Pact4.SInt (fromIntegral bh)]
 
@@ -489,7 +489,7 @@ rewindDbToBlock db bh endingTxId = do
         Pact4.exec' db "DELETE FROM [SYS:Pacts] WHERE txid >= ?" tx
         Pact4.exec' db "DELETE FROM [SYS:ModuleSources] WHERE txid >= ?" tx
       where
-        tx = [Pact4.SInt $! fromIntegral endingTxId]
+        tx = [Pact4.SInt $! fromIntegral (Pact5._txId endingTxId)]
 
     -- | Delete all future transactions from the index
     clearTxIndex :: IO ()

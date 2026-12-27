@@ -21,8 +21,6 @@ module Chainweb.Test.Pact5.PactServiceTest
     ) where
 
 import Data.List qualified as List
-import "pact" Pact.Types.Command qualified as Pact4
-import "pact" Pact.Types.Hash qualified as Pact4
 import Chainweb.BlockHeader
 import Chainweb.BlockHeight
 import Chainweb.ChainId
@@ -35,12 +33,11 @@ import Chainweb.Mempool.InMem
 import Chainweb.Mempool.Mempool (InsertType (..), MempoolBackend (..))
 import Chainweb.Miner.Pact
 import Chainweb.Pact.PactService
-import Chainweb.Pact.PactService.Pact4.ExecBlock ()
 import Chainweb.Pact.Service.BlockValidation
 import Chainweb.Pact.Service.PactInProcApi
 import Chainweb.Pact.Service.PactQueue
 import Chainweb.Pact.Types
-import Chainweb.Pact4.Transaction qualified as Pact4
+import Chainweb.Pact5.Transaction qualified as Pact5Tx
 import Chainweb.Pact5.Transaction qualified as Pact5
 import Chainweb.Payload
 import Chainweb.Storage.Table.RocksDB
@@ -88,13 +85,13 @@ import Pact.Types.Gas qualified as Pact4
 import PropertyMatchers ((?))
 import PropertyMatchers qualified as P
 import Test.Tasty
-import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase, (@?=))
+import Test.Tasty.HUnit (assertBool, assertEqual, testCase, (@?=))
 import Text.Printf (printf)
 
 data Fixture = Fixture
     { _fixtureChains :: [ChainId]
     , _fixtureBlockDb :: TestBlockDb
-    , _fixtureMempools :: ChainMap (MempoolBackend Pact4.UnparsedTransaction)
+    , _fixtureMempools :: ChainMap (MempoolBackend Pact5Tx.UnparsedTransaction)
     , _fixturePactQueues :: ChainMap PactQueue
     }
 
@@ -334,7 +331,7 @@ testNewBlockExcludesInvalid baseRdb = runResourceT $ do
 
         badChain <- buildCwCmd v $ transferCmd 1.0 & set cbChainId (chainIdToText $ unsafeChainId 1)
 
-        let pact4Hash = Pact5.Hash . Pact4.unHash . Pact4.toUntypedHash . Pact4._cmdHash
+        let pact4Hash = _cmdHash
         _ <- advanceAllChains fixture $ onChain chain0 $ \ph pactQueue mempool -> do
             mempoolInsertPact5 mempool CheckedInsert [regularTx1]
             bip <- throwIfNotPact5 =<< throwIfNoHistory =<< newBlock noMiner NewBlockFill (ParentHeader ph) pactQueue
@@ -766,7 +763,7 @@ advanceAllChainsWithTxs fixture txsPerChain =
 -- it adds empty blocks!
 advanceAllChains :: ()
     => Fixture
-    -> ChainMap (BlockHeader -> PactQueue -> MempoolBackend Pact4.UnparsedTransaction -> IO PayloadWithOutputs)
+    -> ChainMap (BlockHeader -> PactQueue -> MempoolBackend Pact5Tx.UnparsedTransaction -> IO PayloadWithOutputs)
     -> IO (ChainMap (Vector TestPact5CommandResult))
 advanceAllChains Fixture{..} blocks = do
     commandResults <-
@@ -816,8 +813,6 @@ revert Fixture{..} c = do
 
 throwIfNotPact5 :: ForSomePactVersion f -> IO (f Pact5)
 throwIfNotPact5 h = case h of
-    ForSomePactVersion Pact4T _ -> do
-        assertFailure "throwIfNotPact5: should be pact5"
     ForSomePactVersion Pact5T a -> do
         pure a
 

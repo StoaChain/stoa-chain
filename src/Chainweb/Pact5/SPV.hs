@@ -1,32 +1,41 @@
 {-# language
-    ImportQualifiedPost
+    BangPatterns
+  , FlexibleContexts
+  , ImportQualifiedPost
   , LambdaCase
   , OverloadedStrings
   , ScopedTypeVariables
   , TypeApplications
 #-}
 
-module Chainweb.Pact5.SPV (pactSPV) where
+module Chainweb.Pact5.SPV (pactSPV, getTxIdx) where
 
-import Chainweb.BlockHeader (BlockHeader, blockHeight)
+import Chainweb.BlockHeader (BlockHeader, blockHeight, blockPayloadHash)
 import Chainweb.BlockHeaderDB (BlockHeaderDb)
 import Chainweb.BlockHeaderDB.HeaderOracle qualified as Oracle
-import Chainweb.Payload (TransactionOutput(..))
+import Chainweb.Payload (Transaction(..), TransactionOutput(..), _payloadWithOutputsTransactions)
+import Chainweb.Payload.PayloadStore (CanReadablePayloadCas, PayloadDb, lookupPayloadWithHeight)
 import Chainweb.SPV (SpvException(..), TransactionOutputProof(..), outputProofChainId)
 import Chainweb.SPV.VerifyProof (verifyTransactionOutputProof)
-import Chainweb.Utils (decodeB64UrlNoPaddingText)
+import Chainweb.TreeDB (maxEntry, seekAncestor)
+import Chainweb.Utils (decodeB64UrlNoPaddingText, decodeStrictOrThrow', int)
 import Chainweb.Version qualified as CW
 import Chainweb.Version.Guards qualified as CW
+import Control.Error.Util (note)
 import Control.Lens
 import Control.Monad (when)
-import Control.Monad.Catch (catch, throwM)
+import Control.Monad.Catch (MonadThrow, catch, throwM)
 import Control.Monad.Except (ExceptT, runExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
 import Crypto.Hash.Algorithms (SHA512t_256)
 import Data.Aeson qualified as Aeson
 import Data.Text (Text)
 import Data.Text.Encoding qualified as Text
-import Pact.Core.Command.Types (CommandResult(..), PactResult(..))
+import GHC.Stack (HasCallStack)
+import Chainweb.BlockHeight (BlockHeight)
+import Numeric.Natural (Natural)
+import Streaming.Prelude qualified as S
+import Pact.Core.Command.Types (Command, CommandResult(..), PactResult(..), _cmdHash)
 import Pact.Core.DefPacts.Types (DefPactExec(..))
 import Pact.Core.Hash (Hash(..))
 import Pact.Core.PactValue (ObjectData(..), PactValue(..))
@@ -136,3 +145,53 @@ catchAndDisplaySPVError bh eio =
     SpvExceptionVerificationFailed m -> throwError ("spv verification failed: " <> m)
     spvErr -> throwM spvErr
   else eio
+
+-- | Find the index of a transaction, identified by its command hash, within
+-- the block at the given height.
+--
+-- This moved here verbatim from the Pact-4 SPV module when that engine was
+-- removed. It is engine-agnostic: on-chain transaction bytes are the JSON of
+-- a @Command Text@ under both engines, and the command hash it compares is the
+-- same digest, so the @\/spv@ endpoint is unaffected by the move.
+getTxIdx
+    :: HasCallStack
+    => CanReadablePayloadCas tbl
+    => BlockHeaderDb
+    -> PayloadDb tbl
+    -> BlockHeight
+    -> Hash
+    -> IO (Either Text Int)
+getTxIdx bdb pdb bh th = do
+    -- get BlockPayloadHash
+    m <- maxEntry bdb
+    ph <- seekAncestor bdb m (int bh) >>= \case
+        Just x -> return $ Right $! view blockPayloadHash x
+        Nothing -> return $ Left "unable to find payload associated with transaction hash"
+
+    case ph of
+      (Left !s) -> return $ Left s
+      (Right !a) -> do
+        -- get payload
+        Just payload <- lookupPayloadWithHeight pdb (Just bh) a
+
+        -- Find transaction index
+        r <- S.each (_payloadWithOutputsTransactions payload)
+          & S.map fst
+          & S.mapM toTxHash
+          & sindex (== th)
+
+        r & note "unable to find transaction at the given block height"
+          & fmap int
+          & return
+  where
+    toPactTx :: MonadThrow m => Transaction -> m (Command Text)
+    toPactTx (Transaction b) = decodeStrictOrThrow' b
+
+    toTxHash :: MonadThrow m => Transaction -> m Hash
+    toTxHash = fmap _cmdHash . toPactTx
+
+    sfind :: Monad m => (a -> Bool) -> S.Stream (S.Of a) m () -> m (Maybe a)
+    sfind p = S.head_ . S.dropWhile (not . p)
+
+    sindex :: Monad m => (a -> Bool) -> S.Stream (S.Of a) m () -> m (Maybe Natural)
+    sindex p s = S.zip (S.each [0..]) s & sfind (p . snd) & fmap (fmap fst)

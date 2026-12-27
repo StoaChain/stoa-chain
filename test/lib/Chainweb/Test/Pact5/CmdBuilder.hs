@@ -19,10 +19,6 @@
 
 module Chainweb.Test.Pact5.CmdBuilder where
 
-import Pact.Types.ChainMeta qualified as Pact4
-import Pact.Types.Command qualified as Pact4
-import Pact.JSON.Legacy.Value qualified as J
-import Chainweb.Pact4.Transaction qualified as Pact4
 import Control.Lens hiding ((.=))
 import Pact.Core.Command.Types
 import Data.Text (Text)
@@ -53,7 +49,6 @@ import System.Random
 import Control.Monad
 import Data.Vector qualified as Vector
 import Data.Map.Strict qualified as Map
-import Data.Aeson qualified as Aeson
 
 type TextKeyPair = (Text,Text)
 
@@ -191,22 +186,14 @@ buildCwCmd v cmd = buildTextCmd v cmd >>= \(c :: Command Text) ->
     Left err -> throwM $ userError $ "buildCwCmd failed: " ++ err
     Right cmd' -> return cmd'
 
--- | Build a Pact4 command without parsing it. This can be useful for inserting txs directly into the mempool for testing.
-buildCwCmdNoParse :: forall m. (MonadThrow m, MonadIO m) => ChainwebVersion -> CmdBuilder -> m Pact4.UnparsedTransaction
+-- | Build a command without parsing its Pact code. This can be useful for
+-- inserting txs directly into the mempool for testing.
+buildCwCmdNoParse :: forall m. (MonadThrow m, MonadIO m) => ChainwebVersion -> CmdBuilder -> m Pact5.UnparsedTransaction
 buildCwCmdNoParse v cmd = do
   cmd5 <- buildTextCmd v cmd
-  cmd4 <- case Aeson.fromJSON @(Pact4.Command Text) $ J._getLegacyValue $ J.toLegacyJsonViaEncode cmd5 of
-    Aeson.Error e -> throwM $ userError $ "buildCwCmdNoParse failed: " ++ e
-    Aeson.Success c -> return c
-
-  let decodePayload :: ByteString -> m (Pact4.Payload Pact4.PublicMeta Text)
-      decodePayload bs = case Aeson.eitherDecodeStrict' bs of
-        Left err -> throwM $ userError $ "buildCwCmdNoParse failed to decode json payload: " ++ err
-        Right payload -> return payload
-
-  let payloadBytes = T.encodeUtf8 $ Pact4._cmdPayload cmd4
-  payload <- decodePayload payloadBytes
-  return $ Pact4.mkPayloadWithText $ fmap (\_ -> (payloadBytes, payload)) cmd4
+  case Pact5.unparsedCommand cmd5 of
+    Left e -> throwM $ userError $ "buildCwCmdNoParse failed: " ++ e
+    Right c -> return c
 
 -- | Build unparsed, unverified command
 --

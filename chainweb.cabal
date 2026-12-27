@@ -251,7 +251,6 @@ library
         , Chainweb.SPV.RestAPI.Client
         , Chainweb.Sync.WebBlockHeaderStore
         , Chainweb.Time
-        , Chainweb.Pact4.Transaction
         , Chainweb.Pact5.Transaction
         , Chainweb.TreeDB
         , Chainweb.Utils
@@ -299,7 +298,6 @@ library
         , P2P.TaskQueue
 
         -- pact
-        , Chainweb.Pact4.Backend.ChainwebPactDb
         , Chainweb.Pact5.Backend.ChainwebPactDb
         , Chainweb.Pact.Backend.DbCache
         , Chainweb.Pact.Backend.Compaction
@@ -320,24 +318,16 @@ library
         , Chainweb.Pact.PactService
         , Chainweb.Pact.PactService.Checkpointer
         , Chainweb.Pact.PactService.Checkpointer.Internal
-        , Chainweb.Pact.PactService.Pact4.ExecBlock
         , Chainweb.Pact.PactService.Pact5.ExecBlock
         , Chainweb.Pact.RestAPI
         , Chainweb.Pact.RestAPI.Client
         , Chainweb.Pact.RestAPI.EthSpv
         , Chainweb.Pact.RestAPI.SPV
         , Chainweb.Pact.RestAPI.Server
-        , Chainweb.Pact4.SPV
         , Chainweb.Pact5.SPV
         , Chainweb.Pact.Service.BlockValidation
         , Chainweb.Pact.Service.PactInProcApi
         , Chainweb.Pact.Service.PactQueue
-        , Chainweb.Pact4.ModuleCache
-        , Chainweb.Pact4.NoCoinbase
-        , Chainweb.Pact4.Templates
-        , Chainweb.Pact4.TransactionExec
-        , Chainweb.Pact4.Types
-        , Chainweb.Pact4.Validations
         , Chainweb.Pact5.NoCoinbase
         , Chainweb.Pact5.Templates
         , Chainweb.Pact5.TransactionExec
@@ -935,7 +925,6 @@ benchmark bench
     type: exitcode-stdio-1.0
     other-modules:
         Chainweb.Pact.Backend.ApplyCmd
-        Chainweb.Pact.Backend.Bench
         Chainweb.Pact.Backend.ForkingBench
         Chainweb.Pact.Backend.PactService
         Chainweb.Utils.Bench
@@ -964,6 +953,7 @@ benchmark bench
         , loglevel >= 0.1
         , mtl >= 2.3
         , pact
+        , pact-json >= 0.1
         , pact-tng
         , pact-tng:pact-request-api
         , property-matchers >= 0.7

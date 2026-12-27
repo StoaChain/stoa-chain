@@ -28,7 +28,6 @@ module Chainweb.Pact.RestAPI.Server
 , spvHandler
 , somePactServer
 , somePactServers
-, validateCommand
 , validatePact5Command
 ) where
 
@@ -45,7 +44,6 @@ import Control.Monad.Trans.Except (ExceptT, runExceptT, except)
 
 import Data.Aeson as Aeson
 import Data.Bifunctor (second)
-import Data.ByteString (ByteString)
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.ByteString.Lazy.Char8 as BSL8
 import qualified Data.ByteString.Short as SB
@@ -103,8 +101,7 @@ import Chainweb.Pact.RestAPI
 import Chainweb.Pact.RestAPI.EthSpv
 import Chainweb.Pact.RestAPI.SPV
 import Chainweb.Pact.Types
-import Chainweb.Pact4.SPV qualified as Pact4
-import Pact.Types.ChainMeta qualified as Pact4
+import Chainweb.Pact5.SPV qualified as Pact5SPV
 import Chainweb.Payload
 import Chainweb.Payload.PayloadStore
 import Chainweb.RestAPI.Orphans ()
@@ -114,16 +111,12 @@ import Chainweb.SPV.CreateProof
 import Chainweb.SPV.EventProof
 import Chainweb.SPV.OutputProof
 import Chainweb.SPV.PayloadProof
-import qualified Chainweb.Pact4.Transaction as Pact4 hiding (parsePact)
 import qualified Chainweb.TreeDB as TreeDB
 import Chainweb.Utils
 import Chainweb.Version
-import qualified Chainweb.Pact4.Validations as Pact4
-import Chainweb.Version.Guards (isWebAuthnPrefixLegal, validPPKSchemes)
 import Chainweb.WebPactExecutionService
 
 import qualified Pact.JSON.Encode as J
-import qualified Pact.Parse as Pact4
 import qualified Pact.Types.API as Pact4
 import qualified Pact.Types.ChainId as Pact4
 import qualified Pact.Types.Command as Pact4
@@ -144,7 +137,7 @@ import qualified Pact.Core.Gas as Pact5
 
 data PactServerData logger tbl = PactServerData
     { _pactServerDataCutDb :: !(CutDB.CutDb tbl)
-    , _pactServerDataMempool :: !(MempoolBackend Pact4.UnparsedTransaction)
+    , _pactServerDataMempool :: !(MempoolBackend Pact5.UnparsedTransaction)
     , _pactServerDataLogger :: !logger
     , _pactServerDataPact :: !PactExecutionService
     }
@@ -256,20 +249,20 @@ instance ToJSON PactCmdLog where
 sendHandler
     :: Logger logger
     => logger
-    -> MempoolBackend Pact4.UnparsedTransaction
+    -> MempoolBackend Pact5.UnparsedTransaction
     -> Pact4.SubmitBatch
     -> Handler Pact4.RequestKeys
 sendHandler logger mempool (Pact4.SubmitBatch cmds) = Handler $ do
     liftIO $ logg Info (PactCmdLogSend cmds)
-    let cmdPayloads :: Either String (NonEmpty (Pact4.Command (ByteString, Pact4.Payload Pact4.PublicMeta Text)))
-        cmdPayloads = traverse (traverse (\t -> (encodeUtf8 t,) <$> eitherDecodeStrictText t)) cmds
+    let cmdPayloads :: Either String (NonEmpty Pact5.UnparsedTransaction)
+        cmdPayloads = traverse toPact5Unparsed cmds
     case cmdPayloads of
-      Right (fmap Pact4.mkPayloadWithText -> cmdsWithParsedPayloads) -> do
+      Right cmdsWithParsedPayloads -> do
           let cmdsWithParsedPayloadsV = V.fromList $ NEL.toList cmdsWithParsedPayloads
           -- If any of the txs in the batch fail validation, we reject them all.
           liftIO (mempoolInsertCheckVerbose mempool cmdsWithParsedPayloadsV) >>= checkResult
           liftIO (mempoolInsert mempool UncheckedInsert cmdsWithParsedPayloadsV)
-          return $! Pact4.RequestKeys $ NEL.map Pact4.cmdToRequestKey cmdsWithParsedPayloads
+          return $! Pact4.RequestKeys $ NEL.map (Pact4.cmdToRequestKey . (() <$)) cmds
       Left err -> failWith $ "reading JSON for transaction failed: " <> T.pack err
   where
     failWith :: Text -> ExceptT ServerError IO a
@@ -279,7 +272,7 @@ sendHandler logger mempool (Pact4.SubmitBatch cmds) = Handler $ do
 
     logg = logFunctionJson (setComponent "send-handler" logger)
 
-    checkResult :: Vector (T2 TransactionHash (Either InsertError Pact4.UnparsedTransaction)) -> ExceptT ServerError IO ()
+    checkResult :: Vector (T2 TransactionHash (Either InsertError Pact5.UnparsedTransaction)) -> ExceptT ServerError IO ()
     checkResult vec
         | V.null vec = return ()
         | otherwise = do
@@ -303,7 +296,7 @@ pollHandler
     -> CutDB.CutDb tbl
     -> ChainId
     -> PactExecutionService
-    -> MempoolBackend Pact4.UnparsedTransaction
+    -> MempoolBackend Pact5.UnparsedTransaction
     -> Maybe ConfirmationDepth
     -> Pact5.PollRequest
     -> Handler Pact5.PollResponse
@@ -325,7 +318,7 @@ listenHandler
     -> CutDB.CutDb tbl
     -> ChainId
     -> PactExecutionService
-    -> MempoolBackend Pact4.UnparsedTransaction
+    -> MempoolBackend Pact5.UnparsedTransaction
     -> Pact5.ListenRequest
     -> Handler Pact5.ListenResponse
 listenHandler logger cdb cid pact mem (Pact5.ListenRequest key) = do
@@ -414,12 +407,8 @@ localHandler logger pact preflight sigVerify rewindDepth cmd = do
           let payloadBS = encodeUtf8 (Pact4._cmdPayload cmd)
 
           void $ Pact4.verifyHash @'Pact4.Blake2b_256 (Pact4._cmdHash cmd) payloadBS
-          decoded <- eitherDecodeStrict' payloadBS
-
-          let cmd' = cmd { Pact4._cmdPayload = (payloadBS, decoded) }
-          pure $ Pact4.mkPayloadWithText cmd'
-      | otherwise = Pact4.mkPayloadWithText <$>
-        traverse (\bs -> (encodeUtf8 bs,) <$> eitherDecodeStrictText bs) cmd
+          toPact5Unparsed cmd
+      | otherwise = toPact5Unparsed cmd
 
 -- -------------------------------------------------------------------------- --
 -- Cross Chain SPV Handler
@@ -453,7 +442,7 @@ spvHandler l cdb cid (SpvRequest rk (Pact4.ChainId ptid)) = do
         Nothing -> toErr $ "Transaction hash not found: " <> sshow ph
         Just t -> return t
 
-    idx <- liftIO (Pact4.getTxIdx bdb pdb bhe ph) >>= \case
+    idx <- liftIO (Pact5SPV.getTxIdx bdb pdb bhe ph5) >>= \case
       Left e -> toErr
         $ "Internal error: Index lookup for hash failed: "
         <> sshow e
@@ -473,6 +462,7 @@ spvHandler l cdb cid (SpvRequest rk (Pact4.ChainId ptid)) = do
   where
     pe = _webPactExecutionService $ view CutDB.cutDbPactService cdb
     ph = Pact4.fromUntypedHash $ Pact4.unRequestKey rk
+    ph5 = Pact5.Hash $ Pact4.unHash $ Pact4.unRequestKey rk
     bdb = fromJuste $ preview (CutDB.cutDbBlockHeaderDb cid) cdb
     pdb = view CutDB.cutDbPayloadDb cdb
     b64 = TransactionOutputProofB64
@@ -610,7 +600,7 @@ internalPoll
     => logger
     -> PayloadDb tbl
     -> BlockHeaderDb
-    -> MempoolBackend Pact4.UnparsedTransaction
+    -> MempoolBackend Pact5.UnparsedTransaction
     -> PactExecutionService
     -> Maybe ConfirmationDepth
     -> NonEmpty Pact5.RequestKey
@@ -715,19 +705,17 @@ barf e = maybe (throwError e) return
 
 -- TODO: all of the functions in this module can instead grab the current block height from consensus
 -- and pass it here to get a better estimate of what behavior is correct.
-validateCommand :: ChainwebVersion -> ChainId -> Pact4.Command Text -> Either Text Pact4.Transaction
-validateCommand v cid (fmap encodeUtf8 -> cmdBs) = case parsedCmd of
-  Right (commandParsed :: Pact4.Transaction) ->
-    case Pact4.assertCommand commandParsed (validPPKSchemes v cid bh) (isWebAuthnPrefixLegal v cid bh) of
-      Left err -> Left $ "Command failed validation: " <> Pact4.displayAssertCommandError err
-      Right () -> Right commandParsed
-  Left e -> Left $ "Pact parsing error: " <> T.pack e
-  where
-    bh = maxBound :: BlockHeight
-    decodeAndParse bs =
-        traverse (Pact4.parsePact) =<< Aeson.eitherDecodeStrict' bs
-    parsedCmd = Pact4.mkPayloadWithText <$>
-        Pact4.cmdPayload (\bs -> (bs,) <$> decodeAndParse bs) cmdBs
+-- | Re-read a Pact-4 shaped request command as the Pact-5 mempool carrier.
+--
+-- The @\/send@ and @\/local@ endpoints still speak the Pact-4 request types
+-- (that is a public REST surface), while the mempool and PactService now carry
+-- Pact-5 commands. Re-encoding and decoding through JSON is the faithful
+-- conversion: the @cmd@ payload text is carried over verbatim, so the command
+-- hash still describes it, and Pact 5's decoder is what correctly classifies
+-- each signature as ED25519 or WebAuthn.
+toPact5Unparsed :: Pact4.Command Text -> Either String Pact5.UnparsedTransaction
+toPact5Unparsed c =
+    Pact5.unparsedCommand =<< Aeson.eitherDecodeStrict' (J.encodeStrict c)
 
 -- TODO: all of the functions in this module can instead grab the current block height from consensus
 -- and pass it here to get a better estimate of what behavior is correct.

@@ -70,7 +70,6 @@ import qualified Data.Text.Encoding as T
 import qualified System.LogLevel as L
 
 -- internal Pact modules
-import qualified Pact.JSON.Decode as J
 import qualified Pact.JSON.Encode as J
 
 
@@ -92,7 +91,6 @@ import Pact.Core.SPV
 import Pact.Core.Serialise.LegacyPact ()
 import Pact.Core.Signer
 import Pact.Core.StableEncoding
-import Pact.Core.Verifiers
 import Pact.Core.Syntax.ParseTree qualified as Lisp
 import Pact.Core.Gas.Utils qualified as Pact5
 
@@ -121,18 +119,12 @@ import Chainweb.Version.Utils as V
 import Pact.Core.Command.Types
 import Data.ByteString (ByteString)
 import Pact.Core.Command.RPC
-import qualified Pact.Types.Gas as Pact4
 import qualified Data.Set as Set
 import qualified Data.Text as T
 import qualified Data.Vector as Vector
 import Data.Set (Set)
 import Data.Void
 import Control.Monad.Except
-import Data.Int
-import qualified Pact.Types.Verifier as Pact4
-import qualified Pact.Types.Capability as Pact4
-import qualified Pact.Types.Names as Pact4
-import qualified Pact.Types.Runtime as Pact4
 import qualified Pact.Core.Errors as Pact5
 import qualified Pact.Core.ChainData as Pact5
 
@@ -193,45 +185,20 @@ runVerifiers txCtx cmd = do
       let initGasRemaining = MilliGas $ case (gasToMilliGas (gasLimit ^. _GasLimit), gasUsed) of
             (MilliGas gasLimitMilliGasWord, MilliGas gasUsedMilliGasWord) -> gasLimitMilliGasWord - gasUsedMilliGasWord
       let allVerifiers = verifiersAt v (_chainId txCtx) (ctxParentForkNumber txCtx) (ctxCurrentBlockHeight txCtx)
-      let toModuleName m =
-            Pact4.ModuleName
-                    { Pact4._mnName = _mnName m
-                    , Pact4._mnNamespace = coerce <$> _mnNamespace m
-                    }
-      let toQualifiedName qn =
-            Pact4.QualifiedName
-                { Pact4._qnQual = toModuleName $ _qnModName qn
-                , Pact4._qnName = _qnName qn
-                , Pact4._qnInfo = Pact4.Info Nothing
-                }
-      -- TODO: correct error handling here? we should probably charge the user
-      let convertPactValue pv = fromJuste $ J.decodeStrict $ encodeStable pv
-      let pact4TxVerifiers =
-            [ Pact4.Verifier
-              { Pact4._verifierName = case _verifierName pact5Verifier of
-                VerifierName n -> Pact4.VerifierName n
-              , Pact4._verifierProof =
-                  -- TODO: correct error handling here? we should probably charge the user
-                  Pact4.ParsedVerifierProof $ fromJuste $
-                    convertPactValue $ coerce @ParsedVerifierProof @PactValue $ _verifierProof pact5Verifier
-              , Pact4._verifierCaps =
-                [ Pact4.SigCapability (toQualifiedName n) (convertPactValue <$> args)
-                | SigCapability (CapToken n args) <- _verifierCaps pact5Verifier
-                ]
-              }
-              | pact5Verifier <- fromMaybe [] $ cmd ^. cmdPayload . pVerifiers
-              ]
+      -- The verifier plugin interface is now typed in Pact 5's own
+      -- 'Pact.Core' types, so the verifiers travel through unchanged: the
+      -- Pact-5 -> Pact-4 down-conversion that used to sit here (a lossy
+      -- JSON round-trip through 'fromJuste') is gone, along with its gas
+      -- round-trip through 'Int64'.
       verifierResult <- liftIO $ runVerifierPlugins
           (_chainwebVersion txCtx, _chainId txCtx, ctxCurrentBlockHeight txCtx) logger
           allVerifiers
-          (Pact4.Gas $ fromIntegral @SatWord @Int64 $ _gas $ milliGasToGas $ initGasRemaining)
-          pact4TxVerifiers
+          (milliGasToGas initGasRemaining)
+          (fromMaybe [] $ cmd ^. cmdPayload . pVerifiers)
       case verifierResult of
         Left err -> do
           throwError (Pact5.PEVerifierError err noInfo)
-        Right (Pact4.Gas pact4VerifierGasRemaining) -> do
-          -- TODO: crash properly on negative?
-          let verifierGasRemaining = fromIntegral @Int64 @SatWord pact4VerifierGasRemaining
+        Right (Gas verifierGasRemaining) -> do
           -- NB: this is not nice.
           -- TODO: better gas info here
           -- Explanation by cases:

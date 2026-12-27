@@ -11,7 +11,6 @@
 module Main (main) where
 
 import Chainweb.Pact.Backend.ApplyCmd qualified as ApplyCmd
-import Chainweb.Pact.Backend.Bench qualified as Checkpointer
 import Chainweb.Pact.Backend.ForkingBench qualified as ForkingBench
 import Chainweb.Pact.Backend.PactService qualified as PactService
 import Chainweb.Storage.Table.RocksDB (withTempRocksDb)
@@ -23,7 +22,6 @@ main = withTempRocksDb "benchmarks" $ \rdb -> do
 
   defaultMain
     [ ApplyCmd.bench rdb
-    , Checkpointer.bench
     , ForkingBench.bench rdb
     , JSONEncoding.benchmarks
     , PactService.bench rdb

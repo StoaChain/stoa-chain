@@ -35,10 +35,11 @@ import Data.Set(Set)
 import qualified Data.Set as Set
 import Data.STRef
 
-import Pact.Types.Capability
-import Pact.Types.Gas
-import Pact.Types.PactValue
-import Pact.Types.Verifier
+import Pact.Core.Gas.Types (Gas(..))
+import Pact.Core.Names (VerifierName(..))
+import Pact.Core.PactValue (PactValue)
+import Pact.Core.Signer (SigCapability)
+import Pact.Core.Verifiers (ParsedVerifierProof(..), Verifier(..))
 
 import Chainweb.Version
 import Chainweb.BlockHeight
@@ -59,15 +60,28 @@ newtype VerifierPlugin
 instance NFData VerifierPlugin where
     rnf !_ = ()
 
+-- | Charge gas against a verifier's budget.
+--
+-- The arithmetic is the Pact-4 original. Two notes on the re-type:
+--
+--   * Pact 4's @Gas@ wrapped a signed @Int64@ and this function rejected a
+--     negative charge. Pact 5's @Gas@ wraps an unsigned, saturating
+--     'Pact.Core.SatWord.SatWord', so a negative charge cannot be represented
+--     and that branch is unreachable by construction; it is dropped rather
+--     than written as a tautology.
+--
+--   * The exhaustion check still runs before the subtraction, so
+--     @_gas gasRemaining - _gas g@ is always in range and the saturating
+--     subtraction never clamps. 'SatWord' renders through @Show@ exactly as
+--     the old @Int64@ did for non-negative values, so the error text is
+--     unchanged.
 chargeGas :: STRef s Gas -> Gas -> ExceptT VerifierError (ST s) ()
 chargeGas r g = do
     gasRemaining <- lift $ readSTRef r
-    when (g < 0) $ throwError $ VerifierError $
-        "verifier attempted to charge negative gas amount: " <> sshow g
     when (g > gasRemaining) $ throwError $ VerifierError $
         "gas exhausted in verifier. attempted to charge " <> sshow (case g of Gas g' -> g') <>
         " with only " <> sshow (case gasRemaining of Gas gasRemaining' -> gasRemaining') <> " remaining."
-    lift $ writeSTRef r (gasRemaining - g)
+    lift $ writeSTRef r (Gas (_gas gasRemaining - _gas g))
 
 runVerifierPlugins
     :: Logger logger

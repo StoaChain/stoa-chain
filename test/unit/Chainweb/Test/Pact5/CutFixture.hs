@@ -56,10 +56,9 @@ import Chainweb.CutDB
 import Chainweb.Logger
 import Chainweb.Mempool.Mempool (MempoolBackend)
 import Chainweb.Miner.Pact
-import Chainweb.Pact.PactService.Pact4.ExecBlock ()
 import Chainweb.Pact.Service.PactQueue
 import Chainweb.Pact.Types
-import Chainweb.Pact4.Transaction qualified as Pact4
+import Chainweb.Pact5.Transaction qualified as Pact5Tx
 import Chainweb.Payload
 import Chainweb.Payload.PayloadStore
 import Chainweb.Storage.Table (Casify)
@@ -97,7 +96,7 @@ data Fixture = Fixture
     , _fixturePayloadDb :: PayloadDb RocksDbTable
     , _fixtureWebBlockHeaderDb :: WebBlockHeaderDb
     , _fixtureWebPactExecutionService :: WebPactExecutionService
-    , _fixtureMempools :: ChainMap (MempoolBackend Pact4.UnparsedTransaction)
+    , _fixtureMempools :: ChainMap (MempoolBackend Pact5Tx.UnparsedTransaction)
     , _fixturePactQueues :: ChainMap PactQueue
     }
 makeLenses ''Fixture

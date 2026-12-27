@@ -37,7 +37,7 @@ import Chainweb.Pact.Service.BlockValidation
 import Chainweb.Pact.Service.PactQueue
 import Chainweb.Pact.Types
 import Chainweb.Pact.Utils (toTxCreationTime)
-import Chainweb.Pact4.Transaction qualified as Pact4
+import Chainweb.Pact5.Transaction qualified as Pact5Tx
 import Chainweb.Payload
 import Chainweb.Payload.PayloadStore
 import Chainweb.Payload.PayloadStore.InMemory
@@ -80,6 +80,7 @@ import Data.Word
 import Data.Yaml qualified as Y
 import GHC.Generics hiding (from, to)
 import Pact.ApiReq
+import Pact.JSON.Encode qualified as J
 import Pact.Types.Capability
 import Pact.Types.ChainId qualified as Pact
 import Pact.Types.ChainMeta
@@ -302,7 +303,7 @@ testMemPoolAccess txsPerBlock accounts = do
 
     setTime time pb = pb { _pmCreationTime = toTxCreationTime time }
 
-    getTestBlock :: _ -> _ -> MempoolPreBlockCheck Pact4.UnparsedTransaction to -> _ -> _ -> IO (V.Vector to)
+    getTestBlock :: _ -> _ -> MempoolPreBlockCheck Pact5Tx.UnparsedTransaction to -> _ -> _ -> IO (V.Vector to)
     getTestBlock mVarAccounts txOrigTime validate bHeight hash
         | bHeight == 1 = do
             meta <- setTime txOrigTime <$> makeMeta cid
@@ -313,7 +314,7 @@ testMemPoolAccess txsPerBlock accounts = do
                   modifyMVar' mVarAccounts
                     (const $ M.fromList $ zip as kss)
 
-                  vs <- validate bHeight hash (V.fromList $ toList $ Pact4.unparseTransaction <$> r)
+                  vs <- validate bHeight hash (V.fromList (toList r))
                   -- TODO: something better should go here
                   unless (all isRight vs) $ throwM $ userError $ "at blockheight 1: tx validation failed " <> sshow r
                   return $! V.fromList [v | Right v <- toList vs]
@@ -330,7 +331,7 @@ testMemPoolAccess txsPerBlock accounts = do
                 case eCmd of
                   Left e -> throwM $ userError e
                   Right tx -> return tx
-            vs <- validate bHeight hash (V.fromList $ toList $ Pact4.unparseTransaction <$> txs)
+            vs <- validate bHeight hash (V.fromList (toList txs))
             unless (all isRight vs) $ throwM $ userError $ "tx validation failed " <> sshow txs
             return $! V.fromList [v | Right v <- toList vs]
 
@@ -422,10 +423,15 @@ safeCapitalize :: String -> String
 safeCapitalize = maybe [] (uncurry (:) . bimap toUpper (Prelude.map toLower)) . Data.List.uncons
 
 
--- TODO: Use the new `assertPact4Command` function.
-validateCommand :: Command Text -> Either String Pact4.Transaction
-validateCommand cmdText = case verifyCommand cmdBS of
-    ProcSucc cmd -> Right (Pact4.mkPayloadWithTextOld <$> cmd)
+-- | Check a benchmark command's signatures and hand back the mempool carrier.
+--
+-- The commands are still built with Pact 4's @mkExec@ (that is request-API
+-- code, not engine code), so they are verified with Pact 4's 'verifyCommand'
+-- exactly as before and then re-read as the Pact-5 carrier the mempool now
+-- takes. The JSON round-trip carries the @cmd@ payload text over verbatim.
+validateCommand :: Command Text -> Either String Pact5Tx.UnparsedTransaction
+validateCommand cmdText = case verifyCommand @PublicMeta cmdBS of
+    ProcSucc _ -> Pact5Tx.unparsedCommand =<< eitherDecodeStrict' (J.encodeStrict cmdText)
     ProcFail err -> Left err
   where
     cmdBS :: Command ByteString

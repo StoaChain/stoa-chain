@@ -54,16 +54,12 @@ import Chainweb.Pact.Backend.Utils
 import Chainweb.Pact.PactService
 import Chainweb.Pact.PactService (initialPayloadState, withPactService)
 import Chainweb.Pact.PactService.Checkpointer.Internal (initCheckpointerResources)
-import Chainweb.Pact.PactService.Pact4.ExecBlock ()
 import Chainweb.Pact.Service.BlockValidation
 import Chainweb.Pact.Service.PactInProcApi
 import Chainweb.Pact.Service.PactQueue
 import Chainweb.Pact.Types
 import Chainweb.Pact.Types (defaultModuleCacheLimit, psBlockDbEnv, BlockInProgress (_blockInProgressTransactions))
 import Chainweb.Pact.Utils (emptyPayload)
-import Chainweb.Pact4.Transaction qualified as Pact4
-import Chainweb.Pact4.TransactionExec (applyGenesisCmd)
-import Chainweb.Pact4.TransactionExec qualified
 import Chainweb.Pact5.Transaction
 import Chainweb.Pact5.Transaction qualified as Pact5
 import Chainweb.Pact5.TransactionExec

@@ -10,10 +10,11 @@ import Data.Aeson
 import qualified Data.Set as Set
 import qualified Data.Text.Encoding as Text
 
-import Pact.Types.Capability
-import Pact.Types.Exp
-import Pact.Types.PactValue
 import Pact.Core.Errors (VerifierError(..))
+import Pact.Core.Gas.Types (Gas(..))
+import Pact.Core.Literal
+import Pact.Core.PactValue
+import Pact.Core.Signer (SigCapability)
 
 import Chainweb.VerifierPlugin
 
@@ -21,7 +22,7 @@ import Chainweb.VerifierPlugin
 -- and grants only that capability.
 plugin :: VerifierPlugin
 plugin = VerifierPlugin $ \_ proof caps gasRef -> do
-    chargeGas gasRef 100
+    chargeGas gasRef (Gas 100)
     decodedCap <- decodeArgToCap proof
     unless (caps == Set.singleton decodedCap) $
         throwError $ VerifierError "granted capability is not the one in the proof"

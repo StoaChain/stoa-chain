@@ -335,13 +335,13 @@ startTxModule tag =
     , "import Data.Bifunctor (first)"
     , "import System.IO.Unsafe"
     , ""
-    , "import qualified Chainweb.Pact4.Transaction as Pact4"
+    , "import qualified Chainweb.Pact5.Transaction as Pact5"
     , "import Chainweb.Utils"
     , ""
-    , "transactions :: [Pact4.Transaction]"
+    , "transactions :: [Pact5.Transaction]"
     , "transactions ="
     , "  let decodeTx t ="
-    , "        fromEitherM . (first (userError . show)) . codecDecode (Pact4.payloadCodec maxBound) =<< decodeB64UrlNoPaddingText t"
+    , "        fromEitherM . (first (userError . show)) . codecDecode Pact5.payloadCodec =<< decodeB64UrlNoPaddingText t"
     , "  in unsafePerformIO $ mapM decodeTx ["
     ]
 

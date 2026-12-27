@@ -61,9 +61,8 @@ import Chainweb.Version.Registry
 import P2P.Peer
 
 import qualified Pact.Types.Gas as P
-import Chainweb.Test.Pact5.Utils (pactTxFrom4To5)
 
-import Pact.Types.Verifier
+import Pact.Core.Names (VerifierName(..))
 
 import qualified Chainweb.Pact.Transactions.CoinV3Transactions as CoinV3
 import qualified Chainweb.Pact.Transactions.CoinV4Transactions as CoinV4
@@ -343,13 +342,18 @@ cpmTestVersion g v = v
         }
     & versionUpgrades .~ chainZip HM.union
         (indexByForkHeights v
-            [ (CoinV2, AllChains (pact4Upgrade Other.transactions))
-            , (Pact4Coin3, AllChains (Pact4Upgrade CoinV3.transactions True))
-            , (Chainweb214Pact, AllChains (Pact4Upgrade CoinV4.transactions True))
-            , (Chainweb215Pact, AllChains (Pact4Upgrade CoinV5.transactions True))
-            , (Chainweb223Pact, AllChains (pact4Upgrade CoinV6.transactions))
+            -- These carry the same upgrade transactions at the same fork
+            -- heights as before; only the engine that runs them changed, the
+            -- Pact-4 one no longer existing. 'Pact4Upgrade' also had a
+            -- "precocious" flag, which chose the fork set of the next block
+            -- rather than the containing one; it went with the Pact-4 engine.
+            [ (CoinV2, AllChains (Pact5Upgrade Other.transactions))
+            , (Pact4Coin3, AllChains (Pact5Upgrade CoinV3.transactions))
+            , (Chainweb214Pact, AllChains (Pact5Upgrade CoinV4.transactions))
+            , (Chainweb215Pact, AllChains (Pact5Upgrade CoinV5.transactions))
+            , (Chainweb223Pact, AllChains (Pact5Upgrade CoinV6.transactions))
             ])
-        (onChains [(unsafeChainId 3, HM.singleton (BlockHeight 2) (Pact4Upgrade MNKAD.transactions False))])
+        (onChains [(unsafeChainId 3, HM.singleton (BlockHeight 2) (Pact5Upgrade MNKAD.transactions))])
 
 slowForks :: HashMap Fork (ChainMap ForkHeight)
 slowForks = tabulateHashMap \case
@@ -645,7 +649,7 @@ pact5SlowCpmTestVersion g = buildTestVersion $ \v -> v
         , _genesisTime = AllChains $ BlockCreationTime epoch
         }
     & versionUpgrades .~ indexByForkHeights v
-        [ (Pact5Fork, AllChains (Pact5Upgrade (List.map pactTxFrom4To5 CoinV6.transactions)))
+        [ (Pact5Fork, AllChains (Pact5Upgrade CoinV6.transactions))
         ]
     & versionVerifierPluginNames .~ AllChains
         (Bottom

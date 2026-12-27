@@ -23,7 +23,7 @@ import Chainweb.Utils.Rule
 import Chainweb.Version
 import Chainweb.Pact5.InitialGasModel
 
-import Pact.Types.Verifier
+import Pact.Core.Names (VerifierName(..))
 
 import qualified Chainweb.BlockHeader.Genesis.Stoa0Payload as S0
 import qualified Chainweb.BlockHeader.Genesis.Stoa1to9Payload as SN

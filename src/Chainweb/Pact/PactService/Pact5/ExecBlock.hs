@@ -76,7 +76,6 @@ import qualified Pact.Core.Gas as P
 import qualified Data.Text.Encoding as T
 import qualified Data.HashMap.Strict as HashMap
 import qualified Chainweb.Pact5.Backend.ChainwebPactDb as Pact5
-import qualified Chainweb.Pact4.Transaction as Pact4
 import qualified Chainweb.Pact5.Transaction as Pact5
 import qualified Chainweb.Pact5.Validations as Pact5
 import Pact.Core.Pretty qualified as Pact5
@@ -593,10 +592,10 @@ validateRawChainwebTx
         -- ^ Current block height
     -> Bool
         -- ^ Genesis?
-    -> Pact4.UnparsedTransaction
+    -> Pact5.UnparsedTransaction
     -> ExceptT InsertError IO Pact5.Transaction
 validateRawChainwebTx logger v cid db blockHandle parentTime bh isGenesis tx = do
-  tx' <- either (throwError . InsertErrorPactParseError . either id Pact5.renderText) return $ Pact5.parsePact4Command tx
+  tx' <- either (throwError . InsertErrorPactParseError . Pact5.renderText) return $ Pact5.parseUnparsedTransaction tx
   liftIO $ do
     logDebug_ logger $ "validateRawChainwebTx: parse succeeded"
   validateParsedChainwebTx logger v cid db blockHandle parentTime bh isGenesis tx'

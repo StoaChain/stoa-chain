@@ -44,15 +44,12 @@ import Control.Monad
 import Control.Monad.Catch
 import Control.Monad.IO.Class
 
-import qualified Data.ByteString.Short as BS
 #if !MIN_VERSION_base(4,20,0)
 import Data.Foldable (foldl')
 #endif
 import Data.Int
-import Data.Coerce
 import qualified Data.Map.Strict as M
 import Data.Maybe
-import qualified Data.HashMap.Strict as HashMap
 import qualified Data.Set as S
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
@@ -68,9 +65,6 @@ import System.LogLevel
 
 -- pact
 
-import Pact.Interpreter (PactDbEnv(..))
-import Pact.Types.Command(RequestKey(..))
-import Pact.Types.Hash (Hash(..))
 import Pact.Types.Persistence
 import Pact.Types.SQLite
 
@@ -81,7 +75,6 @@ import Chainweb.BlockHash
 import Chainweb.BlockHeader
 import Chainweb.BlockHeight
 import Chainweb.Logger
-import qualified Chainweb.Pact4.Backend.ChainwebPactDb as Pact4
 import qualified Chainweb.Pact5.Backend.ChainwebPactDb as Pact5
 
 import Chainweb.Pact.Backend.DbCache
@@ -167,35 +160,6 @@ readFrom res maybeParent pactVersion doRead = do
       -- the db transaction) to make sure that the latestHeader check is up to date.
       latestHeader <- getLatestBlock res.cpSql
       h <- case pactVersion of
-        Pact4T
-          | pact5 res.cpCwVersion res.cpChainId currentHeight -> internalError $
-            "Pact 4 readFrom executed on block height after Pact 5 fork, height: " <> sshow currentHeight
-          | otherwise -> PactDb.getEndTxId "doReadFrom" res.cpSql maybeParent >>= traverse \startTxId -> do
-            newDbEnv <- newMVar $ Pact4.BlockEnv
-              (Pact4.mkBlockHandlerEnv res.cpCwVersion res.cpChainId currentHeight res.cpSql DoNotPersistIntraBlockWrites res.cpLogger)
-              (Pact4.initBlockState defaultModuleCacheLimit startTxId)
-                { Pact4._bsModuleCache = sharedModuleCache }
-            let
-              -- is the parent the latest header, i.e., can we get away without rewinding?
-              parentIsLatestHeader = case (latestHeader, maybeParent) of
-                (Nothing, Nothing) -> True
-                (Just (_, latestHash), Just (ParentHeader ph)) ->
-                  view blockHash ph == latestHash
-                _ -> False
-              mkBlockDbEnv db = Pact4.CurrentBlockDbEnv
-                { Pact4._cpPactDbEnv = PactDbEnv db newDbEnv
-                , Pact4._cpRegisterProcessedTx = \hash ->
-                  Pact4.runBlockEnv newDbEnv (Pact4.indexPactTransaction $ BS.fromShort $ coerce hash)
-                , Pact4._cpLookupProcessedTx = \hs ->
-                    HashMap.mapKeys coerce <$> doLookupSuccessful res.cpSql currentHeight (coerce hs)
-                }
-              pactDb
-                | parentIsLatestHeader = Pact4.chainwebPactDb
-                | otherwise = Pact4.rewoundPactDb currentHeight startTxId
-            r <- doRead (mkBlockDbEnv pactDb) (emptyPact4BlockHandle startTxId)
-            finalCache <- Pact4._bsModuleCache . Pact4._benvBlockState <$> readMVar newDbEnv
-            return (r, finalCache)
-
         Pact5T
           | pact5 res.cpCwVersion res.cpChainId currentHeight ->
             PactDb.getEndTxId "doReadFrom" res.cpSql maybeParent >>= traverse \startTxId -> do
@@ -213,7 +177,7 @@ readFrom res maybeParent pactVersion doRead = do
                 , Pact5._blockHandlerChainId = res.cpChainId
                 , Pact5._blockHandlerBlockHeight = currentHeight
                 , Pact5._blockHandlerMode = Pact5.Transactional
-                , Pact5._blockHandlerUpperBoundTxId = Pact5.TxId $ fromIntegral startTxId
+                , Pact5._blockHandlerUpperBoundTxId = startTxId
                 , Pact5._blockHandlerAtTip = parentIsLatestHeader
                 }
             let pactDb = Pact5.chainwebPactBlockDb blockHandlerEnv
@@ -282,8 +246,8 @@ restoreAndSave res rewindParent blocks = do
   where
 
     extend
-      :: TxId -> DbCache PersistModuleData
-      -> IO (Of (q, Maybe ParentHeader, TxId, DbCache PersistModuleData) r)
+      :: Pact5.TxId -> DbCache PersistModuleData
+      -> IO (Of (q, Maybe ParentHeader, Pact5.TxId, DbCache PersistModuleData) r)
     extend startTxId startModuleCache = Streaming.foldM
       (\(m, maybeParent, txid, moduleCache) block -> do
         let
@@ -291,59 +255,6 @@ restoreAndSave res rewindParent blocks = do
             Nothing -> genesisHeight res.cpCwVersion res.cpChainId
             Just parent -> (succ . view blockHeight . _parentHeader) parent
         case block of
-          Pact4RunnableBlock runBlock
-            | pact5 res.cpCwVersion res.cpChainId bh ->
-              internalError $
-                "Pact 4 block executed on block height after Pact 5 fork, height: " <> sshow bh
-            | otherwise -> do
-              -- prepare a fresh block state
-              let handlerEnv = Pact4.mkBlockHandlerEnv res.cpCwVersion res.cpChainId bh res.cpSql res.cpIntraBlockPersistence res.cpLogger
-              let state = (Pact4.initBlockState defaultModuleCacheLimit txid)
-                    { Pact4._bsModuleCache = moduleCache }
-              dbMVar <- newMVar Pact4.BlockEnv
-                { Pact4._blockHandlerEnv = handlerEnv
-                , Pact4._benvBlockState = state
-                }
-
-              let
-                mkBlockDbEnv db = Pact4.CurrentBlockDbEnv
-                  { Pact4._cpPactDbEnv = db
-                  , Pact4._cpRegisterProcessedTx = \hash ->
-                    Pact4.runBlockEnv dbMVar (Pact4.indexPactTransaction $ BS.fromShort $ coerce hash)
-                  , Pact4._cpLookupProcessedTx = \hs ->
-                      fmap (HashMap.mapKeys coerce) $
-                      doLookupSuccessful res.cpSql bh $
-                      coerce hs
-                  }
-
-              -- execute the block
-              let pact4Db = PactDbEnv Pact4.chainwebPactDb dbMVar
-              (m', newBh) <- runBlock (mkBlockDbEnv pact4Db) maybeParent
-
-              -- grab any resulting state that we're interested in keeping
-              nextState <- Pact4._benvBlockState <$> takeMVar dbMVar
-              let !nextTxId = Pact4._bsTxId nextState
-              let !nextModuleCache = Pact4._bsModuleCache nextState
-              when (isJust (Pact4._bsPendingTx nextState)) $
-                internalError "tx still in progress at the end of block"
-              -- compute the accumulator early
-              let !m'' = m <> m'
-              -- check that the new parent header has the right height for a child
-              -- of the previous block
-              case maybeParent of
-                Nothing
-                  | genesisHeight res.cpCwVersion res.cpChainId /= view blockHeight newBh -> internalError
-                    "doRestoreAndSave: block with no parent, genesis block, should have genesis height but doesn't,"
-                Just (ParentHeader ph)
-                  | succ (view blockHeight ph) /= view blockHeight newBh -> internalError $
-                    "doRestoreAndSave: non-genesis block should be one higher than its parent. parent at "
-                      <> sshow (view blockHeight ph) <> ", child height " <> sshow (view blockHeight newBh)
-                _ -> return ()
-              -- persist any changes to the database
-              Pact4.commitBlockStateToDatabase res.cpSql
-                (view blockHash newBh) (view blockHeight newBh)
-                (BlockHandle (Pact4._bsTxId nextState) (Pact4._bsPendingBlock nextState))
-              return (m'', Just (ParentHeader newBh), nextTxId, nextModuleCache)
           Pact5RunnableBlock runBlock
             | pact5 res.cpCwVersion res.cpChainId bh -> do
               let
@@ -354,7 +265,7 @@ restoreAndSave res rewindParent blocks = do
                   , Pact5._blockHandlerBlockHeight = bh
                   , Pact5._blockHandlerChainId = res.cpChainId
                   , Pact5._blockHandlerMode = Pact5.Transactional
-                  , Pact5._blockHandlerUpperBoundTxId = Pact5.TxId $ fromIntegral txid
+                  , Pact5._blockHandlerUpperBoundTxId = txid
                   , Pact5._blockHandlerAtTip = True
                   }
                 pactDb = Pact5.chainwebPactBlockDb blockEnv
@@ -455,7 +366,7 @@ getBlockHistory
   -> IO (Historical BlockTxHistory)
 getBlockHistory db blockHeader d = do
   historicalEndTxId <-
-      fmap fromIntegral
+      fmap (fromIntegral . Pact5._txId)
       <$> PactDb.getEndTxId "getBlockHistory" db (Just $ ParentHeader blockHeader)
   forM historicalEndTxId $ \endTxId -> do
     startTxId <-
@@ -465,7 +376,7 @@ getBlockHistory db blockHeader d = do
         NoHistory ->
           internalError $ "getBlockHistory: missing parent for: " <> sshow blockHeader
         Historical startTxId ->
-          return $ fromIntegral startTxId
+          return $ fromIntegral (Pact5._txId startTxId)
 
     let tname = Pact5.domainTableName d
     history <- queryHistory tname startTxId endTxId
@@ -478,14 +389,14 @@ getBlockHistory db blockHeader d = do
     bHeight = view blockHeight blockHeader
 
     procTxHist
-      :: (S.Set Utf8, M.Map TxId [Pact5.TxLog Pact5.RowData])
-      -> (Utf8,TxId,Pact5.TxLog Pact5.RowData)
-      -> (S.Set Utf8,M.Map TxId [Pact5.TxLog Pact5.RowData])
+      :: (S.Set Utf8, M.Map Pact5.TxId [Pact5.TxLog Pact5.RowData])
+      -> (Utf8,Pact5.TxId,Pact5.TxLog Pact5.RowData)
+      -> (S.Set Utf8,M.Map Pact5.TxId [Pact5.TxLog Pact5.RowData])
     procTxHist (ks,r) (uk,t,l) = (S.insert uk ks, M.insertWith (++) t [l] r)
 
     -- Start index is inclusive, while ending index is not.
     -- `endingtxid` in a block is the beginning txid of the following block.
-    queryHistory :: Utf8 -> Int64 -> Int64 -> IO [(Utf8,TxId,Pact5.TxLog Pact5.RowData)]
+    queryHistory :: Utf8 -> Int64 -> Int64 -> IO [(Utf8,Pact5.TxId,Pact5.TxLog Pact5.RowData)]
     queryHistory tableName s e = do
       let sql = "SELECT txid, rowkey, rowdata FROM [" <> tableName <>
                 "] WHERE txid >= ? AND txid < ?"
@@ -494,14 +405,14 @@ getBlockHistory db blockHeader d = do
             [RInt,RText,RBlob]
       forM r $ \case
         [SInt txid, SText key, SBlob value] ->
-            (key,fromIntegral txid,)
+            (key,Pact5.TxId (fromIntegral txid),)
             <$> Pact5.toTxLog (_chainwebVersion blockHeader) (_chainId blockHeader) (view blockHeight blockHeader) (Pact5.renderDomain d) key value
         err -> internalError $
           "queryHistory: Expected single row with three columns as the \
           \result, got: " <> T.pack (show err)
 
     -- Get last tx data, if any, for key before start index.
-    queryPrev :: Utf8 -> Int64 -> Utf8 -> IO (Maybe (RowKey,Pact5.TxLog Pact5.RowData))
+    queryPrev :: Utf8 -> Int64 -> Utf8 -> IO (Maybe (Pact5.RowKey,Pact5.TxLog Pact5.RowData))
     queryPrev tableName s k@(Utf8 sk) = do
       let sql = "SELECT rowdata FROM [" <> tableName <>
                 "] WHERE rowkey = ? AND txid < ? " <>
@@ -512,7 +423,7 @@ getBlockHistory db blockHeader d = do
       case r of
         [] -> return Nothing
         [[SBlob value]] ->
-            Just . (RowKey $ T.decodeUtf8 sk,)
+            Just . (Pact5.RowKey $ T.decodeUtf8 sk,)
             <$> Pact5.toTxLog (_chainwebVersion blockHeader) (_chainId blockHeader) (view blockHeight blockHeader) (Pact5.renderDomain d) k value
         _ -> internalError $ "queryPrev: expected 0 or 1 rows, got: " <> T.pack (show r)
 
@@ -526,7 +437,7 @@ lookupHistorical
 lookupHistorical db blockHeader d k = do
   historicalEndTxId <-
     PactDb.getEndTxId "lookupHistorical" db (Just $ ParentHeader blockHeader)
-  forM historicalEndTxId (queryHistoryLookup . fromIntegral)
+  forM historicalEndTxId (queryHistoryLookup . fromIntegral . Pact5._txId)
   where
     queryHistoryLookup :: Int64 -> IO (Maybe (Pact5.TxLog Pact5.RowData))
     queryHistoryLookup e = do

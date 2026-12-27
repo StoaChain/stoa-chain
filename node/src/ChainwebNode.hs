@@ -372,7 +372,7 @@ withNodeLogger logCfg chainwebCfg v f = runManaged $ do
     -- we don't log tx failures in replay
     let !txFailureHandler =
             if _configOnlySyncPact chainwebCfg || _configReadOnlyReplay chainwebCfg
-            then [dropLogHandler (Proxy :: Proxy Pact4TxFailureLog), dropLogHandler (Proxy :: Proxy Pact5TxFailureLog)]
+            then [dropLogHandler (Proxy :: Proxy Pact5TxFailureLog)]
             else []
 
     -- Telemetry Backends
