@@ -34,17 +34,14 @@ import Chainweb.Miner.Pact (noMiner)
 import Chainweb.Pact.Backend.Utils
 import Chainweb.Pact.PactService
 import Chainweb.Pact.Types (testPactServiceConfig)
-import Chainweb.Pact.Utils (toTxCreationTime)
-import Chainweb.Pact4.Transaction qualified as Pact4
-import Chainweb.Pact4.Validations (defaultMaxTTL)
+import Chainweb.Pact5.Transaction qualified as Pact5
+import Chainweb.Pact5.Validations (defaultMaxTTLSeconds)
 import Chainweb.Payload
 import Chainweb.Payload.PayloadStore.InMemory
 import Chainweb.Storage.Table.RocksDB
 import Chainweb.Time
 import Chainweb.Utils
 import Chainweb.Version
-import Chainweb.Version.Development (pattern Development)
-import Chainweb.Version.RecapDevelopment (pattern RecapDevelopment)
 import Chainweb.Version.Registry (registerVersion)
 import Chainweb.Version.Stoa (stoa)
 import Control.Concurrent.Async
@@ -63,10 +60,10 @@ import Data.Vector qualified as V
 import Data.Word (Word32)
 import Ea.Genesis
 import GHC.Exts(the)
-import Pact.ApiReq
-import Pact.Types.ChainId qualified as Pact
-import Pact.Types.ChainMeta
-import Pact.Types.Command hiding (Payload)
+import Pact.Core.ChainData hiding (ChainId)
+import Pact.Core.ChainData qualified as Pact
+import Pact.Core.Command.Client
+import Pact.Core.Command.Types hiding (Payload, ChainId)
 import System.LogLevel
 import System.IO.Temp
 import Text.Printf
@@ -75,22 +72,16 @@ import Text.Printf
 
 main :: IO ()
 main = do
-    registerVersion RecapDevelopment
-    registerVersion Development
     registerVersion stoa
 
     mapConcurrently_ id
-      [ recapDevnet
-      , devnet
-      , fastnet
+      [ fastnet
       , instantnet
       , pact5Instantnet
       , pact53Transitionnet
       , quirkedPact5Instantnet
-      , testnet04
-      , mainnet
-      , genTxModules
       , stoaNet
+      , genTxModules
       , genCoinV3Payloads
       , genCoinV4Payloads
       , genCoinV5Payloads
@@ -98,35 +89,12 @@ main = do
       ]
     putStrLn "Done."
   where
-    recapDevnet = mkPayloads
-      [ recapDevelopment0
-      , recapDevelopmentN
-      , recapDevelopmentKAD
-      ]
-    devnet = mkPayloads
-      [ fastDevelopment0
-      , fastDevelopmentN
-      ]
     fastnet = mkPayloads [fastTimedCPM0, fastTimedCPMN]
     instantnet = mkPayloads [instantCPM0, instantCPMN]
     pact5Instantnet = mkPayloads [pact5InstantCPM0, pact5InstantCPMN]
     pact53Transitionnet = mkPayloads [pact53TransitionCPM0, pact53TransitionCPMN]
     quirkedPact5Instantnet = mkPayloads [quirkedPact5InstantCPM0, quirkedPact5InstantCPMN]
-    testnet04 = mkPayloads [testnet040, testnet04N]
     stoaNet = mkPayloads [stoa0, stoaN]
-    mainnet = mkPayloads
-      [ mainnet0
-      , mainnet1
-      , mainnet2
-      , mainnet3
-      , mainnet4
-      , mainnet5
-      , mainnet6
-      , mainnet7
-      , mainnet8
-      , mainnet9
-      , mainnetKAD
-      ]
 
 show_ :: ChainIdRange -> String
 show_ (ChainIdRange n n')
@@ -184,7 +152,7 @@ genCoinV6Payloads = genTxModule "CoinV6"
 -- Payload Generation
 ---------------------
 
-genPayloadModule :: ChainwebVersion -> Text -> ChainId -> [Pact4.UnparsedTransaction] -> IO Text
+genPayloadModule :: ChainwebVersion -> Text -> ChainId -> [Pact5.UnparsedTransaction] -> IO Text
 genPayloadModule v tag cid cwTxs =
     withTempRocksDb "chainweb-ea" $ \rocks ->
     withBlockHeaderDb rocks v cid $ \bhdb -> do
@@ -196,26 +164,34 @@ genPayloadModule v tag cid cwTxs =
                     execNewGenesisBlock noMiner (V.fromList cwTxs)
             return $ TL.toStrict $ TB.toLazyText $ payloadModuleCode tag payloadWO
 
-mkChainwebTxs :: Word32 -> [FilePath] -> IO [Pact4.UnparsedTransaction]
+mkChainwebTxs :: Word32 -> [FilePath] -> IO [Pact5.UnparsedTransaction]
 mkChainwebTxs cid txFiles = mkChainwebTxs' cid =<< traverse mkTx txFiles
 
-mkChainwebTxs' :: Word32 -> [Command Text] -> IO [Pact4.UnparsedTransaction]
+mkChainwebTxs' :: Word32 -> [Command Text] -> IO [Pact5.UnparsedTransaction]
 mkChainwebTxs' cid rawTxs =
     forM rawTxs $ \cmd -> do
+        -- 'PublicMeta' only decodes through 'StableEncoding', so unwrap it
+        -- before mutating the metadata and wrap it again when re-encoding.
         let parsedCmd =
-              traverse Aeson.eitherDecodeStrictText cmd
+              traverse (fmap (over pMeta _stableEncoding) . Aeson.eitherDecodeStrictText) cmd
         case parsedCmd of
           Left err -> error err
           Right unparsedTx -> do
-            let t = toTxCreationTime (Time (TimeSpan 0))
+            let t = toPact5TxCreationTime (Time (TimeSpan 0))
                 cidText = T.pack (show cid)
-            return $! Pact4.mkPayloadWithTextOldUnparsed <$>
-              (unparsedTx & setTxTime t & setTTL defaultMaxTTL
+            return $! Pact5.mkPayloadWithTextUnparsed <$>
+              (unparsedTx & setTxTime t & setTTL (TTLSeconds defaultMaxTTLSeconds)
                           & setChainId (Pact.ChainId cidText))
   where
     setTxTime = set (cmdPayload . pMeta . pmCreationTime)
     setTTL = set (cmdPayload . pMeta . pmTTL)
     setChainId = set (cmdPayload . pMeta . pmChainId)
+
+-- | 'Chainweb.Pact.Utils.toTxCreationTime' still returns Pact 4's
+-- 'TxCreationTime'; this is the same conversion against Pact 5's.
+toPact5TxCreationTime :: Time Micros -> TxCreationTime
+toPact5TxCreationTime (Time timespan) =
+    TxCreationTime $ fromIntegral $ timeSpanToSeconds timespan
 
 mkTx :: FilePath -> IO (Command Text)
 mkTx yamlFile = snd <$> mkApiReq yamlFile
@@ -248,7 +224,7 @@ payloadModuleCode t p = foldMap (<> "\n")
     , "  where"
     , "    actualHash, expectedHash :: BlockPayloadHash"
     , "    actualHash = _payloadWithOutputsPayloadHash payload"
-    , "    expectedHash = " <> hash
+    , "    expectedHash = " <> payloadHash
     , ""
     , "    payload = newPayloadWithOutputs minerData coinbase txs"
     , "    minerData = " <> minerData
@@ -261,8 +237,8 @@ payloadModuleCode t p = foldMap (<> "\n")
     tag :: TB.Builder
     tag = TB.fromText t
 
-    hash :: TB.Builder
-    hash = asText (_payloadWithOutputsPayloadHash p)
+    payloadHash :: TB.Builder
+    payloadHash = asText (_payloadWithOutputsPayloadHash p)
 
     minerData :: TB.Builder
     minerData = asText (_payloadWithOutputsMiner p)
@@ -287,24 +263,17 @@ sep s f = go . toList
 -- Transaction Generation for coin v2 and remediations
 ------------------------------------------------------
 
+-- | The upgrade-transaction modules that are still consumed, which is the two
+-- that @Chainweb.Test.TestVersions@ uses as coin-upgrade fixtures. The
+-- RecapDevelopment and Mainnet0-9 generators went with the Kadena versions.
 genTxModules :: IO ()
 genTxModules = void $ do
-    genDevTxs
-    genMainnetTxs
     genOtherTxs
     gen20ChainRemeds
     putStrLn "Done."
   where
     gen tag remeds = genTxModule tag $ upgrades <> remeds
     genOtherTxs = gen "Other" []
-    genDevTxs = gen "RecapDevelopment"
-      ["pact/coin-contract/remediations/devother/remediations.yaml"]
-
-    genMain :: Int -> IO ()
-    genMain chain = gen ("Mainnet" <> sshow chain)
-      ["pact/coin-contract/remediations/mainnet/remediations" <> show chain <> ".yaml"]
-
-    genMainnetTxs = mapM_ genMain [0..9]
 
     gen20ChainRemeds = genTxModule "MainnetKAD"
       ["pact/coin-contract/remediations/mainnet/remediations20chain.yaml"]
@@ -318,7 +287,7 @@ genTxModule tag txFiles = do
 
     let encTxs = map quoteTx cwTxs
         quoteTx tx = "    \"" <> encTx tx <> "\""
-        encTx = encodeB64UrlNoPaddingText . codecEncode Pact4.rawCommandCodec
+        encTx = encodeB64UrlNoPaddingText . codecEncode Pact5.rawCommandCodec
         modl = T.unlines $ startTxModule tag <> [T.intercalate "\n    ,\n" encTxs] <> endTxModule
         fileName = "src/Chainweb/Pact/Transactions/" <> tag <> "Transactions.hs"
 

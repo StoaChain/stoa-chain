@@ -310,9 +310,18 @@ testNewBlockExcludesInvalid baseRdb = runResourceT $ do
             }
 
         regularTx2 <- buildCwCmd v $ transferCmd 1.0
-        -- The mempool checks that a tx has a valid hash.
+        -- The mempool checks that a tx's hash matches its payload.
+        --
+        -- The hash has to be a well-formed 32-byte digest that simply does not
+        -- match: Pact 5's FromJSON for Hash enforces the length, so a short
+        -- literal (this was "bad hash") is now rejected by the mempool codec
+        -- itself rather than reaching the block builder. Rejecting it earlier
+        -- is correct -- a tx whose hash is not 32 bytes can never be valid, and
+        -- the REST insert handler decodes before inserting, so peers get a
+        -- clean DecodeException -- but it would stop this case exercising the
+        -- mismatch check it is here for.
         let badTxHash = regularTx2
-                { _cmdHash = Pact5.Hash "bad hash"
+                { _cmdHash = Pact5.Hash "0123456789abcdef0123456789abcdef"
                 }
 
         badSigs <- buildCwCmdNoParse v (defaultCmd chain0)

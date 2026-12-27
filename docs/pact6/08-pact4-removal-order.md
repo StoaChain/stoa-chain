@@ -294,3 +294,77 @@ The only truly-isolated part of Step 2 is deleting the dead `toPactTxLog` adapte
 (`Pact5/Backend/ChainwebPactDb.hs`, no consumer anywhere) — fold it into whichever step
 touches that file next. The Step-7 engine-source deletion is itself gated on the
 "one repo or two" Kadena-version decision (`00-PROGRAM.md` §9) — a maintainer call.
+
+---
+
+## 8. VERIFIER RESIDUALS after A4/A5 — 2026-12-27
+
+A4/A5 (`14e67a1c0`) re-typed `Chainweb.VerifierPlugin` and its five plugins onto
+`Pact.Core.*` and deleted the Pact-5 -> Pact-4 down-conversion that used to sit at
+`Pact5/TransactionExec` (`convertPactValue`, a JSON round-trip through `fromJuste`).
+Two behaviour changes survive that swap. Both are **forward-only**: a scan of the
+replayed payload store through the library found **0 of 4,458 transactions in all of
+Stoa history (genesis -> 550,567, 10 chains)** carrying a `verifiers` field or naming
+any plugin, so no historical digest depends on either. Positive control for that scan:
+4,458/4,458 payloads contain `\"networkId\"` (a raw grep over the SST files finds
+nothing — they are snappy-compressed, which is why the scan goes through the library).
+
+### 8.1 Error text reaching tx outputs
+
+The hyperlane plugins embed `sshow` of a `PactValue` in their `VerifierError` messages,
+and those messages reach transaction outputs, so they are consensus-visible. Pact 4's
+`Literal` declared its fields with **record syntax**, so its derived `Show` rendered
+`LString {_lString = "x"}`; Pact 5's is positional and renders `LString "x"`. A
+historical block holding a *failing* `hyperlane_v3_message` verifier tx would therefore
+hash differently. `test/unit/Chainweb/Test/Pact5/HyperlanePluginTests.hs` had this
+Pact-4 rendering frozen in a golden and caught the change; the golden was updated.
+
+### 8.2 signed_list hashes a Decimal, and the scale is part of the preimage
+
+`VerifierPlugin/SignedList.hs:138` folds `T.encodeUtf8 (T.pack (show d))` into
+SHA3-256. `Data.Decimal`'s `Show` honours `decimalPlaces`, so `1.00` and `1` are the
+same number with different preimages and different digests.
+
+Which scale reaches the plugin is decided by `Pact.Core.Legacy.LegacyCodec.decimalCodec`
+**before** the plugin sees the value — and that module is **byte-identical between
+pact-tng and pact-6**, so this is one mechanism, not two:
+- `enc`, for a mantissa within +/-(2^53-1), emits a bare JSON number and **discards**
+  trailing-zero scale; beyond that it emits `{"decimal": "<show d>"}`, which **keeps** it.
+- `dec (Number n)` canonicalises via `fromRational . toRational`.
+- `dec (Object o)` uses `readMaybe`, which **preserves the scale as written**.
+
+The removed bridge re-encoded and re-decoded, so it applied `enc`-then-`dec` once more.
+Measured preimages on both sides of the swap (`show d`, which *is* the preimage
+component, so no hashing is involved in the comparison):
+
+| client wrote                      | pre-A4 preimage       | post-A4 preimage      |         |
+|-----------------------------------|-----------------------|-----------------------|---------|
+| `1.0` (bare)                      | `1`                   | `1`                   | same    |
+| `1.00` (bare)                     | `1`                   | `1`                   | same    |
+| `{"decimal":"1"}`                 | `1`                   | `1`                   | same    |
+| `{"decimal":"1.00"}`              | `1`                   | `1.00`                | DIFFERS |
+| `{"decimal":"1.0000"}`            | `1`                   | `1.0000`              | DIFFERS |
+| `{"decimal":"9007199254740.991"}` | `9007199254740.991`   | `9007199254740.991`   | same    |
+| `{"decimal":"9007199254740.9910"}`| `9007199254740.9910`  | `9007199254740.9910`  | same    |
+
+So the divergence is **exactly** the escape form carrying trailing zeros with a safe
+mantissa. Bare numbers are byte-identical because the value was already canonical before
+the bridge, making the bridge idempotent. An **unsafe** mantissa is byte-identical too —
+`enc` uses the escape form there, so the bridge never flattened it. Post-A4 the node
+honours the scale the client actually wrote, which is the more defensible contract; but
+it is a change, and `signed_list` **is** in Stoa's enabled set
+(`Version/Stoa.hs:142` = `hyperlane_v3_message`, `allow`, `signed_list`), so it is live
+going forward even though it is unexercised to date.
+
+`allow` touches no `Decimal`. Hyperlane `After225`'s only `Decimal` use is
+`properFraction d` for an integer threshold, which is scale-independent. `signed_list`
+is the only plugin whose behaviour depends on `Decimal` scale.
+
+**Consequence for the Pact 6 arm: any change to `LegacyCodec` is a consensus change for
+`signed_list`.** That is the reviewable form of the constraint — "do not let the codecs
+drift" is not something a reviewer can check.
+
+To make the preimage assertable at all, `Chainweb.VerifierPlugin.SignedList` now exports
+`hashListPreimage`. It is needed because no end-to-end fixture can isolate this: with one
+frozen signature, every scale rendering fails indistinguishably from a genuinely bad
+signature.

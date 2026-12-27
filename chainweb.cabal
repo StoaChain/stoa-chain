@@ -131,11 +131,6 @@ library
         , Chainweb.BlockHash
         , Chainweb.BlockHeader
         , Chainweb.BlockHeader.Internal
-        , Chainweb.BlockHeader.Genesis.RecapDevelopment0Payload
-        , Chainweb.BlockHeader.Genesis.RecapDevelopment1to9Payload
-        , Chainweb.BlockHeader.Genesis.RecapDevelopment10to19Payload
-        , Chainweb.BlockHeader.Genesis.Development0Payload
-        , Chainweb.BlockHeader.Genesis.Development1to19Payload
         , Chainweb.BlockHeader.Genesis.FastTimedCPM0Payload
         , Chainweb.BlockHeader.Genesis.FastTimedCPM1to9Payload
         , Chainweb.BlockHeader.Genesis.InstantTimedCPM0Payload
@@ -148,19 +143,6 @@ library
         , Chainweb.BlockHeader.Genesis.QuirkedGasPact5InstantTimedCPM1to9Payload
         , Chainweb.BlockHeader.Genesis.Stoa0Payload
         , Chainweb.BlockHeader.Genesis.Stoa1to9Payload
-        , Chainweb.BlockHeader.Genesis.Testnet040Payload
-        , Chainweb.BlockHeader.Genesis.Testnet041to19Payload
-        , Chainweb.BlockHeader.Genesis.Mainnet0Payload
-        , Chainweb.BlockHeader.Genesis.Mainnet1Payload
-        , Chainweb.BlockHeader.Genesis.Mainnet2Payload
-        , Chainweb.BlockHeader.Genesis.Mainnet3Payload
-        , Chainweb.BlockHeader.Genesis.Mainnet4Payload
-        , Chainweb.BlockHeader.Genesis.Mainnet5Payload
-        , Chainweb.BlockHeader.Genesis.Mainnet6Payload
-        , Chainweb.BlockHeader.Genesis.Mainnet7Payload
-        , Chainweb.BlockHeader.Genesis.Mainnet8Payload
-        , Chainweb.BlockHeader.Genesis.Mainnet9Payload
-        , Chainweb.BlockHeader.Genesis.Mainnet10to19Payload
         , Chainweb.BlockHeader.Validation
         , Chainweb.BlockHeaderDB
         , Chainweb.BlockHeaderDB.HeaderOracle

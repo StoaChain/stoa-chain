@@ -40,7 +40,7 @@ import Chainweb.Time
 import Chainweb.TreeDB hiding (key)
 import Chainweb.Utils hiding (progress)
 import Chainweb.Version
-import Chainweb.Version.RecapDevelopment
+import Chainweb.Version.Stoa (stoa)
 import Chainweb.Version.Registry
 import Configuration.Utils hiding (Lens)
 import Configuration.Utils.Validation
@@ -167,7 +167,7 @@ defaultConfig :: Config
 defaultConfig = Config
     { _configLogHandle = Y.StdOut
     , _configLogLevel = Y.Info
-    , _configChainwebVersion = RecapDevelopment
+    , _configChainwebVersion = stoa
     , _configChainId = Nothing
     , _configPretty = True
     , _configDatabasePath = Nothing

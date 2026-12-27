@@ -515,8 +515,13 @@ sendInvalidTxsTest rdb = withResourceT (mkFixture v rdb) $ \fx ->
                 let invalidCid = "invalid chain ID"
                 cmdInvalidChain <- buildTextCmd v (defaultCmd cid & set cbChainId invalidCid)
                 send fx v wrongChain [cmdInvalidChain]
+                    -- Pact 4 had a separate 'assertParseChainId' check that
+                    -- reported "Unparsable ChainId"; Pact 5's 'assertChainId'
+                    -- compares the command's chain id against this chain's as
+                    -- text, which rejects an unparsable one the same way but
+                    -- reports it as a metadata mismatch.
                     & P.throws ? P.match _FailureResponse ? P.fun responseBody ? textContains
-                        (validationFailed 0 cmdInvalidChain "insert error: Unparsable ChainId")
+                        (validationFailed 0 cmdInvalidChain "Transaction metadata (chain id, chainweb version) conflicts with this endpoint")
 
                 cmdWrongV <- buildTextCmd wrongV
                     $ set cbRPC (mkExec "(+ 1 2)" (mkKeySetData "sender00" [sender00]))

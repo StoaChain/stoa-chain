@@ -163,6 +163,8 @@ executable ea
         , lens
         , loglevel
         , pact
+        , pact-tng
+        , pact-tng:pact-request-api
         , temporary
         , text
         , vector

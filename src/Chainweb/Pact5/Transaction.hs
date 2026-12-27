@@ -23,6 +23,7 @@ module Chainweb.Pact5.Transaction
   , payloadCodec
   , rawCommandCodec
   , unparsedCommand
+  , mkPayloadWithTextUnparsed
   , parseCommand
   , parseUnparsedTransaction
   , cmdGasLimit
@@ -128,6 +129,19 @@ unparsedCommand cmd = do
             , _payloadObj = over pMeta _stableEncoding payloadObject
             }
     return $ payloadWithText <$ cmd
+
+-- | Build the unparsed carrier from a payload object by re-encoding it.
+--
+-- Unlike 'unparsedCommand', which keeps the bytes it was given, this derives
+-- the payload bytes from the object, so it is for code that mutates the
+-- payload before serialising it -- genesis payload generation in @cwtools/ea@.
+-- The encoding is Pact 5's 'StableEncoding', whose field order matches the
+-- Pact-4 encoding this replaces.
+mkPayloadWithTextUnparsed :: Payload PublicMeta Text -> PayloadWithText PublicMeta Text
+mkPayloadWithTextUnparsed p = UnsafePayloadWithText
+    { _payloadBytes = SB.toShort $ J.encodeStrict $ over pMeta StableEncoding p
+    , _payloadObj = p
+    }
 
 -- | Access the gas limit/supply of a public chain command payload
 cmdGasLimit :: Lens' (Command (Payload PublicMeta c)) GasLimit

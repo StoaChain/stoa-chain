@@ -23,7 +23,7 @@
 -- If any check fails, the transaction aborts with a VerifierError.
 
 module Chainweb.VerifierPlugin.SignedList
-   (plugin,parseHashList) where
+   (plugin,parseHashList,hashListPreimage) where
 
 import Control.Monad (unless, guard)
 import Control.Monad.Except
@@ -158,6 +158,34 @@ decodeHex hexTxt = do
   case hexToBS (T.encodeUtf8 hexTxt) of
     Just bs -> pure bs
     Nothing -> throwError $ VerifierError $ "Malformed hex encoding: " <> hexTxt
+
+--------------------------------------------------------------------------------
+-- Preimage inspection
+--------------------------------------------------------------------------------
+
+-- | The SHA3-256 preimage this plugin folds a message list down to, together
+-- with the stripped message parts it compares against the capability.
+--
+-- Exported so that the preimage is directly assertable. It needs to be: the
+-- preimage of a 'Decimal' component is @show@ of that 'Decimal', which honours
+-- 'decimalPlaces', so @1.00@ and @1@ are the same number with different
+-- preimages and therefore different digests. No end-to-end fixture can isolate
+-- that -- with one frozen signature, every scale rendering fails
+-- indistinguishably from a genuinely bad signature.
+--
+-- The scale that reaches here is decided by Pact's decimal codec before the
+-- plugin sees it: a bare JSON number is canonicalised, while the
+-- @{"decimal": "..."}@ form preserves the scale as written.
+hashListPreimage :: PactValue -> Either T.Text (BS.ByteString, PactValue)
+hashListPreimage pv = runST $ do
+    -- gas is irrelevant here; this reports the preimage, not the charge
+    gasRef <- newSTRef (Gas maxBound)
+    r <- runExceptT $ do
+        hl <- either (throwError . VerifierError) pure (parseHashList pv)
+        foldHashList gasParams gasRef hl
+    pure $ case r of
+        Left (VerifierError e) -> Left e
+        Right ok -> Right ok
 
 --------------------------------------------------------------------------------
 -- Plugin Entry Point

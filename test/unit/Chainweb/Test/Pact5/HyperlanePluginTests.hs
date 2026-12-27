@@ -191,7 +191,13 @@ hyperlaneValidatorAnnouncementTest baseRdb step = runResourceT $ do
                 [ P.match _Just ? P.checkAll
                     [ P.fun _crResult ? P.match _PactResultErr ? P.checkAll
                         [ P.fun _peType ? P.equals (ErrorType "EvalError")
-                        , P.fun _peMsg ? P.equals "Incorrect signer. Expected: PLiteral (LString {_lString = \"0x6c414e7a15088023e28af44ad0e1d593671e4b15\"}) but got PLiteral (LString {_lString = \"0x5c414e7a15088023e28af44ad0e1d593671e4b15\"})"
+                        -- Pact 4's 'Literal' declared its fields with record
+                        -- syntax, so its derived Show rendered
+                        -- `LString {_lString = "x"}`. Pact 5's is positional.
+                        -- Verifier error text reaches tx outputs, so this is a
+                        -- consensus-visible rendering change; see
+                        -- docs/pact6/08 for why it is unreachable in history.
+                        , P.fun _peMsg ? P.equals "Incorrect signer. Expected: PLiteral (LString \"0x6c414e7a15088023e28af44ad0e1d593671e4b15\") but got PLiteral (LString \"0x5c414e7a15088023e28af44ad0e1d593671e4b15\")"
                         ]
                     , P.fun _crGas ? P.equals (Gas 100000)
                     ]

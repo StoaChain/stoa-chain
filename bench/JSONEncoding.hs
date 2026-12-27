@@ -19,7 +19,7 @@ module JSONEncoding
 ( benchmarks
 ) where
 
-import Chainweb.BlockHeader.Genesis.Mainnet0Payload
+import Chainweb.BlockHeader.Genesis.Stoa0Payload
 
 import Control.Lens hiding ((.=))
 

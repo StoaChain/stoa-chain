@@ -38,7 +38,7 @@ import Chainweb.Payload.RestAPI.Client
 import Chainweb.TreeDB
 import Chainweb.Utils
 import Chainweb.Version
-import Chainweb.Version.RecapDevelopment
+import Chainweb.Version.Stoa (stoa)
 import Chainweb.Version.Registry
 import Chainweb.Version.Utils
 import Configuration.Utils
@@ -84,8 +84,8 @@ defaultConfig :: Config
 defaultConfig = Config
     { _configLogHandle = Y.StdOut
     , _configLogLevel = Y.Info
-    , _configChainwebVersion = RecapDevelopment
-    , _configChainId = someChainId RecapDevelopment
+    , _configChainwebVersion = stoa
+    , _configChainId = someChainId stoa
     , _configNode = HostAddress (unsafeHostnameFromText "us1.tn1.chainweb.com") 443
     , _configPretty = True
     , _configOutputs = True
