@@ -447,14 +447,40 @@ first transaction that uses the plugin:
   capability comparison was already assuming scale did not matter. It does mean H9 wants
   deciding at the `Pact6Fork` flip rather than after it.
 
-  **A collision cannot by itself admit an unauthorised message.** The
-  `strippedMsgParts == capMsgParts` check is the backstop: a caller still has to obtain a
-  capability naming the colliding parts, so a collision changes how a signed instruction is
-  *read*, not whether it is authorised. What it leaves unprotected is the signer's intent --
-  they signed bytes, not a structure. For a list shaped `["issue", <asset>, <account>, ...,
-  <amount>]` that is the whole attack surface, and for a contract that takes the parts as
-  caller-supplied arguments the distinction collapses, since the caller then controls both
-  sides of the comparison.
+  **What bounds a collision is the consuming Pact module, and nothing else.** An earlier
+  revision of this section named `strippedMsgParts == capMsgParts` as the backstop. That is
+  wrong, and the correction matters more than the original claim did. Both sides of that
+  comparison are sender-supplied in the same transaction: `runVerifierPlugins` takes the caps
+  from each `Verifier` record's `_verifierCaps` (`VerifierPlugin.hs:127`), and that record
+  comes off `payload ^. pVerifiers` (`Pact5/TransactionExec.hs:659`) -- the same field as the
+  proof. The comparison therefore forces the sender to be *self-consistent* (to declare the
+  parts they are in fact presenting) and tests nothing against the off-chain signer's intent.
+  Structurally it cannot: there is no third input for it to test against.
+
+  The real bind is one level up, in `enforce-verifier`: it resolves the verifier name in
+  `eeMsgVerifiers` and then requires `anyCapabilityBeingEvaluated verCaps`
+  (`pact-6 .../CEK/CoreBuiltin.hs:1971`), so the `(K args)` the module is currently acquiring
+  must itself be among the sender's declared caps. That chains the signature to *whatever
+  argument values the module's own call site uses*. Hence:
+
+  - A module that **fixes or derives** the parts it enforces -- from its own state, or
+    hardcoded -- genuinely binds the attestation to those values. This is the exception.
+  - A module that **passes caller-supplied parts through** to `with-capability` binds nothing:
+    the caller picks the parts, declares matching caps and supplies a matching proof, all
+    three consistent with each other and anchored to nothing. This is the default shape, and
+    the one a mint function is most likely to be written in.
+
+  What is never bypassed is the signature itself -- a collision cannot invent an attestation.
+  What it permits is taking a genuinely signed byte sequence and presenting it **re-split**, so
+  the module reads different values out of the same signed bytes. The signer signed bytes, not
+  a structure. For a list shaped `["issue", <asset>, <account>, ..., <amount>]`, re-reading it
+  is the entire attack surface.
+
+  This makes H9 partly a **contract-guidance** item and not only a digest item, and it changes
+  what "accept it" costs: accepting means committing to guidance -- every Stoa module consuming
+  `signed_list` fixes the parts it enforces rather than passing them through -- with nothing in
+  the protocol enforcing that guidance. Worth settling before the first consuming module is
+  written rather than after.
 
   **Sequencing.** Fixing this (a length or type prefix per node) changes every preimage and
   so invalidates every signature vector, exactly as forcing a trailing zero would have. It
