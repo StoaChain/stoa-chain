@@ -20,6 +20,15 @@ Compile against the built library, from the project root:
 packages in this project's environment, and the `.ghc.environment` file cabal
 writes re-exposes them, so `-hide-package` does not help.
 
+**That applies to a standalone `ghc` run like the one above, and only to it.**
+Inside a cabal target the declared dependency list disambiguates — `ram` is the
+declared byte-array package, not `memory` — so a plain `import Data.ByteArray`
+resolves uniquely and needs no pragma. Do not copy `PackageImports` into a test
+module to fix an ambiguity there; the fix there is to stop adding `memory` to
+`build-depends`, which is what creates the ambiguity in the first place. Both
+mistakes have been made once each: the pragma is needed here, and was not needed
+in the verifier corpus.
+
 ## What it does
 
 1. Reimplements the **old, untagged** fold and checks it reproduces the committed
