@@ -71,8 +71,8 @@ import Chainweb.Time
 import Chainweb.Utils
 import Chainweb.Utils.RequestLog
 import Chainweb.Version
-import Chainweb.Version.Mainnet
 import Chainweb.Version.Registry
+import Chainweb.Version.Stoa
 import Configuration.Utils hiding (Error)
 import Configuration.Utils.Validation (validateFilePath)
 import Control.Concurrent
@@ -120,7 +120,7 @@ makeLenses ''ChainwebNodeConfiguration
 
 defaultChainwebNodeConfiguration :: ChainwebNodeConfiguration
 defaultChainwebNodeConfiguration = ChainwebNodeConfiguration
-    { _nodeConfigChainweb = defaultChainwebConfiguration Mainnet01
+    { _nodeConfigChainweb = defaultChainwebConfiguration Stoa
     , _nodeConfigLog = defaultLogConfig
         & logConfigLogger . L.loggerConfigThreshold .~ level
     , _nodeConfigDatabaseDirectory = Nothing

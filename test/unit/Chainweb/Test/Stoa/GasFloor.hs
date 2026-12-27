@@ -36,13 +36,9 @@ import Chainweb.Pact5.Transaction qualified as Pact5
 import Chainweb.Pact5.Validations
 import Chainweb.Test.Pact5.CmdBuilder
 import Chainweb.Version
-import Chainweb.Version.Development
 import Chainweb.Version.Guards
-import Chainweb.Version.Mainnet
-import Chainweb.Version.RecapDevelopment
 import Chainweb.Version.Stoa
 import Chainweb.Version.Stoa.GasFloor
-import Chainweb.Version.Testnet04
 
 import Control.Lens
 
@@ -115,10 +111,6 @@ gasPriceTests =
         checkAt stoa (BlockHeight 600_000) 10_000 tickStart
             >>= assertBool "10000 ANU at start of tick 1 fails" . not
 
-    , testCase "no other version is affected, at any height" $
-        mapM_ (\v -> checkAt v (BlockHeight 9_999_999) 0 refTime
-                        >>= assertBool "must be vacuously true")
-            [mainnet, testnet04, devnet, recapDevnet]
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -186,14 +178,6 @@ forkTableTests =
         assertBool "must not be ForkAtGenesis -- the wildcard hazard"
             (forkOf stoa /= ForkAtGenesis)
 
-    , testCase "no other version enables it" $
-        mapM_ (\(n, v) -> assertEqual n ForkNever (forkOf v))
-            [ ("mainnet01", mainnet)
-            , ("testnet04", testnet04)
-            , ("development", devnet)
-            , ("recap-development", recapDevnet)
-            ]
-
     , testCase "guard is off before the height and on at/after it" $ do
         let g h = enforceStoaMinGasPrice stoa (unsafeChainId 0) (BlockHeight h)
         assertBool "genesis"    (not (g 0))
@@ -201,10 +185,6 @@ forkTableTests =
         assertBool "h (atOrAfter, not after)" (g 600_000)
         assertBool "h+1"        (g 600_001)
 
-    , testCase "guard is off on every other version at any height" $ do
-        let g v h = enforceStoaMinGasPrice v (unsafeChainId 0) (BlockHeight h)
-        mapM_ (\v -> assertBool "should be off" (not (g v 9_999_999)))
-            [mainnet, testnet04, devnet, recapDevnet]
     ]
 
 -- -------------------------------------------------------------------------- --

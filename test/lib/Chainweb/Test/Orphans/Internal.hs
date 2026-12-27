@@ -149,10 +149,7 @@ import Chainweb.Utils.Paging
 import Chainweb.Utils.Rule (ruleElems)
 import Chainweb.Utils.Serialization
 import Chainweb.Version
-import Chainweb.Version.RecapDevelopment
-import Chainweb.Version.Mainnet
 import Chainweb.Version.Registry
-import Chainweb.Version.Testnet04
 import Chainweb.Version.Utils
 
 import Data.Singletons
@@ -194,9 +191,6 @@ instance Arbitrary ChainwebVersion where
         , timedConsensusVersion 0 petersenChainGraph petersenChainGraph
         , timedConsensusVersion 0 singletonChainGraph pairChainGraph
         , timedConsensusVersion 0 petersenChainGraph twentyChainGraph
-        , RecapDevelopment
-        , Testnet04
-        , Mainnet01
         ]
 
 instance Arbitrary ChainwebVersionName where

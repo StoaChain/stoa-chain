@@ -29,9 +29,6 @@ import Test.Tasty.QuickCheck
 import Chainweb.BlockHeader
 import Chainweb.BlockHeaderDB
 import Chainweb.Storage.Table.RocksDB
-import Chainweb.Version.Development
-import Chainweb.Version.RecapDevelopment
-import Chainweb.Version.Registry
 
 -- chainweb-test-tools modules
 
@@ -40,8 +37,6 @@ import Chainweb.Test.Utils
 
 -- internal modules
 
-import qualified Chainweb.Test.BlockHeader.Genesis (tests)
-import qualified Chainweb.Test.BlockHeader.Validation (tests)
 import qualified Chainweb.Test.BlockHeaderDB (tests)
 import qualified Chainweb.Test.BlockHeaderDB.PruneForks (tests)
 import qualified Chainweb.Test.Chainweb.Utils.Paging (properties)
@@ -85,8 +80,6 @@ setTestLogLevel l = setEnv "CHAINWEB_TEST_LOG_LEVEL" (show l)
 
 main :: IO ()
 main = do
-    registerVersion RecapDevelopment
-    registerVersion Development
     withTempRocksDb "chainweb-tests" $ \rdb ->
         runResourceT $ do
             (h0, db) <- withToyDB rdb toyChainId
@@ -140,8 +133,6 @@ suite rdb =
         , Chainweb.Test.MinerReward.tests
         , Chainweb.Test.Stoa.GasFloor.tests
         , Chainweb.Test.Misc.tests
-        , Chainweb.Test.BlockHeader.Genesis.tests
-        , Chainweb.Test.BlockHeader.Validation.tests
         , Chainweb.Test.Version.tests
         , testProperties "Chainweb.Test.Chainweb.Utils.Paging" Chainweb.Test.Chainweb.Utils.Paging.properties
         , testProperties "Chainweb.Test.HostAddress" Chainweb.Test.HostAddress.properties

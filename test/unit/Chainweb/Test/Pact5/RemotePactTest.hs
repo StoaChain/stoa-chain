@@ -123,7 +123,7 @@ import Chainweb.Utils
 import Chainweb.Version
 import Chainweb.Version.Guards (minimumBlockHeaderHistory)
 import Chainweb.WebPactExecutionService
-import Chainweb.Version.Mainnet (mainnet)
+import Chainweb.Version.Stoa (stoa)
 
 
 -- generating this cert and making an HTTP manager take quite a while relative
@@ -1141,7 +1141,7 @@ localTests baseRdb = let
                         , P.fun responseBody ? P.equals "Metadata validation failed: [\"Gas price decimal precision too high\"]"
                         ]
 
-                buildTextCmd mainnet (defaultCmd cid)
+                buildTextCmd stoa (defaultCmd cid)
                     >>= local fx v cid (Just PreflightSimulation) Nothing Nothing
                     & P.throws ? P.match _FailureResponse ? P.checkAll
                         [ P.fun responseStatusCode ? P.equals badRequest400

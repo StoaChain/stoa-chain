@@ -269,14 +269,10 @@ library
         , Chainweb.VerifierPlugin.Hyperlane.Utils
         , Chainweb.VerifierPlugin.SignedList
         , Chainweb.Version
-        , Chainweb.Version.Development
         , Chainweb.Version.Guards
-        , Chainweb.Version.Mainnet
-        , Chainweb.Version.RecapDevelopment
         , Chainweb.Version.Registry
         , Chainweb.Version.Stoa
         , Chainweb.Version.Stoa.GasFloor
-        , Chainweb.Version.Testnet04
         , Chainweb.Version.Utils
         , Chainweb.WebBlockHeaderDB
         , Chainweb.WebPactExecutionService
@@ -722,8 +718,6 @@ test-suite chainweb-tests
     main-is: ChainwebTests.hs
 
     other-modules:
-        Chainweb.Test.BlockHeader.Genesis
-        Chainweb.Test.BlockHeader.Validation
         Chainweb.Test.BlockHeaderDB
         Chainweb.Test.BlockHeaderDB.PruneForks
         Chainweb.Test.Chainweb.Utils.Paging

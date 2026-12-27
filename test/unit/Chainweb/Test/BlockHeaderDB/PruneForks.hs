@@ -46,7 +46,7 @@ import Chainweb.Test.Utils
 import Chainweb.Test.Utils.BlockHeader
 import Chainweb.Utils
 import Chainweb.Version
-import Chainweb.Version.RecapDevelopment
+import Chainweb.Version.Stoa
 
 import Chainweb.Storage.Table
 import Chainweb.Storage.Table.RocksDB
@@ -291,7 +291,7 @@ failIntrinsicCheck rio checks n step = withDbs rio $ \rdb bdb pdb h -> do
     let b = f0 !! int n
     delHdr bdb b
     unsafeInsertBlockHeaderDb bdb $ b
-      & blockChainwebVersion .~ _versionCode RecapDevelopment
+      & blockChainwebVersion .~ _versionCode stoa
     try (pruneAllChains logger rdb toyVersion checks) >>= \case
         Left e
             | CheckFull `elem` checks

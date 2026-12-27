@@ -116,9 +116,6 @@ import Chainweb.Pact.Types (RewindLimit(..))
 import Chainweb.Payload.RestAPI (PayloadBatchLimit(..), defaultServicePayloadBatchLimit)
 import Chainweb.Utils
 import Chainweb.Version
-import Chainweb.Version.Development
-import Chainweb.Version.RecapDevelopment
-import Chainweb.Version.Mainnet
 import Chainweb.Version.Registry
 import Chainweb.Version.Stoa
 import Chainweb.Time
@@ -433,7 +430,7 @@ validateChainwebVersion v = do
             , sshow (_versionName v)
             ]
     where
-    isDevelopment = _versionCode v `elem` [_versionCode dv | dv <- [recapDevnet, devnet, stoa]]
+    isDevelopment = _versionCode v `elem` [_versionCode dv | dv <- [stoa]]
 
 validateBackupConfig :: ConfigValidation BackupConfig []
 validateBackupConfig c =
@@ -498,7 +495,7 @@ instance ToJSON ChainwebConfiguration where
         ]
 
 instance FromJSON ChainwebConfiguration where
-    parseJSON = fmap ($ defaultChainwebConfiguration Mainnet01) . parseJSON
+    parseJSON = fmap ($ defaultChainwebConfiguration Stoa) . parseJSON
 
 instance FromJSON (ChainwebConfiguration -> ChainwebConfiguration) where
     parseJSON = withObject "ChainwebConfiguration" $ \o -> id

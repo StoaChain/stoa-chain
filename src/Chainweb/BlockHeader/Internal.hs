@@ -168,9 +168,7 @@ import Chainweb.Utils.Rule
 import Chainweb.Utils.Serialization
 import Chainweb.Version
 import Chainweb.Version.Guards
-import Chainweb.Version.Mainnet
 import Chainweb.Version.Registry (lookupVersionByName, lookupVersionByCode)
-import Chainweb.Version.Testnet04
 import Control.DeepSeq
 import Control.Exception
 import Control.Lens hiding ((.=))
@@ -692,18 +690,13 @@ genesisBlockHeaderCache = unsafePerformIO $ do
 --
 genesisBlockHeaders :: ChainwebVersion -> HashMap ChainId BlockHeader
 genesisBlockHeaders = \v ->
-    if _versionCode v == _versionCode mainnet then mainnetGenesisHeaders
-    else if _versionCode v == _versionCode testnet04 then testnetGenesisHeaders
-    else unsafeDupablePerformIO $
+    unsafeDupablePerformIO $
         HM.lookup (_versionCode v) <$> readIORef genesisBlockHeaderCache >>= \case
             Just hs -> return hs
             Nothing -> do
                 let freshGenesisHeaders = makeGenesisBlockHeaders v
                 modifyIORef' genesisBlockHeaderCache $ HM.insert (_versionCode v) freshGenesisHeaders
                 return freshGenesisHeaders
-  where
-    mainnetGenesisHeaders = makeGenesisBlockHeaders mainnet
-    testnetGenesisHeaders = makeGenesisBlockHeaders testnet04
 
 genesisBlockHeader :: (HasCallStack, HasChainId p) => ChainwebVersion -> p -> BlockHeader
 genesisBlockHeader v p = genesisBlockHeaders v ^?! ix (_chainId p)

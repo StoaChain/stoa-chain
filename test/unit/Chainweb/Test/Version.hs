@@ -35,9 +35,6 @@ import Chainweb.Utils
 import Chainweb.Utils.Rule
 import Chainweb.Utils.Serialization
 import Chainweb.Version
-import Chainweb.Version.RecapDevelopment
-import Chainweb.Version.Mainnet
-import Chainweb.Version.Testnet04
 
 tests :: TestTree
 tests = testGroup "ChainwebVersion properties"
@@ -51,9 +48,6 @@ tests = testGroup "ChainwebVersion properties"
 propForVersions :: String -> (ChainwebVersion -> Property) -> TestTree
 propForVersions desc prop = testGroup desc
     [ testProperty "arbitrary versions" $ prop
-    , testProperty "mainnet" $ prop Mainnet01
-    , testProperty "testnet04" $ prop Testnet04
-    , testProperty "recapDevnet" $ prop RecapDevelopment
     ]
 
 -- -------------------------------------------------------------------------- --

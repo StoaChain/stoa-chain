@@ -44,7 +44,7 @@ import Chainweb.Payload
 import Chainweb.RestAPI.NodeInfo
 import Chainweb.Test.Orphans.Internal
 import Chainweb.Utils.Paging
-import Chainweb.Version.Mainnet
+import Chainweb.Version.Stoa
 
 -- -------------------------------------------------------------------------- --
 -- Main
@@ -137,7 +137,7 @@ nodeInfo = unsafePerformIO $ generate arbitrary
 {-# NOINLINE nodeInfo #-}
 
 config :: ChainwebConfiguration
-config = defaultChainwebConfiguration Mainnet01
+config = defaultChainwebConfiguration Stoa
 {-# NOINLINE config #-}
 
 headerPage :: Natural -> Page BlockHash BlockHeader

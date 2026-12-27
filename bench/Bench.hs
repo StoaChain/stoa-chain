@@ -15,16 +15,11 @@ import Chainweb.Pact.Backend.Bench qualified as Checkpointer
 import Chainweb.Pact.Backend.ForkingBench qualified as ForkingBench
 import Chainweb.Pact.Backend.PactService qualified as PactService
 import Chainweb.Storage.Table.RocksDB (withTempRocksDb)
-import Chainweb.Version.Development (pattern Development)
-import Chainweb.Version.RecapDevelopment (pattern RecapDevelopment)
-import Chainweb.Version.Registry (registerVersion)
 import Criterion.Main (defaultMain)
 import JSONEncoding qualified
 
 main :: IO ()
 main = withTempRocksDb "benchmarks" $ \rdb -> do
-  registerVersion RecapDevelopment
-  registerVersion Development
 
   defaultMain
     [ ApplyCmd.bench rdb
