@@ -430,7 +430,39 @@ first transaction that uses the plugin:
 - **No domain separation.** `foldHashList` does `BS.concat chunks` with no delimiter and no
   type tag, so the string `"1.0"` and the decimal `1.0` produce identical preimages, and
   `["ab","c"]` collides with `["a","bc"]`. A nested list contributes a bare 32-byte digest,
-  so a 32-byte string collides with it too.
+  so a 32-byte string collides with it too. Now exhibited rather than argued, as group H9 of
+  the verifier corpus: each case feeds a *different* message list with a matching capability
+  and the one frozen signature still verifies. No private key was needed, because a collision
+  is precisely the case where the existing signature keeps verifying -- which is also why
+  these could not have been written as success-path vectors.
+
+  **This commit widens the reach of the string/decimal leg, and that is worth stating
+  plainly.** Canonicalising funnels every rendering of an amount onto one preimage, so where
+  before only a scale-0 decimal shared bytes with the string `"1"`, now `1`, `1.00` and
+  `1.000000000000` all do. The number of collisions per value is unchanged -- each rendering
+  always collided with the string spelling it -- but an attacker no longer has to know the
+  scale the signer used, so substitution became *reliable* rather than merely possible. That
+  is not an argument against canonicalising: the alternative was rejecting genuine signatures
+  over padded amounts, the collision already existed at the canonical scale, and the
+  capability comparison was already assuming scale did not matter. It does mean H9 wants
+  deciding at the `Pact6Fork` flip rather than after it.
+
+  **A collision cannot by itself admit an unauthorised message.** The
+  `strippedMsgParts == capMsgParts` check is the backstop: a caller still has to obtain a
+  capability naming the colliding parts, so a collision changes how a signed instruction is
+  *read*, not whether it is authorised. What it leaves unprotected is the signer's intent --
+  they signed bytes, not a structure. For a list shaped `["issue", <asset>, <account>, ...,
+  <amount>]` that is the whole attack surface, and for a contract that takes the parts as
+  caller-supplied arguments the distinction collapses, since the caller then controls both
+  sides of the comparison.
+
+  **Sequencing.** Fixing this (a length or type prefix per node) changes every preimage and
+  so invalidates every signature vector, exactly as forcing a trailing zero would have. It
+  therefore depends on the corpus lane's vector generator, which is what would give us the
+  ability to regenerate vectors at all -- so the generator is decided first, then this. It is
+  also a deliberate divergence from upstream's digest, which is a product decision and not a
+  cleanup: nothing upstream is live (Kadena reverted their own enablement) and Stoa usage is
+  zero, so it is free today and fork-gated from the first transaction that uses the plugin.
 - **The fold is unmetered.** The only charge is the flat `Gas 650` for signature verification;
   hex decoding and SHA3 are free at any input size, and this change adds per-node `Rational`
   work on top. Verifier gas belongs to the lane that owns `Chainweb.Test.Stoa.VerifierGas`.
