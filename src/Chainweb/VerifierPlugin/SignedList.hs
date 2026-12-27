@@ -21,6 +21,9 @@
 --     (nested lists are recursively hashed and concatenated as needed).
 --     Decimal parts are canonicalised to minimal scale first, so that the same
 --     amount hashes identically however many trailing zeros it was written with.
+--     Each part is domain-separated as @tag || length || payload@, so the
+--     concatenation is injective: parts cannot be re-split and a string cannot
+--     share a preimage with a decimal or a digest.
 --   • Verifies the signature using the provided public key and computed hash.
 --
 -- If any check fails, the transaction aborts with a VerifierError.
@@ -31,6 +34,7 @@ module Chainweb.VerifierPlugin.SignedList
 import Control.Monad (unless, guard)
 import Control.Monad.Except
 import Data.Function ((&))
+import Data.Word (Word8)
 
 import qualified Data.Set as Set
 import Data.Decimal (Decimal, normalizeDecimal)
@@ -39,6 +43,8 @@ import qualified Data.Text.Encoding as T
 import qualified Data.Vector as V
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Base16 as B16
+import qualified Data.ByteString.Builder as BB
+import qualified Data.ByteString.Lazy as BL
 import qualified Data.ByteString.Short as SBS
 
 import Data.ByteArray (convert)
@@ -112,6 +118,38 @@ parseHashListNode = \case
   _                      -> Left $ "Invalid PactValue type for hashing"
 
 --------------------------------------------------------------------------------
+-- Domain separation
+--------------------------------------------------------------------------------
+
+-- | Message-part type tags. A part's preimage chunk carries its type, so a
+-- string can no longer share a preimage with a decimal or with a digest.
+--
+-- 'tagDigest' is deliberately shared by a @0x@ node and a nested list: their
+-- interchangeability is a feature (reveal the parts, or commit to them with
+-- their digest), the two stay distinguishable to the consuming module because a
+-- @0x@ node is stripped from the capability arguments, and separating them would
+-- close no collision.
+tagString, tagDecimal, tagDigest :: Word8
+tagString  = 0x01
+tagDecimal = 0x02
+tagDigest  = 0x03
+
+-- | A domain-separated preimage chunk: @tag || length (8 bytes, big-endian) ||
+-- payload@.
+--
+-- The length is what makes the concatenation injective. Without it, parts are
+-- only concatenated, so @["ab","c"]@ and @["a","bc"]@ fold to the same
+-- preimage and a signature over one verifies against the other -- the signer
+-- commits to bytes rather than to a structure. With a tag and a length every
+-- chunk is self-delimiting, so the concatenation parses back to exactly one list
+-- of parts.
+taggedChunk :: Word8 -> BS.ByteString -> BS.ByteString
+taggedChunk tag payload =
+    BS.singleton tag
+    <> BL.toStrict (BB.toLazyByteString (BB.word64BE (fromIntegral (BS.length payload))))
+    <> payload
+
+--------------------------------------------------------------------------------
 -- Folding (all decoding + hashing happens here, with gas)
 --------------------------------------------------------------------------------
 foldHashList
@@ -135,7 +173,7 @@ foldHashList gp gasRef = \case
   where
     foldNode :: HashListNode -> ExceptT VerifierError (ST s) (BS.ByteString, Maybe PactValue)
     foldNode (HLNString t) = do
-      let bs = T.encodeUtf8 t
+      let bs = taggedChunk tagString (T.encodeUtf8 t)
       pure (bs, Just (PLiteral (LString t)))
 
     -- A Decimal part is an asset amount. Canonicalise it to minimal scale
@@ -148,16 +186,16 @@ foldHashList gp gasRef = \case
     -- which is already scale-blind (Data.Decimal's Eq compares values).
     foldNode (HLNDecimal d) = do
       let !canonical = normalizeDecimal d
-          bs = T.encodeUtf8 (T.pack (show canonical))
+          bs = taggedChunk tagDecimal (T.encodeUtf8 (T.pack (show canonical)))
       pure (bs, Just (PLiteral (LDecimal canonical)))
 
     foldNode (HLNHashHex hexTxt) = do
       bs <- decodeHex hexTxt
-      pure (bs, Nothing)
+      pure (taggedChunk tagDigest bs, Nothing)
 
     foldNode (HLNList ns) = do
       (bs, pv) <- foldHashList gp gasRef (HLList ns)
-      pure (bs, Just pv)
+      pure (taggedChunk tagDigest bs, Just pv)
 
     hashSHA3 :: BS.ByteString -> BS.ByteString
     hashSHA3 = convert . hashWith SHA3_256

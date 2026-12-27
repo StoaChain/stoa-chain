@@ -423,7 +423,8 @@ without weakening verification.
 **Scope.** Plugin-local, deliberately. The same canonicalisation inside `LegacyCodec` would
 change every `Decimal` in Pact, coin balances included. Not that.
 
-**Two residuals in the same function, both still open.** Neither is caused by this change and
+**Two residuals in the same function. The first is now FIXED -- see 8.4; the second is still
+open.** Neither is caused by this change and
 both share its window -- free to change while verifier coverage is zero, fork-gated from the
 first transaction that uses the plugin:
 
@@ -522,3 +523,76 @@ the pre-fix behaviour and now assert the wrong thing -- the `{"decimal":"1.00"}`
 `{"decimal":"1.0000"}` cases expecting `"Signature verification failed"`. Both should now
 expect the flat-650 charge. The bare-number cases, the `{"decimal":"1"}` case and
 "the capability check itself is scale-insensitive" are all unaffected.
+
+### 8.4 Resolution: the preimage is domain-separated (H9)
+
+`foldHashList` now folds `tag || length (8 bytes, big-endian) || payload` for each message
+part instead of a bare payload. Three tags: `0x01` string, `0x02` decimal, `0x03` digest.
+The length is what makes the concatenation injective -- every chunk is self-delimiting, so a
+concatenation parses back to exactly one list of parts -- and the tags are what separate types.
+All three collisions close, verified by the generator rather than argued:
+
+| shape | before | after |
+|---|---|---|
+| string `"1"` vs decimal `1` | identical | distinct |
+| `["ab","c"]` vs `["a","bc"]` | identical | distinct |
+| 32-byte string vs a `0x` node of those bytes | identical | distinct |
+
+**Three tags, not four, and this is the load-bearing design choice.** A `0x` node and a nested
+list deliberately share `tagDigest`. Their interchangeability is what the plugin is built
+around: `simpleExampleMsgProof` and `simpleExampleMsgProof2` carry the *same signature*
+because proof 2's inner list digests to proof 1's leading `0x` node. That is selective
+disclosure -- reveal the parts, or commit to them with their digest -- and separating the tags
+would delete the feature while closing no collision. The two remain distinguishable to the
+consuming module by the mechanism in 8.3: a `0x` node is stripped from the capability
+arguments and a revealed list is not. The generator asserts the equivalence still holds, and
+it does: both fixtures digest to `533a1e01..1eb7`.
+
+**Not fork-gated.** `Pact6Fork` exists and is `AllChains ForkNever` on Stoa, and the plugin
+does receive `(ChainwebVersion, ChainId, BlockHeight)`, so gating was available. Gating there
+would have shipped the fix inert until someone schedules the fork, which is not a fix. It is
+unconditional instead, consistent with 8.3, and rides chainweb-4.0's own coordinated
+transition -- that branch deletes the Pact-4 engine outright, so it cannot be half-deployed
+regardless, and a sub-change needs no independent gate when the enclosing transition is
+coordinated and the sub-change has zero usage.
+
+**The vectors are now regenerable, which they never were.** Every signature vector died with
+this change, and the upstream fixtures carried no private key -- only `slPubKey` and
+`slSignature` -- so they could only ever be discarded, not recomputed. That constraint shaped
+8.3's decision too. It is now gone: the fixtures are signed with a **fixed, published test
+key** recorded in the test module's header, and regenerating after a future preimage change is
+signing `fst <$> hashListPreimage parts` with it.
+
+**What makes the new vectors trustworthy.** The generator computes digests through
+`hashListPreimage` -- the plugin's own fold -- so a vector cannot drift from the implementation
+it pins. That alone would be circular, so before emitting anything the generator reimplements
+the *old, untagged* fold and checks it reproduces the committed upstream constant
+`faf3fd67..825d`, which upstream's implementation produced. It matches. That is the only
+available evidence that the structure walk is faithful, now that the upstream signature can no
+longer verify, and it is what distinguishes "regenerated correctly" from "regenerated
+consistently with my own mistake".
+
+**An incidental improvement.** The pubkey string appeared in two roles in the fixtures: the
+verification key (9 occurrences) and the `finId` carried *inside* the FinP2P message (3). They
+were the same string upstream. Only the verification key was rotated, so they now differ --
+which means an implementation that confused the message's `finId` with the key it verifies
+against would fail these fixtures, where before it would have passed.
+
+**The dead `HLHashHex` arm is deliberately untouched.** `plugin` destructures
+`[PList lst, LString pk, LString sig]` and then calls `parseHashList (PList msgParts)`, so a
+`PObject` never arrives: `parseHashList`'s `PObject` branch and `foldHashList`'s top-level
+`HLHashHex` arm are unreachable from the plugin, and only the inspection-only
+`hashListPreimage` reaches them. That arm returns the decoded bytes as the digest *with no
+SHA3 at all*, so were it reachable it would hand a caller direct control of the digest a
+signature is checked against, under a capability that says nothing -- strictly worse than any
+collision here. Hardening it was considered and rejected: it is dead, the intent behind a
+"precomputed top-level digest" escape is ambiguous, and changing dead code on a guess about
+intent is worse than leaving it with a test on the entry-point pattern. The verifier-corpus
+lane pins that rejection, so a future relaxation of the destructuring trips a test rather than
+quietly opening an attacker-supplied-digest path.
+
+**What this does not fix.** A collision was never the only way to re-read a signed
+instruction, and 8.3 is unchanged by this: the signature still covers bytes, and which
+*values* a module reads out of them is still bounded only by what that module enforces about
+its capability's arguments. H9 removes the sender's ability to manufacture an alternative
+reading of the same bytes; it does not give the signer a structure.
