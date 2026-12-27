@@ -464,11 +464,35 @@ first transaction that uses the plugin:
   argument values the module's own call site uses*. Hence:
 
   - A module that **fixes or derives** the parts it enforces -- from its own state, or
-    hardcoded -- genuinely binds the attestation to those values. This is the exception.
+    hardcoded -- removes the sender's freedom to *choose* the target. It does not eliminate
+    the collision: the sender then needs a signature whose bytes concatenate to that specific
+    list's concatenation, read differently, which is still a real attack wherever a signer's
+    intended list happens to concatenate the same way as the module's fixed one. The weaker
+    claim is the correct one -- "binds the attestation to those values" does not survive
+    someone working the example. This is the exception, not the default.
   - A module that **passes caller-supplied parts through** to `with-capability` binds nothing:
     the caller picks the parts, declares matching caps and supplies a matching proof, all
     three consistent with each other and anchored to nothing. This is the default shape, and
     the one a mint function is most likely to be written in.
+
+  Two details make "the module's call site" a reviewable object rather than a figure of
+  speech, and both tighten the bound:
+
+  - `anyCapabilityBeingEvaluated` (`IR/Eval/Runtime/Utils.hs`) tests against
+    `esCaps . csCapsBeingEvaluated` -- the capability **mid-acquisition**, not one already
+    granted. So it is the defcap currently being acquired that must be among the sender's
+    declared caps, which is stronger than "some granted capability matches".
+  - `enforceStackTopIsDefcap` rejects any stack top whose `_sfFnType` is not `SFDefcap`, so
+    `enforce-verifier` cannot be called from an ordinary defun at all. The call site is
+    structurally forced to be a defcap body.
+
+  **This bound does not move at the flip.** The same `coreEnforceVerifier` logic is present in
+  pact-6 at `pact/Pact/Core/IR/Eval/CEK/CoreBuiltin.hs:1965` and, with identical semantics, in
+  the Direct evaluator at `pact-repl/Pact/Core/IR/Eval/Direct/CoreBuiltin.hs:1958` -- the check
+  is the same in both, only the error plumbing differs (`throwUserRecoverableError` against
+  `returnCEKError`). The verifier-corpus lane reports the same in pact-tng 5.4.1, the live
+  Pact-5 arm, at the same two locations; that half is their verification rather than one made
+  here, since only the pact-6 tree is checked out locally.
 
   What is never bypassed is the signature itself -- a collision cannot invent an attestation.
   What it permits is taking a genuinely signed byte sequence and presenting it **re-split**, so
