@@ -344,24 +344,12 @@ library
         , Chainweb.Pact5.Types
         , Chainweb.Pact5.Validations
         , Chainweb.Pact5.InitialGasModel
-        , Chainweb.Pact.Transactions.FungibleV2Transactions
         , Chainweb.Pact.Transactions.CoinV3Transactions
         , Chainweb.Pact.Transactions.CoinV4Transactions
         , Chainweb.Pact.Transactions.CoinV5Transactions
         , Chainweb.Pact.Transactions.CoinV6Transactions
-        , Chainweb.Pact.Transactions.Mainnet0Transactions
-        , Chainweb.Pact.Transactions.Mainnet1Transactions
-        , Chainweb.Pact.Transactions.Mainnet2Transactions
-        , Chainweb.Pact.Transactions.Mainnet3Transactions
-        , Chainweb.Pact.Transactions.Mainnet4Transactions
-        , Chainweb.Pact.Transactions.Mainnet5Transactions
-        , Chainweb.Pact.Transactions.Mainnet6Transactions
-        , Chainweb.Pact.Transactions.Mainnet7Transactions
-        , Chainweb.Pact.Transactions.Mainnet8Transactions
-        , Chainweb.Pact.Transactions.Mainnet9Transactions
         , Chainweb.Pact.Transactions.MainnetKADTransactions
         , Chainweb.Pact.Transactions.OtherTransactions
-        , Chainweb.Pact.Transactions.RecapDevelopmentTransactions
         , Chainweb.Pact.Types
         , Chainweb.Pact.Utils
 
