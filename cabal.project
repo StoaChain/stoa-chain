@@ -3,7 +3,7 @@ packages:
     node/chainweb-node.cabal
     cwtools/cwtools.cabal
     libs/chainweb-storage/chainweb-storage.cabal
-    ../pact-6/pact6.cabal
+    ../pact-ultra/pact6.cabal
 
 debug-info: 2
 
@@ -99,7 +99,7 @@ package yet-another-logger
 source-repository-package
     type: git
     location: https://github.com/StoaChain/pact.git
-    tag: ef859d8b7992b8f91bd4864f55a16080c8ae2b2a
+    tag: 0509c1d310df7f5ff1ff937658e3ee32367f22f0
 
 source-repository-package
     type: git

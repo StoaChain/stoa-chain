@@ -800,7 +800,7 @@ runChainweb cw nowServing = do
     logWarpException msg clientClosedConnectionsCounter r e
         | Just InsecureConnectionDenied <- fromException e =
             return ()
-        | Just ClientClosedConnectionPrematurely <- fromException e =
+        | Just ConnectionClosedByPeer <- fromException e =
             Counter.inc clientClosedConnectionsCounter
         -- this isn't really an error, this is a graceful close.
         -- see https://github.com/kazu-yamamoto/http2/issues/102
