@@ -301,6 +301,7 @@ library
         , Chainweb.Pact.PactService
         , Chainweb.Pact.PactService.Checkpointer
         , Chainweb.Pact.PactService.Checkpointer.Internal
+        , Chainweb.Pact.PactService.ExecBlock
         , Chainweb.Pact.PactService.Pact5.ExecBlock
         , Chainweb.Pact.RestAPI
         , Chainweb.Pact.RestAPI.Client

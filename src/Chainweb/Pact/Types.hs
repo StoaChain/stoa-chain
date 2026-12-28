@@ -138,6 +138,8 @@ module Chainweb.Pact.Types
   , PactDbFor
   , BuiltinFor
   , InfoFor
+  , CommandResultFor
+  , TransactionFor
 
   , PactBlockEnv(..)
   , psBlockDbEnv
