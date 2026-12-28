@@ -39,6 +39,7 @@ module Chainweb.Pact.PactService.ExecBlock
     , GasFor
     , GasPurchaseFailureFor
     , CoinbaseErrorFor
+    , pact6BlockEngine
     , continueBlock
     , execExistingBlock
     , validateHashes
@@ -88,6 +89,11 @@ import Data.Word (Word64)
 import Pact.Core.Gas qualified as P
 import Pact.Types.Gas qualified as Pact4
 import Pact.JSON.Encode qualified as J
+-- Pact 6 engine (Pact6.Core.* via the chainweb.cabal mixins rename); only the
+-- stubbed-arm type-family instances and 'pact6BlockEngine' reference these.
+import Pact6.Core.Gas qualified as P6
+import Pact6.Core.Errors qualified as P6E
+import Pact6.Core.Info qualified as P6I
 import System.LogLevel
 import System.Timeout
 import Data.Aeson qualified as Aeson
@@ -99,18 +105,25 @@ import Data.Aeson qualified as Aeson
 -- loop and payload loop in the apply StateT). Pact 5 uses its own GasLimit.
 type family GasLimitFor (pv :: PactVersion) where
   GasLimitFor Pact5 = P.GasLimit
+  GasLimitFor Pact6 = P6.GasLimit
 
 -- | The engine's per-command gas type (summed into the block total).
 type family GasFor (pv :: PactVersion) where
   GasFor Pact5 = P.Gas
+  GasFor Pact6 = P6.Gas
 
 -- | The engine-specific gas-purchase failure raised by applying a command.
 type family GasPurchaseFailureFor (pv :: PactVersion) where
   GasPurchaseFailureFor Pact5 = Pact5GasPurchaseFailure
+  -- stub: the real Pact 6 arm (step 5) gives this its own structured type in
+  -- Pact6/TransactionExec; the placeholder is a bare Pact 6 'PactError'.
+  GasPurchaseFailureFor Pact6 = P6E.PactError P6I.LineInfo
 
 -- | The engine-specific coinbase error.
 type family CoinbaseErrorFor (pv :: PactVersion) where
   CoinbaseErrorFor Pact5 = Pact5CoinbaseError
+  -- stub: see 'GasPurchaseFailureFor' Pact6 above.
+  CoinbaseErrorFor Pact6 = P6E.PactError P6I.LineInfo
 
 -- -------------------------------------------------------------------------- --
 -- The engine seam
@@ -157,6 +170,17 @@ data BlockEngine (pv :: PactVersion) logger tbl = BlockEngine
 
 type CompletedTransactions pv = [(TransactionFor pv, CommandResultFor pv)]
 type InvalidTransactions = [TransactionHash]
+
+-- | The Pact 6 instantiation of the engine seam (stubbed).
+--
+-- Step 4 widens the @PactVersion@ kind and makes the arm type-check; the real
+-- Pact 6 operations (decode, validation, coinbase, apply, result framing) are
+-- built in step 5 in @Chainweb.Pact6.*@, at which point this moves there next
+-- to the engine modules (design section 5.3) and the field 'error's are
+-- replaced one by one. It is never forced today: 'Pact6Fork' is 'ForkNever'
+-- and every dispatch site routes to the Pact 5 arm.
+pact6BlockEngine :: BlockEngine Pact6 logger tbl
+pact6BlockEngine = error "pact6 arm not wired"
 
 -- -------------------------------------------------------------------------- --
 -- Block assembly (hub; identical across arms)

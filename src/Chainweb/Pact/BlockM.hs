@@ -194,6 +194,13 @@ instance RunnablePactDb Pact5 where
     pbBlockHandle .= h'
     return r
 
+-- | Pact 6 arm (stubbed). The real instance forwards to the Pact 6
+-- @ChainwebPactDb@'s @doPact6DbTransaction@ once that module is built
+-- (step 5); until then the kind is widened and the arm compiles but must
+-- never run — 'Pact6Fork' is 'ForkNever'.
+instance RunnablePactDb Pact6 where
+  pactTransaction _ _ = error "pact6 arm not wired"
+
 localLabelBlock :: (Logger logger) => (Text, Text) -> PactBlockM pv logger tbl x -> PactBlockM pv logger tbl x
 localLabelBlock lbl x = do
   locally (psServiceEnv . psLogger) (addLabel lbl) x

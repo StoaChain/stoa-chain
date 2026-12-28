@@ -186,6 +186,12 @@ readFrom res maybeParent pactVersion doRead = do
           | otherwise ->
             internalError $
               "Pact 5 readFrom executed on block height before Pact 5 fork, height: " <> sshow currentHeight
+        -- Pact 6 arm (stubbed, step 4): the real arm (step 5) constructs the
+        -- Pact 6 BlockHandlerEnv/PactDb here and the guard becomes
+        -- @atOrAfterPact6@. 'Pact6Fork' is 'ForkNever' so this is unreachable.
+        Pact6T ->
+          internalError $
+            "pact6 arm not wired (readFrom), height: " <> sshow currentHeight
       case h of
         NoHistory -> return (sharedModuleCache, NoHistory)
         Historical (r, finalCache) -> return (finalCache, Historical r)
@@ -290,6 +296,10 @@ restoreAndSave res rewindParent blocks = do
 
             | otherwise -> internalError $
                 "Pact 5 block executed on block height before Pact 5 fork, height: " <> sshow bh
+          -- Pact 6 arm (stubbed, step 4). 'Pact6Fork' is 'ForkNever', so no
+          -- 'Pact6RunnableBlock' is ever produced; step 5 builds the real arm.
+          Pact6RunnableBlock _ -> internalError $
+            "pact6 arm not wired (restoreAndSave), height: " <> sshow bh
       )
       (return (mempty, rewindParent, startTxId, startModuleCache))
       return

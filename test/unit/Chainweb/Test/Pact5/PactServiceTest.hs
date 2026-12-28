@@ -824,6 +824,8 @@ throwIfNotPact5 :: ForSomePactVersion f -> IO (f Pact5)
 throwIfNotPact5 h = case h of
     ForSomePactVersion Pact5T a -> do
         pure a
+    ForSomePactVersion Pact6T _ ->
+        error "throwIfNotPact5: expected Pact5, got Pact6"
 
 transferCmd :: Decimal -> CmdBuilder
 transferCmd transferAmount = (defaultCmd chain0)

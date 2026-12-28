@@ -1,3 +1,4 @@
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE ImportQualifiedPost #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -62,6 +63,7 @@ module Chainweb.Version.Guards
     , validPPKSchemes
     , validKeyFormats
     , pact5Serialiser
+    , pactVersionAt
 
     -- ** BlockHeader Validation Guards
     , slowEpochGuard
@@ -353,6 +355,23 @@ pact5Serialiser :: ChainwebVersion -> ChainId -> BlockHeight -> Pact5.PactSerial
 pact5Serialiser v cid bh
     | chainweb228Pact v cid bh = Pact5.serialisePact_lineinfo_pact51
     | otherwise                = Pact5.serialisePact_lineinfo_pact50
+
+-- | The Pact engine arm that validates/executes a block at a given height, as
+-- a runtime witness. This is the SINGLE place the fork precedence is written:
+-- the Pact 6 guard is tested first (\"most recent fork first\", design section
+-- 6.2), because 'atOrAfterPact6' implies 'pact5' and testing 'pact5' first
+-- would route every post-Pact-6 block to the Pact 5 arm. Dispatch sites are
+-- intended to route through this rather than re-writing the @|@ ladder.
+--
+-- 'Pact6Fork' is 'ForkNever' today, so this always returns the Pact 5 arm; the
+-- Pact 6 branch exists for the stubbed arm and is wired for real in step 5.
+-- @pact6Serialiser@ (the height-keyed Pact 6 row encoder) will join
+-- 'pact5Serialiser' in this module when the arm is built (design decision:
+-- one file lists every height-keyed encoder choice).
+pactVersionAt :: ChainwebVersion -> ChainId -> BlockHeight -> ForSomePactVersion PactVersionT
+pactVersionAt v cid h
+    | atOrAfterPact6 v cid h = ForPact6 Pact6T
+    | otherwise              = ForPact5 Pact5T
 
 maxBlockGasLimit :: ChainwebVersion -> ForkNumber -> BlockHeight -> Maybe Natural
 maxBlockGasLimit v fn bh = snd $ ruleZipperHere $ snd

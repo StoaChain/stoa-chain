@@ -16,6 +16,7 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 -- |
 -- Module: Chainweb.Pact.PactService.Checkpointer
@@ -35,7 +36,7 @@ module Chainweb.Pact.PactService.Checkpointer
     , findLatestValidBlockHeader
     , exitOnRewindLimitExceeded
     , rewindToIncremental
-    , SomeBlockM(..)
+    , SomeBlockM(.., SomeBlockM)
     , getEarliestBlock
     , getLatestBlock
     , lookupHistorical
@@ -54,6 +55,7 @@ import Control.Monad.State
 import Data.IORef
 import Data.Maybe
 import Data.Monoid hiding (Product(..))
+import Data.Functor.Product (Product(..))
 import Data.Text (Text)
 
 import GHC.Stack
@@ -108,10 +110,25 @@ exitOnRewindLimitExceeded = handle $ \case
             \ docs/RecoveringFromDeepForks.md"
         ]
 
-newtype SomeBlockM logger tbl a = SomeBlockM (Pact5.PactBlockM Pact5 logger tbl a)
+-- | A block action that carries BOTH engine arms (design section 6.1): the
+-- dispatcher picks one, so the fork precedence lives in exactly one place.
+-- The Pact 6 arm is stubbed in step 4 — the 'SomeBlockM' smart constructor
+-- fills it with an 'error' thunk that is never forced on the Pact 5 consensus
+-- path (that path is byte-identical to before this change). Step 5 replaces
+-- the stub with the real arm and expands the call sites to build both bodies.
+newtype SomeBlockM logger tbl a = UnsafeSomeBlockM
+    (Product (Pact5.PactBlockM Pact5 logger tbl) (Pact5.PactBlockM Pact6 logger tbl) a)
     deriving newtype (Functor, Applicative, Monad)
+
+-- | Build or match a 'SomeBlockM' through its Pact 5 arm. Bidirectional:
+-- constructing stubs the Pact 6 arm, matching extracts the Pact 5 arm.
+pattern SomeBlockM :: Pact5.PactBlockM Pact5 logger tbl a -> SomeBlockM logger tbl a
+pattern SomeBlockM p5 <- UnsafeSomeBlockM (Pair p5 _) where
+    SomeBlockM p5 = UnsafeSomeBlockM (Pair p5 (error "pact6 arm not wired"))
+{-# COMPLETE SomeBlockM #-}
+
 instance MonadIO (SomeBlockM logger tbl) where
-    liftIO a = SomeBlockM (liftIO a)
+    liftIO a = UnsafeSomeBlockM (Pair (liftIO a) (liftIO a))
 
 -- read-only rewind to the latest block.
 -- note: because there is a race between getting the latest header

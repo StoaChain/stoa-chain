@@ -94,6 +94,8 @@ module Chainweb.Version
     , ForSomePactVersion(..)
     , pattern ForPact5
     , _ForPact5
+    , pattern ForPact6
+    , _ForPact6
     , forAnyPactVersion
 
     -- * Typelevel ChainwebVersionName
@@ -406,30 +408,43 @@ instance MerkleHashAlgorithm a => IsMerkleLogEntry a ChainwebHashTag ChainwebVer
 --
 -- The Pact-4 arm was removed along with the Pact-4 engine source; the
 -- singleton machinery below is kept because the Pact-6 integration adds a
--- second arm here.
-data PactVersion = Pact5
+-- second arm here. 'Pact6' is the Pact 6 engine arm; as of the kind-widening
+-- step it is type-level scaffolding only (the arm is stubbed and
+-- 'Pact6Fork' is 'ForkNever', so no block is ever executed through it yet).
+data PactVersion = Pact5 | Pact6
   deriving stock (Eq, Show)
 data PactVersionT (v :: PactVersion) where
     Pact5T :: PactVersionT Pact5
+    Pact6T :: PactVersionT Pact6
 deriving stock instance Eq (PactVersionT v)
 deriving stock instance Show (PactVersionT v)
 instance NFData (PactVersionT v) where
     rnf Pact5T = ()
+    rnf Pact6T = ()
 
 data ForSomePactVersion f = forall pv. ForSomePactVersion (PactVersionT pv) (f pv)
 forAnyPactVersion :: (forall pv. f pv -> a) -> ForSomePactVersion f -> a
 forAnyPactVersion k (ForSomePactVersion _ f) = k f
 instance (forall pv. Eq (f pv)) => Eq (ForSomePactVersion f) where
     ForSomePactVersion Pact5T f == ForSomePactVersion Pact5T f' = f == f'
+    ForSomePactVersion Pact6T f == ForSomePactVersion Pact6T f' = f == f'
+    _ == _ = False
 deriving stock instance (forall pv. Show (f pv)) => Show (ForSomePactVersion f)
 instance (forall pv. NFData (f pv)) => NFData (ForSomePactVersion f) where
     rnf (ForSomePactVersion pv f) = rnf pv `seq` rnf f
 _ForPact5 :: Prism' (ForSomePactVersion f) (f Pact5)
 _ForPact5 = prism' ForPact5 $ \case
     ForPact5 x -> Just x
+    ForPact6 _ -> Nothing
 pattern ForPact5 :: f Pact5 -> ForSomePactVersion f
 pattern ForPact5 x = ForSomePactVersion Pact5T x
-{-# COMPLETE ForPact5 #-}
+_ForPact6 :: Prism' (ForSomePactVersion f) (f Pact6)
+_ForPact6 = prism' ForPact6 $ \case
+    ForPact6 x -> Just x
+    ForPact5 _ -> Nothing
+pattern ForPact6 :: f Pact6 -> ForSomePactVersion f
+pattern ForPact6 x = ForSomePactVersion Pact6T x
+{-# COMPLETE ForPact5, ForPact6 #-}
 
 -- The type of upgrades, which are sets of transactions to run at certain block
 -- heights during coinbase.

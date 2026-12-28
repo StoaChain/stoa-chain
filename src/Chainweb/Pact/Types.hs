@@ -210,6 +210,12 @@ import qualified Pact.Core.Errors as Pact5
 import qualified Pact.Core.Evaluate as Pact5
 import qualified Pact.Core.Pretty as Pact5
 
+-- Pact 6 engine (exposed under Pact6.Core.* by the chainweb.cabal mixins
+-- rename). Only the handful of type-family instances for the stubbed Pact 6
+-- arm reference these; see B1-pact6-arm-design.md section 5.
+import qualified Pact6.Core.Builtin as Pact6
+import qualified Pact6.Core.Info as Pact6
+
 -- internal chainweb modules
 
 import Chainweb.BlockHash
@@ -274,6 +280,7 @@ instance Show BlockTxHistory where
 -- Reports back its own header and some extra value.
 data RunnableBlock logger a
   = Pact5RunnableBlock (PactDbFor logger Pact5 -> Maybe ParentHeader -> BlockHandle Pact5 -> IO ((a, BlockHeader), BlockHandle Pact5))
+  | Pact6RunnableBlock (PactDbFor logger Pact6 -> Maybe ParentHeader -> BlockHandle Pact6 -> IO ((a, BlockHeader), BlockHandle Pact6))
 
 -- -------------------------------------------------------------------------- --
 -- Coinbase output utils
@@ -963,7 +970,7 @@ instance Show (ContinueBlockReq pv) where
   showsPrec p (ContinueBlockReq bip) =
       showParen (p > 10) $
         showString "ContinueBlockReq " . showsPrec 11 p . showString " " .
-        (case _blockInProgressPactVersion bip of {Pact5T -> showsPrec 11 bip})
+        (case _blockInProgressPactVersion bip of {Pact5T -> showsPrec 11 bip; Pact6T -> showsPrec 11 bip})
 
 data ValidateBlockReq = ValidateBlockReq
     { _valBlockHeader :: !BlockHeader
@@ -1083,6 +1090,10 @@ instance Eq (BlockInProgress pv) where
         _blockInProgressRemainingGasLimit bip == _blockInProgressRemainingGasLimit  bip' &&
         _blockInProgressMiner bip == _blockInProgressMiner bip' &&
         _blockInProgressTransactions bip == _blockInProgressTransactions  bip'
+      -- Pact 6 arm (stubbed, step 4): both sides share one pv, so the mixed
+      -- cases are impossible and a Pact6/Pact6 compare is unreachable
+      -- ('Pact6Fork' is 'ForkNever'); step 5 writes the real comparison.
+      _ -> error "pact6 arm not wired (BlockInProgress Eq)"
 
 instance HasChainwebVersion (BlockInProgress pv) where
     _chainwebVersion = _blockInProgressChainwebVersion
@@ -1107,6 +1118,8 @@ instance Show (BlockInProgress pv) where
     [ case _blockInProgressPactVersion bip of
       Pact5T ->
         "Pact5 block,"
+      Pact6T ->
+        "Pact6 block,"
     , T.unpack (blockHashToTextShort $ fromMaybe
         (genesisParentBlockHash (_blockInProgressChainwebVersion bip) (_blockInProgressChainId bip))
         (view blockHash . _parentHeader <$> _blockInProgressParentHeader bip))
@@ -1143,6 +1156,7 @@ hashPact5TxLogs cr = cr & over (Pact5.crLogs . _Just)
   (\ls -> Pact5.hashTxLogs ls)
 
 toPayloadWithOutputs :: PactVersionT pv -> Miner -> Transactions pv (CommandResultFor pv) -> PayloadWithOutputs
+toPayloadWithOutputs Pact6T _ _ = error "pact6 arm not wired (toPayloadWithOutputs)"
 toPayloadWithOutputs Pact5T mi ts =
     let
         oldSeq :: Vector (TransactionFor Pact5, CommandResultFor Pact5)
@@ -1178,11 +1192,13 @@ type family TransactionFor (pv :: PactVersion) where
 -- 'Chainweb.Pact.BlockM.pactTransaction' name the db-callback type.
 type family BuiltinFor (pv :: PactVersion) where
   BuiltinFor Pact5 = Pact5.CoreBuiltin
+  BuiltinFor Pact6 = Pact6.CoreBuiltin
 
 -- | The Pact source-info type for an engine arm; the second type argument of
 -- the engine's @PactDb@. See 'BuiltinFor'.
 type family InfoFor (pv :: PactVersion) where
   InfoFor Pact5 = Pact5.Info
+  InfoFor Pact6 = Pact6.LineInfo
 
 data Transactions (pv :: PactVersion) r = Transactions
     { _transactionPairs :: !(Vector (TransactionFor pv, r))

@@ -511,6 +511,9 @@ execContinueBlock mpAccess blockInProgress = pactLabel "execNewBlock" $ do
     Checkpointer.readFrom newBlockParent $
         case _blockInProgressPactVersion blockInProgress of
             Pact5T -> SomeBlockM (Pact5.continueBlock mpAccess blockInProgress)
+            -- Pact 6 arm (stubbed, step 4): no Pact6 BlockInProgress is ever
+            -- built ('Pact6Fork' is 'ForkNever'), so this is unreachable.
+            Pact6T -> error "pact6 arm not wired (execContinueBlock)"
     where
     newBlockParent = _blockInProgressParentHeader blockInProgress
 

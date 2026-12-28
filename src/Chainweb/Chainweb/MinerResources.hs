@@ -160,6 +160,9 @@ withMiningCoordination logger conf cdb inner
             forM_ mContinuableBlockInProgress $ \continuableBlockInProgress -> do
                 maybeNewBlock <- case continuableBlockInProgress of
                     ForPact5 block -> fmap ForPact5 <$> _pactContinueBlock pact cid block
+                    -- Pact 6 arm: '_pactContinueBlock' is forall-pv; no Pact6
+                    -- block is ever primed ('Pact6Fork' is 'ForkNever').
+                    ForPact6 block -> fmap ForPact6 <$> _pactContinueBlock pact cid block
                 -- if continuing returns NoHistory then the parent header
                 -- isn't available in the checkpointer right now.
                 -- in that case we just mark the payload as not stale.
