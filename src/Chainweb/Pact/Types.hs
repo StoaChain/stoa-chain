@@ -136,6 +136,8 @@ module Chainweb.Pact.Types
   , evalPactServiceM
   , execPactServiceM
   , PactDbFor
+  , BuiltinFor
+  , InfoFor
 
   , PactBlockEnv(..)
   , psBlockDbEnv
@@ -1168,6 +1170,17 @@ toPayloadWithOutputs Pact5T mi ts =
 
 type family TransactionFor (pv :: PactVersion) where
   TransactionFor Pact5 = Pact5.Transaction
+
+-- | The Pact builtin set for an engine arm; the first type argument of the
+-- engine's @PactDb@. Together with 'InfoFor' this lets the engine-neutral
+-- 'Chainweb.Pact.BlockM.pactTransaction' name the db-callback type.
+type family BuiltinFor (pv :: PactVersion) where
+  BuiltinFor Pact5 = Pact5.CoreBuiltin
+
+-- | The Pact source-info type for an engine arm; the second type argument of
+-- the engine's @PactDb@. See 'BuiltinFor'.
+type family InfoFor (pv :: PactVersion) where
+  InfoFor Pact5 = Pact5.Info
 
 data Transactions (pv :: PactVersion) r = Transactions
     { _transactionPairs :: !(Vector (TransactionFor pv, r))

@@ -108,7 +108,7 @@ exitOnRewindLimitExceeded = handle $ \case
             \ docs/RecoveringFromDeepForks.md"
         ]
 
-newtype SomeBlockM logger tbl a = SomeBlockM (Pact5.PactBlockM logger tbl a)
+newtype SomeBlockM logger tbl a = SomeBlockM (Pact5.PactBlockM Pact5 logger tbl a)
     deriving newtype (Functor, Applicative, Monad)
 instance MonadIO (SomeBlockM logger tbl) where
     liftIO a = SomeBlockM (liftIO a)

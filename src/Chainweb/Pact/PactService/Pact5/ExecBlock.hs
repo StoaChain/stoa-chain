@@ -106,7 +106,7 @@ minerReward v = _kda . minerRewardKda . blockMinerReward v
 runCoinbase
     :: (Logger logger)
     => Miner
-    -> PactBlockM logger tbl (Either Pact5CoinbaseError (Pact5.CommandResult [Pact5.TxLog ByteString] Void))
+    -> PactBlockM Pact5 logger tbl (Either Pact5CoinbaseError (Pact5.CommandResult [Pact5.TxLog ByteString] Void))
 runCoinbase miner = do
     isGenesis <- view psIsGenesis
     if isGenesis
@@ -146,7 +146,7 @@ continueBlock
     . (Logger logger, CanReadablePayloadCas tbl)
     => MemPoolAccess
     -> BlockInProgress Pact5
-    -> PactBlockM logger tbl (BlockInProgress Pact5)
+    -> PactBlockM Pact5 logger tbl (BlockInProgress Pact5)
 continueBlock mpAccess blockInProgress = do
   pbBlockHandle .= _blockInProgressHandle blockInProgress
   -- update the mempool, ensuring that we reintroduce any transactions that
@@ -219,7 +219,7 @@ continueBlock mpAccess blockInProgress = do
       :: [CompletedTransactions]
       -> [InvalidTransactions]
       -> BlockFill
-      -> PactBlockM logger tbl (BlockFill, [CompletedTransactions], [InvalidTransactions])
+      -> PactBlockM Pact5 logger tbl (BlockFill, [CompletedTransactions], [InvalidTransactions])
     go completedTransactions invalidTransactions prevBlockFillState@BlockFill
       { _bfGasLimit = prevRemainingGas, _bfCount = prevFillCount, _bfTxHashes = prevTxHashes }
       | prevFillCount > fetchLimit = liftPactServiceM $ do
@@ -273,7 +273,7 @@ continueBlock mpAccess blockInProgress = do
         -> Pact4.GasLimit
         -> Micros
         -> Vector Pact5.Transaction
-        -> PactBlockM logger tbl (CompletedTransactions, InvalidTransactions, Pact4.GasLimit, Bool)
+        -> PactBlockM Pact5 logger tbl (CompletedTransactions, InvalidTransactions, Pact4.GasLimit, Bool)
       execNewTransactions miner remainingGas timeLimit txs = do
         env <- ask
         startBlockHandle <- use pbBlockHandle
@@ -321,7 +321,7 @@ continueBlock mpAccess blockInProgress = do
         let p4FinalRemainingGas = fromIntegral @Pact5.SatWord @Pact4.GasLimit $ finalRemainingGas ^. Pact5._GasLimit . to Pact5._gas
         return (completedTxs, Pact5.RequestKey <$> invalidTxHashes, p4FinalRemainingGas, timedOut)
 
-  getBlockTxs :: BlockFill -> PactBlockM logger tbl (Vector Pact5.Transaction)
+  getBlockTxs :: BlockFill -> PactBlockM Pact5 logger tbl (Vector Pact5.Transaction)
   getBlockTxs blockFillState = do
     liftPactServiceM $ logDebugPact "Refill: fetching transactions"
     v <- view chainwebVersion
@@ -605,7 +605,7 @@ execExistingBlock
   :: (CanReadablePayloadCas tbl, Logger logger)
   => BlockHeader
   -> CheckablePayload
-  -> PactBlockM logger tbl (P.Gas, PayloadWithOutputs)
+  -> PactBlockM Pact5 logger tbl (P.Gas, PayloadWithOutputs)
 execExistingBlock currHeader payload = do
   parentBlockHeader <- _parentHeader <$> view psParentHeader
   let plData = checkablePayloadToPayloadData payload

@@ -1,4 +1,5 @@
 {-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE GADTs #-}
@@ -104,7 +105,7 @@ tests baseRdb = testGroup "Pact5 TransactionExecTest"
 -- focused on the transaction level. Tests that need to be aware of blocks, for
 -- example to observe database writes, belong in a different suite, like
 -- PactServiceTest or RemotePactTest.
-readFromAfterGenesis :: ChainwebVersion -> RocksDb -> PactBlockM GenericLogger RocksDbTable a -> IO a
+readFromAfterGenesis :: ChainwebVersion -> RocksDb -> PactBlockM Pact5 GenericLogger RocksDbTable a -> IO a
 readFromAfterGenesis ver rdb act = runResourceT $ do
     sql <- withTempSQLiteResource
     tdb <- mkTestBlockDb ver rdb
