@@ -357,10 +357,12 @@ chainweb32 :: ChainwebVersion -> ChainId -> ForkNumber -> Bool
 chainweb32 = checkFork' atOrAfter Chainweb32
 
 
+-- | The Pact 5 serialiser for the Pact state (CBOR-V1). It no longer depends on
+-- the version, chain or height: the variant used below 'Chainweb228Pact', which
+-- differed only in how it decoded Pact 4 format modules, went away with those
+-- decoders. The arguments stay so that a height-keyed choice can return here.
 pact5Serialiser :: ChainwebVersion -> ChainId -> BlockHeight -> Pact5.PactSerialise Pact5.CoreBuiltin Pact5.LineInfo
-pact5Serialiser v cid bh
-    | chainweb228Pact v cid bh = Pact5.serialisePact_lineinfo_pact51
-    | otherwise                = Pact5.serialisePact_lineinfo_pact50
+pact5Serialiser _ _ _ = Pact5.serialisePact_lineinfo_pact51
 
 -- | The Pact engine arm that validates/executes a block at a given height, as
 -- a runtime witness. This is the SINGLE place the fork precedence is written:

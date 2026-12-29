@@ -12,8 +12,10 @@
 -- transaction ran with the flags that turned the Pact 5.1, 5.2-5.3 and 5.4
 -- behaviour off. On stoa all three forks are at genesis, so each guard holds
 -- at every height of every chain, and no stoa block ever ran with one of those
--- flags (the engine no longer has them). The guards stay: other code still
--- reads them.
+-- flags (the engine no longer has them). 'chainweb228Pact' also chose the
+-- Pact 5 serialiser, a choice that went away with the engine's Pact 4 format
+-- decoders. The guards stay: 'chainweb230Pact' and 'chainweb231Pact' are
+-- still read by other code.
 --
 module Chainweb.Test.Stoa.RetiredPactFlags
 ( tests
