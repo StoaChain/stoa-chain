@@ -1,0 +1,227 @@
+{-# LANGUAGE ImportQualifiedPost #-}
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE NumericUnderscores #-}
+
+-- |
+-- Module: Chainweb.Test.Stoa.AuditFixFork
+-- License: MIT
+-- Stability: experimental
+--
+-- The 'StoaAuditFix' fork and its wiring.
+--
+--   1. The stoa fork table names every fork and has no wildcard. Making it so
+--      must not move any existing fork: every fork other than 'StoaAuditFix'
+--      keeps exactly the value the previous table gave it (three forks named,
+--      every other one at genesis through a wildcard). That table is frozen
+--      below as 'wildcardStoaForks'.
+--
+--   2. The guard is off below the activation height and on at and after it,
+--      on every chain.
+--
+--   3. Below the height every evaluation site ('ExecSite') runs with both of
+--      the engine's Stoa disable flags, so replaying history keeps the
+--      engine's pre-fork behaviour; at and after the height neither is set,
+--      and nothing else about a site's flags changes at the boundary.
+--
+--   4. Every test version has 'StoaAuditFix' at 'ForkNever', so the test
+--      suite runs the pre-fork behaviour everywhere.
+--
+module Chainweb.Test.Stoa.AuditFixFork
+( tests
+) where
+
+import Control.Lens
+import Control.Monad (forM_, void)
+import Data.Foldable (toList)
+import Data.HashSet qualified as HS
+import Data.Set (Set)
+import Data.Set qualified as Set
+
+import Chainweb.BlockHeader (ParentHeader(..), genesisBlockHeader)
+import Chainweb.BlockHeader.Internal (blockHeight)
+import Chainweb.BlockHeight
+import Chainweb.Graph (singletonChainGraph, petersenChainGraph)
+import Chainweb.Miner.Pact (noMiner)
+import Chainweb.Pact5.TransactionExec (ExecSite(..), execSiteFlags)
+import Chainweb.Pact5.Types (TxContext(..))
+import Chainweb.Test.TestVersions
+import Chainweb.Version
+import Chainweb.Version.Guards (stoaAuditFix)
+import Chainweb.Version.Stoa (stoa)
+
+import Pact.Core.Environment (ExecutionFlag(..))
+
+import Test.Tasty
+import Test.Tasty.HUnit
+
+tests :: TestTree
+tests = testGroup "Stoa audit-fix fork (StoaAuditFix)"
+    [ testGroup "fork table" forkTableTests
+    , testGroup "guard" guardTests
+    , testGroup "execution flags on stoa" stoaFlagTests
+    , testGroup "test versions" testVersionTests
+    ]
+
+-- | The activation height on stoa. The same typed hole as in
+-- "Chainweb.Version.Stoa": neither module compiles until the height is set,
+-- and both must be set to the same value.
+auditFixActivation :: BlockHeight
+auditFixActivation = BlockHeight _H_AUDIT
+
+-- -------------------------------------------------------------------------- --
+-- Fork table
+
+-- | The stoa fork table as it was before it became exhaustive, frozen: three
+-- forks at explicit values and every other fork at genesis through a wildcard.
+wildcardStoaForks :: Fork -> ChainMap ForkHeight
+wildcardStoaForks = \case
+    Chainweb32 -> AllChains (ForkAtBlockHeight (BlockHeight 516_500))
+    StoaMinGasPrice -> AllChains (ForkAtBlockHeight (BlockHeight 600_000))
+    Pact6Fork -> AllChains ForkNever
+    _ -> AllChains ForkAtGenesis
+
+-- | Every fork that existed before 'StoaAuditFix'.
+preExistingForks :: [Fork]
+preExistingForks = filter (/= StoaAuditFix) [minBound .. maxBound]
+
+forkTableTests :: [TestTree]
+forkTableTests =
+    [ testCase "the table has an entry for every fork" $
+        assertEqual "forks in the table"
+            (HS.fromList [minBound .. maxBound])
+            (HS.fromMap (void (stoa ^. versionForks)))
+
+    , testCase "every pre-existing fork keeps exactly its old value" $
+        forM_ preExistingForks $ \f ->
+            assertEqual (show f)
+                (Just (wildcardStoaForks f))
+                (stoa ^. versionForks . at f)
+
+    , testCase "StoaAuditFix is one block height on every chain, above every other stoa fork height" $ do
+        assertEqual "StoaAuditFix"
+            (Just (AllChains (ForkAtBlockHeight auditFixActivation)))
+            (stoa ^. versionForks . at StoaAuditFix)
+        let otherHeights =
+                [ h
+                | f <- preExistingForks
+                , Just cm <- [stoa ^. versionForks . at f]
+                , ForkAtBlockHeight h <- toList cm
+                ]
+        assertEqual "the other block-height forks" [BlockHeight 516_500, BlockHeight 600_000] otherHeights
+        assertBool "above them" (all (< auditFixActivation) otherHeights)
+
+    , testCase "latestBehaviorAt stoa (nodeLatestBehaviorHeight) becomes the activation height + 1" $
+        assertEqual "latestBehaviorAt stoa" (auditFixActivation + 1) (latestBehaviorAt stoa)
+    ]
+
+-- -------------------------------------------------------------------------- --
+-- Guard
+
+-- | Heights below the activation height, including the existing stoa fork
+-- boundaries.
+preForkHeights :: [BlockHeight]
+preForkHeights =
+    [ BlockHeight 1, BlockHeight 2
+    , BlockHeight 516_499, BlockHeight 516_500, BlockHeight 516_501
+    , BlockHeight 599_999, BlockHeight 600_000, BlockHeight 600_001
+    , auditFixActivation - 1
+    ]
+
+postForkHeights :: [BlockHeight]
+postForkHeights = [auditFixActivation, auditFixActivation + 1, auditFixActivation + 1_000_000]
+
+stoaChains :: [ChainId]
+stoaChains = toList (chainIds stoa)
+
+guardTests :: [TestTree]
+guardTests =
+    [ testCase "stoa has 10 chains" $
+        assertEqual "chains" 10 (length stoaChains)
+
+    , testCase "off at genesis and below the height, on at and after it, on every chain" $
+        forM_ stoaChains $ \cid -> do
+            assertBool (show cid <> ": genesis") (not (stoaAuditFix stoa cid (BlockHeight 0)))
+            forM_ preForkHeights $ \h ->
+                assertBool (show (cid, h) <> ": before the fork") (not (stoaAuditFix stoa cid h))
+            forM_ postForkHeights $ \h ->
+                assertBool (show (cid, h) <> ": at or after the fork") (stoaAuditFix stoa cid h)
+    ]
+
+-- -------------------------------------------------------------------------- --
+-- Execution flags
+
+-- | The context of a transaction in the block at height @h@ (at least 1) on
+-- chain @cid@ of @v@: its parent header is at @h - 1@. The flag decisions read
+-- nothing else of the parent header than its version, chain, height and fork
+-- number.
+ctxAt :: ChainwebVersion -> ChainId -> BlockHeight -> TxContext
+ctxAt v cid h = TxContext
+    { _tcParentHeader = ParentHeader (genesisBlockHeader v cid & blockHeight .~ h - 1)
+    , _tcMiner = noMiner
+    }
+
+disableFlags :: Set ExecutionFlag
+disableFlags = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaRowGasFix]
+
+allSites :: [ExecSite]
+allSites = [minBound .. maxBound]
+
+stoaFlagTests :: [TestTree]
+stoaFlagTests =
+    [ testCase "below the height every site carries both disable flags" $
+        forM_ stoaChains $ \cid -> forM_ preForkHeights $ \h -> forM_ allSites $ \site ->
+            assertBool (show (site, cid, h))
+                (disableFlags `Set.isSubsetOf` execSiteFlags site (ctxAt stoa cid h))
+
+    , testCase "at and after the height no site carries either" $
+        forM_ stoaChains $ \cid -> forM_ postForkHeights $ \h -> forM_ allSites $ \site ->
+            assertBool (show (site, cid, h))
+                (Set.disjoint disableFlags (execSiteFlags site (ctxAt stoa cid h)))
+
+    , testCase "crossing the height changes exactly the two disable flags" $
+        forM_ stoaChains $ \cid -> forM_ allSites $ \site ->
+            assertEqual (show (site, cid))
+                (execSiteFlags site (ctxAt stoa cid (auditFixActivation - 1)))
+                (execSiteFlags site (ctxAt stoa cid auditFixActivation) `Set.union` disableFlags)
+    ]
+
+-- -------------------------------------------------------------------------- --
+-- Test versions
+
+-- | A version from every test-version builder.
+testVersionSample :: [ChainwebVersion]
+testVersionSample =
+    [ mk g | mk <- builders, g <- [singletonChainGraph, petersenChainGraph] ]
+    <> [ timedConsensusVersion fn singletonChainGraph petersenChainGraph | fn <- [0, 1, 2] ]
+  where
+    builders =
+        [ barebonesTestVersion
+        , fastForkingCpmTestVersion
+        , noBridgeCpmTestVersion
+        , slowForkingCpmTestVersion
+        , quirkedGasInstantCpmTestVersion
+        , quirkedGasPact5InstantCpmTestVersion
+        , instantCpmTestVersion
+        , pact5InstantCpmTestVersion
+        , yinTransitionCpmTestVersion
+        , pact5CheckpointerTestVersion
+        , pact5SlowCpmTestVersion
+        , instantCpmTransitionTestVersion
+        , pact53TransitionCpmTestVersion
+        ]
+
+testVersionTests :: [TestTree]
+testVersionTests =
+    [ testCase "every test version has StoaAuditFix at ForkNever" $
+        forM_ testVersionSample $ \v ->
+            assertEqual (show (_versionName v))
+                (Just (AllChains ForkNever))
+                (v ^. versionForks . at StoaAuditFix)
+
+    , testCase "so every site of every test version carries both disable flags" $
+        forM_ testVersionSample $ \v -> forM_ (toList (chainIds v)) $ \cid ->
+            forM_ [BlockHeight 1, BlockHeight 20, BlockHeight 1_000, BlockHeight 10_000_000] $ \h ->
+                forM_ allSites $ \site ->
+                    assertBool (show (_versionName v, cid, h, site))
+                        (disableFlags `Set.isSubsetOf` execSiteFlags site (ctxAt v cid h))
+    ]

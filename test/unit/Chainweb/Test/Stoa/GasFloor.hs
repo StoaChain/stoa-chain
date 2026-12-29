@@ -17,15 +17,13 @@
 --      numbers must not be "corrected" -- if one of them fails, an
 --      implementation has drifted, and the fix belongs in the implementation.
 --
---   2. The fork table. @Chainweb.Version.Stoa@ ends its fork table with a
---      @_ -> AllChains ForkAtGenesis@ wildcard, so a 'Fork' constructor that is
---      not listed explicitly silently becomes active AT GENESIS. For a
---      consensus-changing fork that retroactively rewrites the rules for every
---      block ever mined: replay recomputes their gas, payload hashes move, and
---      the node rejects its own history. Mainnet\/Testnet04\/RecapDevelopment
---      enumerate their tables exhaustively so @-Wall -Werror@ forces a decision
---      there; stoa and development do not. These assertions are the substitute
---      for the compiler check that stoa does not get.
+--   2. The fork table. A 'Fork' that defaults to genesis is active AT GENESIS.
+--      For a consensus-changing fork that retroactively rewrites the rules for
+--      every block ever mined: replay recomputes their gas, payload hashes
+--      move, and the node rejects its own history. @Chainweb.Version.Stoa@
+--      now enumerates its fork table exhaustively, so @-Wall -Werror@ forces a
+--      decision for every fork (see "Chainweb.Test.Stoa.AuditFixFork"); these
+--      assertions additionally pin the Yin fork's height and guard.
 --
 module Chainweb.Test.Stoa.GasFloor
 ( tests

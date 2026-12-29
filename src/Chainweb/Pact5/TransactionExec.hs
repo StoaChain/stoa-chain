@@ -44,6 +44,8 @@ module Chainweb.Pact5.TransactionExec
   , redeemGas
   , applyUpgrades
   , managedNamespacePolicy
+  , ExecSite(..)
+  , execSiteFlags
 
   -- * Utility
   , initialGasOf
@@ -236,7 +238,7 @@ applyLocal logger maybeGasLogger coreDb txCtx spvSupport cmd = do
   gasEnv <- mkTableGasEnv (MilliGasLimit (gasToMilliGas gasLimitGas)) gasLogsEnabled
   let runLocal = do
         runVerifiers txCtx cmd
-        runPayload Local localFlags coreDb spvSupport [] managedNamespacePolicy gasEnv txCtx (TxBlockIdx 0) cmd
+        runPayload Local (execSiteFlags ExecLocal txCtx) coreDb spvSupport [] managedNamespacePolicy gasEnv txCtx (TxBlockIdx 0) cmd
   let txEnv = TransactionEnv
         { _txEnvGasEnv = gasEnv
         , _txEnvLogger = logger
@@ -271,23 +273,6 @@ applyLocal logger maybeGasLogger coreDb txCtx spvSupport cmd = do
         , _crMetaData = Just (J.toJsonViaEncode $ StableEncoding $ ctxToPublicData (cmd ^. cmdPayload . pMeta) txCtx)
         }
 
-  where
-  localFlags = aggregateFlags txCtx
-    [ FlagDisableRuntimeRTC
-    , FlagEnforceKeyFormats
-    -- Note: this is currently not conditional
-    -- in pact-5 exec. This may change if it breaks
-    -- anyone's workflow
-    , FlagAllowReadInLocal
-    , FlagRequireKeysetNs
-    ]
-
-    [ guardDisablePact51Flags
-    , guardDisablePact52And53Flags
-    , guardDisablePact54Flags
-    , guardDisablePact54FixFlags
-    ]
-
 -- | The main entry point to executing transactions. From here,
 -- 'applyCmd' assembles the command environment for a command,
 -- purchases gas for the command, executes the command, and
@@ -316,17 +301,7 @@ applyCmd
     -> IO (Either Pact5GasPurchaseFailure (CommandResult [TxLog ByteString] (Pact5.PactError Info)))
 applyCmd logger maybeGasLogger db txCtx txIdxInBlock spv initialGas cmd = do
   logDebug_ logger $ "applyCmd: " <> sshow (_cmdHash cmd)
-  let flags = aggregateFlags txCtx
-        [ FlagDisableRuntimeRTC
-        , FlagDisableHistoryInTransactionalMode
-        , FlagEnforceKeyFormats
-        , FlagRequireKeysetNs
-        ]
-        [ guardDisablePact51Flags
-        , guardDisablePact52And53Flags
-        , guardDisablePact54Flags
-        , guardDisablePact54FixFlags
-        ]
+  let flags = execSiteFlags ExecCmd txCtx
 
   let gasLogsEnabled = maybe GasLogsDisabled (const GasLogsEnabled) maybeGasLogger
   gasEnv <- mkTableGasEnv (MilliGasLimit $ gasToMilliGas $ gasLimit ^. _GasLimit) gasLogsEnabled
@@ -462,7 +437,7 @@ applyCoinbase logger db reward txCtx = do
   freeGasEnv <- mkFreeGasEnv GasLogsDisabled
   let
     (coinbaseTerm, coinbaseData) = mkCoinbaseTerm mid mks reward
-    flags = aggregateFlags txCtx [FlagDisableRuntimeRTC] [guardDisablePact52And53Flags]
+    flags = execSiteFlags ExecCoinbase txCtx
   eCoinbaseTxResult <-
     evalExecTerm Transactional
       db noSPVSupport freeGasEnv flags SimpleNamespacePolicy
@@ -556,11 +531,14 @@ runGenesisPayload
   -> IO (Either (Pact5.PactError Info) (CommandResult [TxLog ByteString] Void))
 runGenesisPayload logger db spv ctx cmd = do
   gasRef <- newIORef (MilliGas 0)
-  let gasEnv = GasEnv gasRef Nothing freeGasModel
+  -- The last field ('_geChargeRowReencode') is the engine's pre-fork default;
+  -- the engine recomputes it from the execution flags whenever it runs gassed
+  -- database work, so the value here is never what decides a charge.
+  let gasEnv = GasEnv gasRef Nothing freeGasModel False
   let txEnv = TransactionEnv logger gasEnv
   -- Todo gas logs
   freeGasEnv <- mkFreeGasEnv GasLogsDisabled
-  let flags = aggregateFlags ctx [FlagDisableRuntimeRTC] [guardDisablePact52And53Flags, guardDisablePact54Flags]
+  let flags = execSiteFlags ExecGenesis ctx
   runExceptT
     (runReaderT
       (runTransactionM
@@ -672,10 +650,7 @@ runUpgrade
 runUpgrade _logger db txContext cmd = case payload ^. pPayload of
     Exec pm -> do
       freeGasEnv <- mkFreeGasEnv GasLogsDisabled
-      let flags = Set.unions
-            [ Set.singleton FlagDisableRuntimeRTC
-            , guardDisablePact52And53Flags txContext
-            ]
+      let flags = execSiteFlags ExecUpgrade txContext
       evalExec (RawCode (_pcCode (_pmCode pm))) Transactional
         db noSPVSupport freeGasEnv flags
         -- allow installing to root namespace
@@ -755,7 +730,7 @@ buyGas logger origGasEnv db txCtx cmd = do
         if isChainweb224Pact
         then mkBuyGasTerm sender supply
         else mkFundTxTerm mid mks sender supply
-      flags = Set.unions [Set.singleton FlagDisableRuntimeRTC, guardDisablePact52And53Flags txCtx]
+      flags = execSiteFlags ExecBuyGas txCtx
 
   runExceptT $ do
     gasPayerCap <- case gasPayerCaps of
@@ -855,7 +830,7 @@ redeemGas logger db txCtx gasUsed maybeFundTxPactId cmd
         "redeeming gas (post-2.24) for " <> sshow (_cmdHash cmd)
       -- if we're past chainweb 2.24, we don't use defpacts for gas; see 'pact/coin-contract/coin.pact#redeem-gas'
       let (redeemGasTerm, redeemGasData) = mkRedeemGasTerm mid mks sender gasTotal gasFee
-          flags = Set.unions [Set.singleton FlagDisableRuntimeRTC, guardDisablePact52And53Flags txCtx]
+          flags = execSiteFlags ExecRedeemGas txCtx
       -- todo: gas logs
       freeGasEnv <- mkFreeGasEnv GasLogsDisabled
       evalExecTerm
@@ -882,7 +857,7 @@ redeemGas logger db txCtx gasUsed maybeFundTxPactId cmd
         "redeeming gas (pre-2.24) for " <> sshow (_cmdHash cmd)
       -- before chainweb 2.24, we use defpacts for gas; see: 'pact/coin-contract/coin.pact#fund-tx'
       let redeemGasData = PObject $ Map.singleton "fee" (PDecimal $ _pact5GasSupply gasFee)
-          flags = Set.unions [Set.singleton FlagDisableRuntimeRTC, guardDisablePact52And53Flags txCtx]
+          flags = execSiteFlags ExecRedeemGas txCtx
 
       evalContinuation Transactional
         db noSPVSupport freeGasEnv flags SimpleNamespacePolicy
@@ -986,6 +961,90 @@ dumpGasLogs ctx txHash maybeGasLogger gasEnv = do
 
     -- After every dump, we clear the gas logs, so that each context only writes the gas logs it induced.
     writeIORef gasLogRef mempty
+
+-- -------------------------------------------------------------------------- --
+-- Execution flags
+
+-- | Every place chainweb hands a Pact evaluation to the engine. Each one takes
+-- its execution flags from 'execSiteFlags', so a flag that every evaluation
+-- must carry is added in exactly one place.
+data ExecSite
+    = ExecLocal
+      -- ^ 'applyLocal' (@/local@)
+    | ExecCmd
+      -- ^ 'applyCmd': the paid-for part of a user transaction
+    | ExecCoinbase
+      -- ^ 'applyCoinbase'
+    | ExecGenesis
+      -- ^ 'runGenesisPayload'
+    | ExecUpgrade
+      -- ^ 'runUpgrade': the version's upgrade transactions
+    | ExecBuyGas
+      -- ^ 'buyGas', also run by the mempool's pre-insert check
+    | ExecRedeemGas
+      -- ^ 'redeemGas', both of its arms
+    deriving stock (Eq, Show, Enum, Bounded)
+
+-- | The execution flags of an evaluation site in a transaction context: the
+-- site's own flags, plus the engine's Stoa disable flags below 'StoaAuditFix'
+-- ('guardDisableStoaYieldFixFlags', 'guardDisableStoaRowGasFixFlags'). Every
+-- site carries those, so no evaluation of a block below the fork runs the
+-- engine's post-fork behaviour.
+execSiteFlags :: ExecSite -> TxContext -> Set ExecutionFlag
+execSiteFlags site txCtx = siteFlags site
+    `Set.union` guardDisableStoaYieldFixFlags txCtx
+    `Set.union` guardDisableStoaRowGasFixFlags txCtx
+  where
+  siteFlags = \case
+    ExecLocal -> aggregateFlags txCtx
+      [ FlagDisableRuntimeRTC
+      , FlagEnforceKeyFormats
+      -- Note: this is currently not conditional
+      -- in pact-5 exec. This may change if it breaks
+      -- anyone's workflow
+      , FlagAllowReadInLocal
+      , FlagRequireKeysetNs
+      ]
+      [ guardDisablePact51Flags
+      , guardDisablePact52And53Flags
+      , guardDisablePact54Flags
+      , guardDisablePact54FixFlags
+      ]
+    ExecCmd -> aggregateFlags txCtx
+      [ FlagDisableRuntimeRTC
+      , FlagDisableHistoryInTransactionalMode
+      , FlagEnforceKeyFormats
+      , FlagRequireKeysetNs
+      ]
+      [ guardDisablePact51Flags
+      , guardDisablePact52And53Flags
+      , guardDisablePact54Flags
+      , guardDisablePact54FixFlags
+      ]
+    ExecCoinbase ->
+      aggregateFlags txCtx [FlagDisableRuntimeRTC] [guardDisablePact52And53Flags]
+    ExecGenesis ->
+      aggregateFlags txCtx [FlagDisableRuntimeRTC] [guardDisablePact52And53Flags, guardDisablePact54Flags]
+    ExecUpgrade ->
+      Set.unions [Set.singleton FlagDisableRuntimeRTC, guardDisablePact52And53Flags txCtx]
+    ExecBuyGas ->
+      Set.unions [Set.singleton FlagDisableRuntimeRTC, guardDisablePact52And53Flags txCtx]
+    ExecRedeemGas ->
+      Set.unions [Set.singleton FlagDisableRuntimeRTC, guardDisablePact52And53Flags txCtx]
+
+-- | 'FlagDisableStoaYieldFix' below 'StoaAuditFix' (the engine's pre-fork
+-- behaviour); absent at and after it.
+guardDisableStoaYieldFixFlags :: TxContext -> Set ExecutionFlag
+guardDisableStoaYieldFixFlags txCtx
+  | guardCtx stoaAuditFix txCtx = Set.empty
+  | otherwise = Set.singleton FlagDisableStoaYieldFix
+
+-- | 'FlagDisableStoaRowGasFix' below 'StoaAuditFix' (the engine's pre-fork
+-- behaviour); absent at and after it.
+guardDisableStoaRowGasFixFlags :: TxContext -> Set ExecutionFlag
+guardDisableStoaRowGasFixFlags txCtx
+  | guardCtx stoaAuditFix txCtx = Set.empty
+  | otherwise = Set.singleton FlagDisableStoaRowGasFix
 
 guardDisablePact51Flags :: TxContext -> Set ExecutionFlag
 guardDisablePact51Flags txCtx

@@ -101,10 +101,11 @@ source-repository-package
     location: https://github.com/StoaChain/pact.git
     tag: 0509c1d310df7f5ff1ff937658e3ee32367f22f0
 
+-- pact-tng 5.5.0: tag pact-5.5.0. No --sha256, like the other StoaChain pins.
 source-repository-package
     type: git
-    location: https://github.com/StoaChain/pact-5
-    tag: 72f427605406df61be8284091922f1fe1af7541b
+    location: https://github.com/StoaChain/pact-ultra
+    tag: 576ad3360e75aa36e9f58729cd1e78ff6d25b45f
 
 source-repository-package
     type: git

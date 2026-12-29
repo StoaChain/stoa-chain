@@ -49,6 +49,7 @@ import qualified Chainweb.Test.Mempool.InMem (tests)
 import qualified Chainweb.Test.Mempool.RestAPI (tests)
 import qualified Chainweb.Test.Mempool.Sync (tests)
 import qualified Chainweb.Test.MinerReward (tests)
+import qualified Chainweb.Test.Stoa.AuditFixFork (tests)
 import qualified Chainweb.Test.Stoa.GasFloor (tests)
 import qualified Chainweb.Test.Stoa.VerifierGas (tests)
 import qualified Chainweb.Test.Stoa.YinTransition (tests)
@@ -136,6 +137,7 @@ suite rdb =
         , Chainweb.Test.Mempool.RestAPI.tests
         , Chainweb.Test.Mining.tests rdb
         , Chainweb.Test.MinerReward.tests
+        , Chainweb.Test.Stoa.AuditFixFork.tests
         , Chainweb.Test.Stoa.GasFloor.tests
         , Chainweb.Test.Stoa.VerifierGas.tests
         , Chainweb.Test.Misc.tests

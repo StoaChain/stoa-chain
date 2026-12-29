@@ -37,6 +37,7 @@ module Chainweb.Version.Guards
     , doCheckTxHash
     , enforceStoaMinGasPrice
     , atOrAfterPact6
+    , stoaAuditFix
     , chainweb213Pact
     , chainweb214Pact
     , chainweb215Pact
@@ -253,6 +254,15 @@ enforceStoaMinGasPrice = checkFork atOrAfter StoaMinGasPrice
 -- 'atOrAfter': the switch applies AT the activation height, not one block later.
 atOrAfterPact6 :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
 atOrAfterPact6 = checkFork atOrAfter Pact6Fork
+
+-- | StoaChain only: is the 'StoaAuditFix' bundle of consensus fixes active?
+-- Below its height every fix in the bundle keeps the old behaviour, so
+-- replaying history is unchanged. 'ForkNever' on every version except @stoa@,
+-- so this is always false elsewhere.
+--
+-- 'atOrAfter': the fixes apply AT the activation height, not one block later.
+stoaAuditFix :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
+stoaAuditFix = checkFork atOrAfter StoaAuditFix
 
 -- | Fork for musl trans funs
 pact44NewTrans :: ChainwebVersion -> ChainId -> BlockHeight -> Bool

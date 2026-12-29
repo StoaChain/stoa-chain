@@ -238,6 +238,9 @@ data Fork
     -- 'ForkNever' on every other version.
     | StoaMinGasPrice
     | Pact6Fork
+    -- | StoaChain only: turns on a bundle of consensus fixes at one block
+    -- height. 'ForkNever' on every other version.
+    | StoaAuditFix
     -- always add new forks at the end, not in the middle of the constructors.
     deriving stock (Bounded, Generic, Eq, Enum, Ord, Show)
     deriving anyclass (NFData, Hashable)
@@ -281,6 +284,7 @@ instance HasTextRepresentation Fork where
     toText Chainweb32 = "Chainweb32"
     toText StoaMinGasPrice = "stoaMinGasPrice"
     toText Pact6Fork = "pact6"
+    toText StoaAuditFix = "stoaAuditFix"
 
     fromText "slowEpoch" = return SlowEpoch
     fromText "vuln797Fix" = return Vuln797Fix
@@ -320,6 +324,7 @@ instance HasTextRepresentation Fork where
     fromText "Chainweb32" = return Chainweb32
     fromText "stoaMinGasPrice" = return StoaMinGasPrice
     fromText "pact6" = return Pact6Fork
+    fromText "stoaAuditFix" = return StoaAuditFix
     fromText t = throwM . TextFormatException $ "Unknown Chainweb fork: " <> t
 
 instance ToJSON Fork where

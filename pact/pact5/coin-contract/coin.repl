@@ -62,9 +62,10 @@
 (env-gas 0) (env-gaslog)
 (create-account 'emily (read-keyset 'emily))
 (env-gaslog)
+;; Pact 5.5.0 REPL default (its Stoa fixes on); 42 with the row-gas fix disabled.
 (expect
   "Gas cost of coin contract account creation"
-  42 (env-gas))
+  49 (env-gas))
 
 (create-account 'doug (read-keyset 'doug))
 
@@ -407,9 +408,10 @@
   "roundtrip 1.0 transfer succeeds" "Write succeeded"
   (transfer 'emily 'doug 1.0))
 (env-gaslog)
+;; Pact 5.5.0 REPL default (its Stoa fixes on); 121 with the row-gas fix disabled.
 (expect
   "Gas cost of transfer"
-  121 (env-gas))
+  135 (env-gas))
 
 (expect-failure "emily->doug capability used up"
   "TRANSFER exceeded"
@@ -445,8 +447,9 @@
   "Write succeeded"
   (transfer-create 'doug 'will (read-keyset 'will) 1.0))
 (env-gaslog)
+;; Pact 5.5.0 REPL default (its Stoa fixes on); 108 with the row-gas fix disabled.
 (expect
-  "Gas cost of transfer-create" 108 (env-gas))
+  "Gas cost of transfer-create" 123 (env-gas))
 
 (expect
   "doug now has 0.4 coins"

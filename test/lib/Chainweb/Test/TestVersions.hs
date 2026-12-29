@@ -196,7 +196,11 @@ barebonesTestVersion g = buildTestVersion $ \v ->
             , _genesisBlockTarget = AllChains maxTarget
             , _genesisTime = AllChains $ BlockCreationTime epoch
             }
-        & versionForks .~ HM.fromList [ (f, AllChains ForkAtGenesis) | f <- [minBound..maxBound] ]
+        & versionForks .~
+            ( HM.fromList [ (f, AllChains ForkAtGenesis) | f <- [minBound..maxBound] ]
+                -- StoaChain-only consensus fork: never on in test versions.
+                & at StoaAuditFix ?~ AllChains ForkNever
+            )
         & versionQuirks .~ noQuirks
         & versionUpgrades .~ AllChains HM.empty
 
@@ -214,6 +218,7 @@ timedConsensusVersion forkNum g1 g2 = buildTestVersion $ \v -> v
         -- StoaChain-only consensus fork: never on by default in test versions.
         StoaMinGasPrice -> AllChains ForkNever
         Pact6Fork -> AllChains ForkNever
+        StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis
     )
     & versionQuirks .~ noQuirks
@@ -263,6 +268,7 @@ yinTransitionCpmTestVersion g = buildTestVersion $ \v -> v
         SPVBridge -> AllChains ForkNever
         StoaMinGasPrice -> AllChains (ForkAtBlockHeight (BlockHeight 20))
         Pact6Fork -> AllChains ForkNever
+        StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis
         )
     & versionQuirks .~ noQuirks
@@ -297,6 +303,7 @@ pact5CheckpointerTestVersion g1 = buildTestVersion $ \v -> v
         -- StoaChain-only consensus fork: never on by default in test versions.
         StoaMinGasPrice -> AllChains ForkNever
         Pact6Fork -> AllChains ForkNever
+        StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis
     )
     & versionQuirks .~ noQuirks
@@ -364,6 +371,7 @@ slowForks = tabulateHashMap \case
     --   fastForks & at StoaMinGasPrice ?~ AllChains (ForkAtBlockHeight 20)
     StoaMinGasPrice -> AllChains ForkNever
     Pact6Fork -> AllChains ForkNever
+    StoaAuditFix -> AllChains ForkNever
     OldTargetGuard -> AllChains ForkAtGenesis
     SkipFeatureFlagValidation -> AllChains ForkAtGenesis
     OldDAGuard -> AllChains ForkAtGenesis
@@ -411,6 +419,7 @@ fastForks = tabulateHashMap $ \case
     --   fastForks & at StoaMinGasPrice ?~ AllChains (ForkAtBlockHeight 20)
     StoaMinGasPrice -> AllChains ForkNever
     Pact6Fork -> AllChains ForkNever
+    StoaAuditFix -> AllChains ForkNever
     OldTargetGuard -> AllChains ForkAtGenesis
     SkipFeatureFlagValidation -> AllChains ForkAtGenesis
     OldDAGuard -> AllChains ForkAtGenesis
@@ -468,6 +477,7 @@ quirkedGasInstantCpmTestVersion g = buildTestVersion $ \v -> v
         -- StoaChain-only consensus fork: never on by default in test versions.
         StoaMinGasPrice -> AllChains ForkNever
         Pact6Fork -> AllChains ForkNever
+        StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis)
     & versionQuirks .~ VersionQuirks
         { _quirkGasFees = onChain (unsafeChainId 0)
@@ -493,6 +503,7 @@ quirkedGasPact5InstantCpmTestVersion g = buildTestVersion $ \v -> v
         -- StoaChain-only consensus fork: never on by default in test versions.
         StoaMinGasPrice -> AllChains ForkNever
         Pact6Fork -> AllChains ForkNever
+        StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis)
     & versionQuirks .~ VersionQuirks
         { _quirkGasFees = onChain (unsafeChainId 0)
@@ -537,6 +548,7 @@ instantCpmTestVersion g = buildTestVersion $ \v -> v
         -- StoaChain-only consensus fork: never on by default in test versions.
         StoaMinGasPrice -> AllChains ForkNever
         Pact6Fork -> AllChains ForkNever
+        StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis
         )
     & versionQuirks .~ noQuirks
@@ -570,6 +582,7 @@ pact5InstantCpmTestVersion g = buildTestVersion $ \v -> v
         -- StoaChain-only consensus fork: never on by default in test versions.
         StoaMinGasPrice -> AllChains ForkNever
         Pact6Fork -> AllChains ForkNever
+        StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis
         )
     & versionQuirks .~ noQuirks
@@ -605,6 +618,7 @@ pact53TransitionCpmTestVersion g = buildTestVersion $ \v -> v
         -- StoaChain-only consensus fork: never on by default in test versions.
         StoaMinGasPrice -> AllChains ForkNever
         Pact6Fork -> AllChains ForkNever
+        StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis
         )
     & versionQuirks .~ noQuirks
@@ -638,6 +652,7 @@ pact5SlowCpmTestVersion g = buildTestVersion $ \v -> v
         -- StoaChain-only consensus fork: never on by default in test versions.
         StoaMinGasPrice -> AllChains ForkNever
         Pact6Fork -> AllChains ForkNever
+        StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis
         )
     & versionQuirks .~ noQuirks
@@ -673,6 +688,7 @@ instantCpmTransitionTestVersion g = buildTestVersion $ \v -> v
         -- StoaChain-only consensus fork: never on by default in test versions.
         StoaMinGasPrice -> AllChains ForkNever
         Pact6Fork -> AllChains ForkNever
+        StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis
         )
     & versionQuirks .~ noQuirks
