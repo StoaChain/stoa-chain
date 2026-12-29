@@ -40,6 +40,7 @@ import Servant.Client
 
 -- internal modules
 
+import Chainweb.BlockHeight (BlockHeight)
 import Chainweb.ChainId
 import Chainweb.Pact.RestAPI
 import Chainweb.Pact.RestAPI.Command
@@ -137,10 +138,14 @@ pactLocalWithQueryApiClient_
     => Maybe LocalPreflightSimulation
     -> Maybe LocalSignatureVerification
     -> Maybe RewindDepth
+    -> Maybe BlockHeight
     -> Command T.Text
     -> ClientM LocalResult
 pactLocalWithQueryApiClient_ = client (pactLocalWithQueryApi @v @c)
 
+-- | @\/local@ with its query parameters, but no @?height=@ (for that, see
+-- 'pactLocalWithQueryApiClient_').
+--
 pactLocalWithQueryApiClient
     :: ChainwebVersion
     -> ChainId
@@ -152,7 +157,8 @@ pactLocalWithQueryApiClient
 pactLocalWithQueryApiClient
     (FromSingChainwebVersion (SChainwebVersion :: Sing v))
     (FromSingChainId (SChainId :: Sing c))
-    = pactLocalWithQueryApiClient_ @v @c
+    preflight sigVerify rewindDepth
+    = pactLocalWithQueryApiClient_ @v @c preflight sigVerify rewindDepth Nothing
 
 -- -------------------------------------------------------------------------- --
 -- Pact Listen

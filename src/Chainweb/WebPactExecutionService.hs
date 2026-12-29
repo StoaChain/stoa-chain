@@ -104,11 +104,11 @@ data PactExecutionService = PactExecutionService
     , _pactLocal :: !(
         Maybe LocalPreflightSimulation ->
         Maybe LocalSignatureVerification ->
-        Maybe RewindDepth ->
+        LocalReadAt ->
         Pact5.UnparsedTransaction ->
         IO LocalResult)
     -- ^ Directly execute a single transaction in "local" mode (all DB interactions rolled back).
-    -- Corresponds to `local` HTTP endpoint.
+    -- Corresponds to `local` HTTP endpoint. The 'LocalReadAt' says at which block it reads.
     , _pactLookup :: !(
         ChainId
         -- for routing
@@ -196,7 +196,7 @@ mkWebPactExecutionService hm = WebPactExecutionService $ PactExecutionService
     { _pactValidateBlock = \h pd -> withChainService (_chainId h) $ \p -> _pactValidateBlock p h pd
     , _pactNewBlock = \cid m fill parent -> withChainService cid $ \p -> _pactNewBlock p cid m fill parent
     , _pactContinueBlock = \cid bip -> withChainService cid $ \p -> _pactContinueBlock p cid bip
-    , _pactLocal = \_pf _sv _rd _ct -> throwM $ userError "Chainweb.WebPactExecutionService.mkPactExecutionService: No web-level local execution supported"
+    , _pactLocal = \_pf _sv _at _ct -> throwM $ userError "Chainweb.WebPactExecutionService.mkPactExecutionService: No web-level local execution supported"
     , _pactLookup = \cid cd txs -> withChainService cid $ \p -> _pactLookup p cid cd txs
     , _pactPreInsertCheck = \cid txs -> withChainService cid $ \p -> _pactPreInsertCheck p cid txs
     , _pactBlockTxHistory = \h d -> withChainService (_chainId h) $ \p -> _pactBlockTxHistory p h d
@@ -220,8 +220,8 @@ mkPactExecutionService q = PactExecutionService
         fmap NewBlockInProgress <$> newBlock m fill parent q
     , _pactContinueBlock = \_ bip -> do
         continueBlock bip q
-    , _pactLocal = \pf sv rd ct ->
-        local pf sv rd ct q
+    , _pactLocal = \pf sv readAt ct ->
+        localAt pf sv readAt ct q
     , _pactLookup = \_ cd txs ->
         lookupPactTxs cd txs q
     , _pactPreInsertCheck = \_ txs ->

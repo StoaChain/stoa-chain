@@ -175,7 +175,7 @@ data Reader logger tbl = Reader
 type LocalFn
     = Maybe LocalPreflightSimulation
     -> Maybe LocalSignatureVerification
-    -> Maybe RewindDepth
+    -> LocalReadAt
     -> Pact5.UnparsedTransaction
     -> IO LocalResult
 
@@ -358,17 +358,17 @@ withReadLane logger v cid bhdb pdb dbFile config blockWork budget inner
         every = int (_readLanePauseEvery rlc)
 
     laneLocal :: Gate (Reader logger tbl) -> (Reader logger tbl -> IO Bool) -> IORef Int -> LocalFn -> LocalFn
-    laneLocal gate ready stopped fallback preflight sigVerify rdepth tx =
+    laneLocal gate ready stopped fallback preflight sigVerify readAt tx =
         withGate gate maxWait onReader >>= \case
             Right (Just result) -> return result
-            Right Nothing -> fallback preflight sigVerify rdepth tx
+            Right Nothing -> fallback preflight sigVerify readAt tx
             Left reason -> do
                 -- a call that timed out has waited already
                 when (reason == GateFull) $ threadDelay fullHold
                 throwIO $ ReadLaneBusy cid reason (_readLaneRetryAfter rlc)
       where
         onReader r = ready r >>= \case
-            True -> Just <$> runOnReader r stopped preflight sigVerify rdepth tx
+            True -> Just <$> runOnReader r stopped preflight sigVerify readAt tx
             False -> return Nothing
 
     -- whether the database is in WAL mode, checked once, at the first /local
@@ -389,13 +389,13 @@ withReadLane logger v cid bhdb pdb dbFile config blockWork budget inner
     -- the Pact service worker's handling of a 'LocalMsg', on a reader, for at
     -- most 'readLaneMaxRunTime'
     runOnReader :: Reader logger tbl -> IORef Int -> LocalFn
-    runOnReader r stopped preflight sigVerify rdepth tx = flip finally (closeOpenTransaction r) $ do
+    runOnReader r stopped preflight sigVerify readAt tx = flip finally (closeOpenTransaction r) $ do
         requestId <- UUID.toText <$> UUID.nextRandom
         let env = _readerEnv r
             logFn :: LogFunction
             logFn = logFunction $ addLabel ("pact-request-id", requestId) (_psLogger env)
             exec = trace logFn "Chainweb.Pact.PactService.execLocal" () 0 $
-                evalPactServiceM PactServiceState env (execLocal tx preflight sigVerify rdepth)
+                evalPactServiceM PactServiceState env (execLocal tx preflight sigVerify readAt)
             -- as the Pact service worker does for a failed request
             failed e = do
                 logFunctionText (_psLogger env) Error

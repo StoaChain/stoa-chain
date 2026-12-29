@@ -68,6 +68,7 @@ import Servant
 
 -- internal modules
 
+import Chainweb.BlockHeight (BlockHeight)
 import Chainweb.ChainId
 import Chainweb.Pact.RestAPI.Command (Command, SubmitBatch)
 import Chainweb.Pact.RestAPI.LocalBatch (LocalBatchResult)
@@ -150,11 +151,15 @@ pactListenApi = Proxy
 -- -------------------------------------------------------------------------- --
 -- POST Queries for Pact Local Pre-flight
 
+-- | @?height=@: read at the block of that height (see 'LocalReadAt'); it takes
+-- precedence over @?rewindDepth=@.
+--
 type PactLocalWithQueryApi_
     = "local"
     :> QueryParam "preflight" LocalPreflightSimulation
     :> QueryParam "signatureVerification" LocalSignatureVerification
     :> QueryParam "rewindDepth" RewindDepth
+    :> QueryParam "height" BlockHeight
     :> ReqBody '[PactJson] (Command Text)
     :> Post '[PactJson] LocalResult
 
@@ -169,7 +174,9 @@ pactLocalWithQueryApi = Proxy
 -- POST Pact Local Batch
 
 -- | @\/local\/batch@: several @\/local@ calls in one request, answered in the
--- order of the commands (see "Chainweb.Pact.RestAPI.LocalBatch").
+-- order of the commands (see "Chainweb.Pact.RestAPI.LocalBatch"), all read at
+-- the same block: the block that @?height=@ or @?rewindDepth=@ gives when the
+-- first of them runs.
 --
 type PactLocalBatchApi_
     = "local"
@@ -177,6 +184,7 @@ type PactLocalBatchApi_
     :> QueryParam "preflight" LocalPreflightSimulation
     :> QueryParam "signatureVerification" LocalSignatureVerification
     :> QueryParam "rewindDepth" RewindDepth
+    :> QueryParam "height" BlockHeight
     :> ReqBody '[PactJson] SubmitBatch
     :> Post '[PactJson] LocalBatchResult
 
