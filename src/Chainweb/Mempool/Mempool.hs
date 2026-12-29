@@ -343,6 +343,14 @@ data MempoolBackend t = MempoolBackend {
     -- any other transaction, among them every transaction it never held.
   , mempoolCheckExpired :: Time Micros -> Vector TransactionHash -> IO (Vector Bool)
 
+    -- | The number of transactions in the pending set.
+  , mempoolPendingCount :: IO Int
+
+    -- | The most transactions the pending set holds (the mempool's capacity).
+    -- 'mempoolInsert' leaves out the transactions that do not fit. Fixed for
+    -- the life of the mempool.
+  , mempoolMaxPending :: IO Int
+
     -- | given maximum block size, produce a candidate block of transactions
     -- for mining.
     --
@@ -384,6 +392,8 @@ noopMempool = do
     , mempoolAddToBadList = noopAddToBadList
     , mempoolCheckBadList = noopCheckBadList
     , mempoolCheckExpired = const noopCheckBadList
+    , mempoolPendingCount = return 0
+    , mempoolMaxPending = return 0
     , mempoolGetBlock = noopGetBlock
     , mempoolPrune = return ()
     , mempoolGetPendingTransactions = noopGetPending

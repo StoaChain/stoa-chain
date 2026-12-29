@@ -40,6 +40,14 @@ module Chainweb.Pact.RestAPI
 , PactSpv2Api
 , pactSpv2Api
 
+-- * Pact Mempool Api
+, PactMempoolApi
+, pactMempoolApi
+, PactMempoolMemberApi
+, pactMempoolMemberApi
+, PactMempoolStatusApi
+, pactMempoolStatusApi
+
 -- * Pact Service Api
 , PactServiceApi
 , pactServiceApi
@@ -60,6 +68,7 @@ import Servant
 
 import Chainweb.ChainId
 import Chainweb.Pact.RestAPI.Command (Command, SubmitBatch)
+import Chainweb.Pact.RestAPI.Mempool
 import Chainweb.Pact.RestAPI.SPV
 import Chainweb.Pact.Types
 import Chainweb.RestAPI.Utils
@@ -206,12 +215,60 @@ pactSpv2Api
 pactSpv2Api = Proxy
 
 -- -------------------------------------------------------------------------- --
+-- The mempool of the chain (see "Chainweb.Pact.RestAPI.Mempool")
+
+type PactMempoolApi_
+    = "pact"
+    :> "api"
+    :> "v1"
+    :> "mempool"
+    :> ( ApiMempoolMember
+       :<|> ApiMempoolStatus
+       )
+
+-- | @POST .../pact/api/v1/mempool/member@
+--
+type ApiMempoolMember
+    = "member"
+    :> ReqBody '[PactJson] MempoolMemberRequest
+    :> Post '[PactJson] MempoolMemberResponse
+
+-- | @GET .../pact/api/v1/mempool/status@
+--
+type ApiMempoolStatus
+    = "status"
+    :> Get '[PactJson] MempoolStatus
+
+type PactMempoolApi (v :: ChainwebVersionT) (c :: ChainIdT)
+    = 'ChainwebEndpoint v :> ChainEndpoint c :> Reassoc PactMempoolApi_
+
+pactMempoolApi
+    :: forall (v :: ChainwebVersionT) (c :: ChainIdT)
+    . Proxy (PactMempoolApi v c)
+pactMempoolApi = Proxy
+
+type PactMempoolMemberApi v c = PactV1ApiEndpoint v c ("mempool" :> ApiMempoolMember)
+
+pactMempoolMemberApi
+    :: forall (v :: ChainwebVersionT) (c :: ChainIdT)
+    . Proxy (PactMempoolMemberApi v c)
+pactMempoolMemberApi = Proxy
+
+type PactMempoolStatusApi v c = PactV1ApiEndpoint v c ("mempool" :> ApiMempoolStatus)
+
+pactMempoolStatusApi
+    :: forall (v :: ChainwebVersionT) (c :: ChainIdT)
+    . Proxy (PactMempoolStatusApi v c)
+pactMempoolStatusApi = Proxy
+
+-- -------------------------------------------------------------------------- --
 -- PactService Api
 
 type PactServiceApi v c
     = PactApi v c
     :<|> PactSpvApi v c
     :<|> PactSpv2Api v c
+    :<|> PactMempoolApi v c
 
 pactServiceApi
     :: forall (v :: ChainwebVersionT) (c :: ChainIdT)

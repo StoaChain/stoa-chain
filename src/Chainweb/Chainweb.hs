@@ -281,6 +281,7 @@ validatingMempoolConfig cid v gl gp mv = Mempool.InMemConfig
     , Mempool._inmemPreInsertPureChecks = preInsertSingle
     , Mempool._inmemPreInsertBatchChecks = preInsertBatch
     , Mempool._inmemCurrentTxsSize = currentTxsSize
+    , Mempool._inmemMaxPending = Mempool.defaultMaxPending
     }
   where
     txcfg = Mempool.pact5TransactionConfig

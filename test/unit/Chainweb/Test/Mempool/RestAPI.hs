@@ -19,7 +19,7 @@ import Test.Tasty
 import Chainweb.Chainweb.Configuration
 import Chainweb.Graph
 import qualified Chainweb.Mempool.InMem as InMem
-import Chainweb.Mempool.InMemTypes (InMemConfig(..))
+import Chainweb.Mempool.InMemTypes (InMemConfig(..), defaultMaxPending)
 import Chainweb.Mempool.Mempool
 import qualified Chainweb.Mempool.RestAPI.Client as MClient
 import Chainweb.RestAPI
@@ -53,7 +53,7 @@ data TestServer = TestServer
 newTestServer :: IO TestServer
 newTestServer = mask_ $ do
     checkMv <- newMVar (pure . V.map Right)
-    let inMemCfg = InMemConfig txcfg mockBlockGasLimit 0 2048 Right (checkMvFunc checkMv) (1024 * 10)
+    let inMemCfg = InMemConfig txcfg mockBlockGasLimit 0 2048 Right (checkMvFunc checkMv) (1024 * 10) defaultMaxPending
     inmemMv <- newEmptyMVar
     envMv <- newEmptyMVar
     tid <- forkIOWithUnmask $ \u -> server inMemCfg inmemMv envMv u

@@ -54,7 +54,7 @@ import Chainweb.Graph (petersenChainGraph, singletonChainGraph)
 import Chainweb.Logger (GenericLogger, genericLogger)
 import Chainweb.Mempool.Consensus (MempoolConsensus(..), processFork', reintroLogFunction)
 import Chainweb.Mempool.InMem (startInMemoryMempoolTest, withInMemoryMempool)
-import Chainweb.Mempool.InMemTypes (InMemConfig(..))
+import Chainweb.Mempool.InMemTypes (InMemConfig(..), defaultMaxPending)
 import Chainweb.Mempool.Mempool
 import Chainweb.Pact.Service.BlockValidation (pactPreInsertCheck)
 import Chainweb.Pact.Service.PactInProcApi (pactMemPoolAccess)
@@ -185,6 +185,7 @@ mockConfig batchCalls = InMemConfig
         modifyIORef' batchCalls (+ 1)
         pure (V.map Right txs)
     , _inmemCurrentTxsSize = 1024 * 10
+    , _inmemMaxPending = defaultMaxPending
     }
 
 mockTxConfig :: TransactionConfig MockTx

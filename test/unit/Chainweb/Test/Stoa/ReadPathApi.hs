@@ -64,7 +64,7 @@ import Chainweb.Cut (_cutMap)
 import Chainweb.CutDB (cut)
 import Chainweb.Graph (singletonChainGraph)
 import Chainweb.Mempool.InMem qualified as InMem
-import Chainweb.Mempool.InMemTypes (InMemConfig(..))
+import Chainweb.Mempool.InMemTypes (InMemConfig(..), defaultMaxPending)
 import Chainweb.Mempool.Mempool qualified as Mempool
 import Chainweb.Pact.Gas (ParsedDecimal(..))
 import Chainweb.Pact.Types
@@ -296,7 +296,7 @@ mempoolExpiredTests = testGroup "the mempool remembers transactions whose time t
     ]
   where
     mockMempool = InMem.startInMemoryMempoolTest $ InMemConfig
-        mockTxConfig Mempool.mockBlockGasLimit 0 2048 Right (pure . V.map Right) (1024 * 10)
+        mockTxConfig Mempool.mockBlockGasLimit 0 2048 Right (pure . V.map Right) (1024 * 10) defaultMaxPending
 
     -- without the insert checks, which refuse a transaction that has expired
     insertTxs mp txs = Mempool.mempoolInsert mp Mempool.UncheckedInsert (V.fromList txs)

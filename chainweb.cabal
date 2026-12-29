@@ -315,6 +315,7 @@ library
         , Chainweb.Pact.RestAPI
         , Chainweb.Pact.RestAPI.Client
         , Chainweb.Pact.RestAPI.Command
+        , Chainweb.Pact.RestAPI.Mempool
         , Chainweb.Pact.RestAPI.SPV
         , Chainweb.Pact.RestAPI.Server
         , Chainweb.Pact5.SPV
@@ -728,6 +729,7 @@ test-suite chainweb-tests
         Chainweb.Test.Stoa.LegacyVerifierGoldens
         Chainweb.Test.Stoa.LegacyVerifiers
         Chainweb.Test.Stoa.MempoolAdmission
+        Chainweb.Test.Stoa.MempoolApi
         Chainweb.Test.Stoa.ReadPathApi
         Chainweb.Test.Stoa.RetiredPactFlags
         Chainweb.Test.Stoa.RowWriteGas

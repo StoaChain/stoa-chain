@@ -126,6 +126,8 @@ toMempoolBackend logger mempool = do
       , mempoolAddToBadList = addToBadListInMem lockMVar
       , mempoolCheckBadList = checkBadListInMem lockMVar
       , mempoolCheckExpired = checkExpiredInMem lockMVar
+      , mempoolPendingCount = pendingCountInMem lockMVar
+      , mempoolMaxPending = return $! _inmemMaxPending cfg
       , mempoolGetBlock = getBlockInMem logger cfg lockMVar
       , mempoolPrune = pruneInMem logger lockMVar
       , mempoolGetPendingTransactions = getPendingInMem cfg nonce lockMVar
@@ -136,7 +138,7 @@ toMempoolBackend logger mempool = do
     nonce = _inmemNonce mempool
     lockMVar = _inmemDataLock mempool
 
-    InMemConfig tcfg _ _ _ _ _ _ = cfg
+    tcfg = _inmemTxCfg cfg
 
 ------------------------------------------------------------------------------
 -- | A 'bracket' function for in-memory mempools.
@@ -304,9 +306,14 @@ checkBadListInMem lock hashes = withMVarMasked lock $ \mdata -> do
     !bad <- readIORef $ _inmemBadMap mdata
     return $! V.map (`HashMap.member` bad) hashes
 
-
-maxNumPending :: Int
-maxNumPending = 10000
+------------------------------------------------------------------------------
+-- | The number of transactions in the pending set. The lock is held only to
+-- read the set.
+--
+pendingCountInMem :: MVar (InMemoryMempoolData t) -> IO Int
+pendingCountInMem lock = do
+    pending <- withMVarMasked lock (readIORef . _inmemPending)
+    return $! HashMap.size pending
 
 ------------------------------------------------------------------------------
 
@@ -605,7 +612,7 @@ insertInMem logger cfg lock runCheck txs0 = do
         pending <- readIORef (_inmemPending mdata)
         logFunctionText logger Debug $ "insertInMem: pending txs: " <> sshow (HashMap.keys pending)
         let cnt = HashMap.size pending
-        let txs = V.take (max 0 (maxNumPending - cnt)) txhashes
+        let txs = V.take (max 0 (_inmemMaxPending cfg - cnt)) txhashes
         let T2 !pending' !newHashesDL = V.foldl' insOne (T2 pending id) txs
         logFunctionText logger Debug $ "insertInMem: updated pending txs: " <> sshow (HashMap.keys pending')
         let !newHashes = V.fromList $ newHashesDL []
