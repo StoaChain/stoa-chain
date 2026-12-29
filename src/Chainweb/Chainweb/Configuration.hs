@@ -91,8 +91,6 @@ import qualified Data.Aeson.Types as Aeson
 import qualified Data.ByteString.Lazy.Char8 as BL8
 import Data.Decimal (DecimalRaw(..))
 import Data.Foldable
-import qualified Data.HashMap.Strict as HM
-import qualified Data.HashSet as HS
 import Data.Maybe
 import Data.Scientific (Scientific, isInteger, scientific)
 import qualified Data.Text as T
@@ -113,14 +111,13 @@ import System.Directory
 -- internal modules
 
 import Chainweb.BlockHeight
-import Chainweb.Difficulty
 import Chainweb.HostAddress
 import qualified Chainweb.Mempool.Mempool as Mempool
 import Chainweb.Mempool.P2pConfig
 import Chainweb.Miner.Config
 import Chainweb.Pact.Gas (ParsedDecimal(..), ParsedInteger(..))
 import Chainweb.Pact.Service.ReadLane.Config
-import Chainweb.Pact.Types (defaultReorgLimit, defaultModuleCacheLimit, defaultPreInsertCheckTimeout)
+import Chainweb.Pact.Types (defaultReorgLimit, defaultPreInsertCheckTimeout)
 import Chainweb.Pact.Types (RewindLimit(..))
 import Chainweb.Payload.RestAPI (PayloadBatchLimit(..), defaultServicePayloadBatchLimit)
 import Chainweb.Utils
@@ -130,7 +127,6 @@ import Chainweb.Version.Stoa
 import Chainweb.Time
 
 import P2P.Node.Configuration
-import Chainweb.Pact.Backend.DbCache (DbCacheLimitBytes)
 
 -- -------------------------------------------------------------------------- --
 -- Throttling Configuration
@@ -276,9 +272,6 @@ data ServiceApiConfig = ServiceApiConfig
     , _serviceApiConfigInterface :: !HostPreference
         -- ^ The network interface that the service APIs are bound to. Default is to
         -- bind to all available interfaces ('*').
-    , _serviceApiConfigValidateSpec :: !Bool
-        -- ^ Validate requests and responses against the latest OpenAPI specification.
-        -- Disabled by default for performance reasons
 
     , _serviceApiPayloadBatchLimit :: PayloadBatchLimit
         -- ^ maximum size for payload batches on the service API. Default is
@@ -299,7 +292,6 @@ defaultServiceApiConfig :: ServiceApiConfig
 defaultServiceApiConfig = ServiceApiConfig
     { _serviceApiConfigPort = 1848
     , _serviceApiConfigInterface = "*"
-    , _serviceApiConfigValidateSpec = False
     , _serviceApiPayloadBatchLimit = defaultServicePayloadBatchLimit
     , _serviceApiReadRateLimit = 0
     }
@@ -308,7 +300,6 @@ instance ToJSON ServiceApiConfig where
     toJSON o = object
         [ "port" .= _serviceApiConfigPort o
         , "interface" .= hostPreferenceToText (_serviceApiConfigInterface o)
-        , "validateSpec" .= _serviceApiConfigValidateSpec o
         , "payloadBatchLimit" .= _serviceApiPayloadBatchLimit o
         , "readRateLimit" .= _serviceApiReadRateLimit o
         ]
@@ -317,7 +308,6 @@ instance FromJSON (ServiceApiConfig -> ServiceApiConfig) where
     parseJSON = withObject "ServiceApiConfig" $ \o -> id
         <$< serviceApiConfigPort ..: "port" % o
         <*< setProperty serviceApiConfigInterface "interface" (parseJsonFromText "interface") o
-        <*< serviceApiConfigValidateSpec ..: "validateSpec" % o
         <*< serviceApiPayloadBatchLimit ..: "payloadBatchLimit" % o
         <*< serviceApiReadRateLimit ..: "readRateLimit" % o
 
@@ -331,9 +321,6 @@ pServiceApiConfig = id
     <*< serviceApiPayloadBatchLimit .:: fmap PayloadBatchLimit . option auto
         % prefixLong service "payload-batch-limit"
         <> suffixHelp service "upper limit for the size of payload batches on the service API"
-    <*< serviceApiConfigValidateSpec .:: enableDisableFlag
-        % prefixLong service "validate-spec"
-        <> internal -- hidden option, for expert use
     <*< serviceApiReadRateLimit .:: option auto
         % prefixLong service "read-rate-limit"
         <> suffixHelp service "requests per second one client address may make to the read paths of the service API, more get 429 with Retry-After (0: no limit)"
@@ -424,8 +411,6 @@ data ChainwebConfiguration = ChainwebConfiguration
     , _configSyncPactChains :: !(Maybe [ChainId])
         -- ^ the only chains to be synchronized on startup to the latest cut.
         --   if unset, all chains will be synchronized.
-    , _configModuleCacheLimit :: !DbCacheLimitBytes
-        -- ^ module cache size limit in bytes
     , _configEnableLocalTimeout :: !Bool
     , _configReadLane :: !ReadLaneConfig
         -- ^ the /local read lane: read-only readers that serve /local next to,
@@ -448,16 +433,19 @@ validateChainwebConfiguration c = do
         validateP2pConfiguration (_configP2p c)
     validateChainwebVersion (_configChainwebVersion c)
 
+-- | The node runs its chainweb version as it was compiled. The one command
+-- line switch that changes the version, @--disable-pow@, has to agree with
+-- it: a version compiled with proof of work off (the homunculus mock) needs
+-- the switch, and every other version refuses it.
 validateChainwebVersion :: ConfigValidation ChainwebVersion []
-validateChainwebVersion v = do
-    unless (isDevelopment || elem v knownVersions) $
+validateChainwebVersion v =
+    unless (elem v knownVersions) $
         throwError $ T.unwords
-            [ "Specifying version properties is only legal with chainweb-version"
-            , "set to recap-development or development, but version is set to"
-            , sshow (_versionName v)
+            [ "--disable-pow does not match the chainweb version"
+            , toText (_versionName v) <> ":"
+            , "a version compiled with proof of work off needs it,"
+            , "and every other version refuses it"
             ]
-    where
-    isDevelopment = _versionCode v `elem` [_versionCode dv | dv <- [stoa]]
 
 validateReadLaneConfig :: ConfigValidation ReadLaneConfig []
 validateReadLaneConfig c = do
@@ -504,7 +492,6 @@ defaultChainwebConfiguration v = ChainwebConfiguration
     , _configReadOnlyReplay = False
     , _configSyncPactChains = Nothing
     , _configBackup = defaultBackupConfig
-    , _configModuleCacheLimit = defaultModuleCacheLimit
     , _configEnableLocalTimeout = False
     , _configReadLane = defaultReadLaneConfig
     }
@@ -532,7 +519,6 @@ instance ToJSON ChainwebConfiguration where
         , "readOnlyReplay" .= _configReadOnlyReplay o
         , "syncPactChains" .= _configSyncPactChains o
         , "backup" .= _configBackup o
-        , "moduleCacheLimit" .= _configModuleCacheLimit o
         , "enableLocalTimeout" .= _configEnableLocalTimeout o
         , "readLane" .= _configReadLane o
         ]
@@ -564,7 +550,6 @@ instance FromJSON (ChainwebConfiguration -> ChainwebConfiguration) where
         <*< configReadOnlyReplay ..: "readOnlyReplay" % o
         <*< configSyncPactChains ..: "syncPactChains" % o
         <*< configBackup %.: "backup" % o
-        <*< configModuleCacheLimit ..: "moduleCacheLimit" % o
         <*< configEnableLocalTimeout ..: "enableLocalTimeout" % o
         <*< configReadLane %.: "readLane" % o
 
@@ -620,10 +605,6 @@ pChainwebConfiguration = id
         <> help "The only Pact databases to synchronize. If empty or unset, all chains will be synchronized."
         <> metavar "JSON list of chain ids"
     <*< configBackup %:: pBackupConfig
-    <*< configModuleCacheLimit .:: option auto
-        % long "module-cache-limit"
-        <> help "Maximum size of the per-chain checkpointer module cache in bytes"
-        <> metavar "INT"
     <*< configEnableLocalTimeout .:: option auto
         % long "enable-local-timeout"
         <> help "Enable timeout support on /local endpoints"
@@ -713,26 +694,9 @@ parseVersion = constructVersion
             <> short 'v'
             <> help "the chainweb version that this node is using"
         )
-    <*> optional (textOption @Fork (long "fork-upper-bound" <> help "(development mode only) the latest fork the node will enable"))
-    <*> optional (BlockDelay <$> textOption (long "block-delay" <> help "(development mode only) the block delay in seconds per block"))
-    <*> switch (long "disable-pow" <> help "(development mode only) disable proof of work check")
+    <*> switch (long "disable-pow" <> help "disable the proof of work check; only a version compiled with proof of work off (the homunculus mock) accepts it")
     where
-    constructVersion cliVersion fub bd disablePow' oldVersion = winningVersion
-        & versionBlockDelay .~ fromMaybe (_versionBlockDelay winningVersion) bd
-        & versionForks %~ HM.filterWithKey (\fork _ -> fork <= fromMaybe maxBound fub)
-        & versionUpgrades .~
-            maybe (_versionUpgrades winningVersion) (\fub' ->
-                OnChains $ HM.mapWithKey
-                    (\cid _ ->
-                        let currentUpgrades =  winningVersion ^?! versionUpgrades . atChain cid
-                        in case winningVersion ^?! versionForks . at fub' . _Just . atChain cid of
-                            ForkNever -> error "Chainweb.Chainweb.Configuration.parseVersion: the fork upper bound never occurs in this version."
-                            ForkAtBlockHeight fubHeight -> HM.filterWithKey (\bh _ -> bh <= fubHeight) currentUpgrades
-                            ForkAtGenesis -> winningVersion ^?! versionUpgrades . atChain cid
-                            ForkAtForkNumber _ -> currentUpgrades -- For now, version upgrades were only allowed at block heights
-                    )
-                    (HS.toMap (chainIds winningVersion))
-            ) fub
+    constructVersion cliVersion disablePow' oldVersion = winningVersion
         & versionCheats . disablePow .~ disablePow'
         where
         winningVersion = fromMaybe oldVersion cliVersion

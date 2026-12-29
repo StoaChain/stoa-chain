@@ -80,7 +80,6 @@ module Chainweb.Test.Utils
 , withTestAppServerR
 , withChainwebTestServer
 , clientEnvWithChainwebTestServer
-, ShouldValidateSpec(..)
 , withBlockHeaderDbsServer
 , withPeerDbsServer
 , withPayloadServer
@@ -247,7 +246,6 @@ import P2P.Node.Configuration
 import qualified P2P.Node.PeerDB as P2P
 import P2P.Peer
 
-import Chainweb.Test.Utils.APIValidation
 import Data.Semigroup
 import qualified Pact.Core.Command.Types as Pact5
 import qualified Pact.Core.Errors as Pact5
@@ -669,26 +667,18 @@ withTestAppServerR tls app = view _3 . snd <$> allocate start stop
         uninterruptibleCancel server
         close sock
 
-data ShouldValidateSpec = ValidateSpec | DoNotValidateSpec
-
 -- TODO: catch, wrap, and forward exceptions from chainwebApplication
 --
 withChainwebTestServer
-    :: ShouldValidateSpec
-    -> Bool
-    -> ChainwebVersion
+    :: Bool
     -> W.Application
     -> ResourceT IO Int
-withChainwebTestServer shouldValidateSpec tls v app =
+withChainwebTestServer tls app =
     view _3 . snd <$> allocate start stop
   where
     verboseOnExceptionResponse exn =
         W.responseLBS HTTP.internalServerError500 [] ("exception: " <> sshow exn)
     start = do
-        mw <- case shouldValidateSpec of
-            ValidateSpec -> mkApiValidationMiddleware v
-            DoNotValidateSpec -> return id
-        let app' = mw app
         (port, sock) <- W.openFreePort
         readyVar <- newEmptyMVar
         server <- async $ do
@@ -702,9 +692,9 @@ withChainwebTestServer shouldValidateSpec tls v app =
                     let certBytes = testBootstrapCertificate
                     let keyBytes = testBootstrapKey
                     let tlsSettings = tlsServerSettings certBytes keyBytes
-                    W.runTLSSocket tlsSettings settings sock app'
+                    W.runTLSSocket tlsSettings settings sock app
                 | otherwise ->
-                    W.runSettingsSocket settings sock app'
+                    W.runSettingsSocket settings sock app
 
         link server
         _ <- takeMVar readyVar
@@ -720,18 +710,17 @@ clientEnvWithChainwebTestServer
     => ToJSON t
     => FromJSON t
     => CanReadablePayloadCas tbl
-    => ShouldValidateSpec
-    -> Bool
+    => Bool
     -> ChainwebVersion
     -> ChainwebServerDbs t tbl
     -> ResourceT IO (TestClientEnv t tbl)
-clientEnvWithChainwebTestServer shouldValidateSpec tls v dbs = do
+clientEnvWithChainwebTestServer tls v dbs = do
     -- FIXME: Hashes API got removed from the P2P API. We use an application that
     -- includes this API for testing. We should create comprehensive tests for the
     -- service API and move the tests over there.
     --
     let app = chainwebApplicationWithHashesAndSpvApi (defaultChainwebConfiguration v) dbs
-    port <- withChainwebTestServer shouldValidateSpec tls v app
+    port <- withChainwebTestServer tls app
     mgrSettings <- if
         | tls -> liftIO $ certificateCacheManagerSettings TlsInsecure
         | otherwise -> return HTTP.defaultManagerSettings
@@ -750,13 +739,12 @@ withPeerDbsServer
     => CanReadablePayloadCas tbl
     => ToJSON t
     => FromJSON t
-    => ShouldValidateSpec
-    -> Bool
+    => Bool
     -> ChainwebVersion
     -> [(NetworkId, P2P.PeerDb)]
     -> ResourceT IO (TestClientEnv t tbl)
-withPeerDbsServer shouldValidateSpec tls v peerDbs =
-    clientEnvWithChainwebTestServer shouldValidateSpec tls v
+withPeerDbsServer tls v peerDbs =
+    clientEnvWithChainwebTestServer tls v
         emptyChainwebServerDbs
             { _chainwebServerPeerDbs = peerDbs
             }
@@ -766,14 +754,13 @@ withPayloadServer
     => CanReadablePayloadCas tbl
     => ToJSON t
     => FromJSON t
-    => ShouldValidateSpec
-    -> Bool
+    => Bool
     -> ChainwebVersion
     -> CutDb tbl
     -> [(ChainId, PayloadDb tbl)]
     -> ResourceT IO (TestClientEnv t tbl)
-withPayloadServer shouldValidateSpec tls v cutDb payloadDbs =
-    clientEnvWithChainwebTestServer shouldValidateSpec tls v
+withPayloadServer tls v cutDb payloadDbs =
+    clientEnvWithChainwebTestServer tls v
         emptyChainwebServerDbs
             { _chainwebServerPayloadDbs = payloadDbs
             , _chainwebServerCutDb = Just cutDb
@@ -784,14 +771,13 @@ withBlockHeaderDbsServer
     => CanReadablePayloadCas tbl
     => ToJSON t
     => FromJSON t
-    => ShouldValidateSpec
-    -> Bool
+    => Bool
     -> ChainwebVersion
     -> [(ChainId, BlockHeaderDb)]
     -> [(ChainId, MempoolBackend t)]
     -> ResourceT IO (TestClientEnv t tbl)
-withBlockHeaderDbsServer shouldValidateSpec tls v chainDbs mempools =
-    clientEnvWithChainwebTestServer shouldValidateSpec tls v
+withBlockHeaderDbsServer tls v chainDbs mempools =
+    clientEnvWithChainwebTestServer tls v
         emptyChainwebServerDbs
             { _chainwebServerBlockHeaderDbs = chainDbs
             , _chainwebServerMempools = mempools

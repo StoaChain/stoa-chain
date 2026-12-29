@@ -4,13 +4,13 @@ version: 0.1.0.0
 synopsis: Key Value Storage for Chainweb
 description:
     Various tools for key value stores used in
-    chainweb (https://github.com/kadena-io/chainweb-node
-homepage: https://github.com/kadena-io/chainweb-storage
-bug-reports: https://github.com/kadena-io/chainweb-storage/issues
+    chainweb (https://github.com/StoaChain/stoa-chain)
+homepage: https://github.com/StoaChain/stoa-chain
+bug-reports: https://github.com/StoaChain/stoa-chain/issues
 license: BSD-3-Clause
 license-file: LICENSE
 author: Lars Kuhtz
-maintainer: lars@kadena.io
+maintainer: StoaChain
 copyright: Copyright (c) 2024, Kadena LLC
 category: Data
 tested-with:
@@ -20,7 +20,8 @@ tested-with:
 
 source-repository head
     type: git
-    location: https://github.com/kadena-io/chainweb-storage.git
+    location: https://github.com/StoaChain/stoa-chain.git
+    subdir: libs/chainweb-storage
 
 library
     hs-source-dirs: src

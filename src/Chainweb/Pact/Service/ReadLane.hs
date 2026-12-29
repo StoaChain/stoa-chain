@@ -293,7 +293,7 @@ withReadLane logger v cid bhdb pdb dbFile config blockWork inner
     openReader :: Int -> IO (Reader logger tbl)
     openReader i = do
         conn <- openReadOnlySQLiteConnection dbFile
-        lock <- newMVar (emptyDbCache (_pactModuleCacheLimit config))
+        lock <- newMVar emptyDbCache
             `onException` closeReadOnlySQLiteConnection conn
         let readerLogger = addLabel ("read-lane-reader", sshow i) envLogger
             cp = Checkpointer

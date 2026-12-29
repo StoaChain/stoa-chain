@@ -163,7 +163,7 @@ withPactService
     -> PactServiceM logger tbl a
     -> IO (T2 a PactServiceState)
 withPactService ver cid chainwebLogger txFailuresCounter bhDb pdb sqlenv config act = do
-    Checkpointer.withCheckpointerResources checkpointerLogger (_pactModuleCacheLimit config) sqlenv (_pactPersistIntraBlockWrites config) ver cid $ \checkpointer -> do
+    Checkpointer.withCheckpointerResources checkpointerLogger sqlenv (_pactPersistIntraBlockWrites config) ver cid $ \checkpointer -> do
         let !pse = mkPactServiceEnv ver chainwebLogger txFailuresCounter bhDb pdb config checkpointer
             !pst = PactServiceState
 
@@ -222,7 +222,6 @@ mkPactServiceEnv ver chainwebLogger txFailuresCounter bhDb pdb config checkpoint
     , _psCheckpointer = checkpointer
     , _psPdb = pdb
     , _psBlockHeaderDb = bhDb
-    , _psMinerRewards = readRewards
     , _psReorgLimit = _pactReorgLimit config
     , _psPreInsertCheckTimeout = _pactPreInsertCheckTimeout config
     , _psOnFatalError = defaultOnFatalError (logFunctionText chainwebLogger)

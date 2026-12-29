@@ -266,7 +266,6 @@ chainweb-node \
   --initial-block-height-limit <LOW> \
   --fast-forward-block-height-limit <HIGH> \
   --log-level info \
-  --disable-pow                                            # inert on replay; harmless (MEMORY)
   +RTS -N -H1G -A64M -RTS \
   > /srv/stoa-profile-snapshot/replay.jsonl 2>&1
 # Method C: add +RTS -p ; Method D: add +RTS -l

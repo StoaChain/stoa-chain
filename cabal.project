@@ -119,12 +119,6 @@ source-repository-package
     tag: 96bff6b35b2a2b6bf63f9d19b536f0c61102be36
     --sha256: 0czl48hhlk8fl63jprg719x3ngrinhj6xs5rqm9cfzpcygp4wz4q
 
-source-repository-package
-    type: git
-    location: https://github.com/kda-community/wai-middleware-validation.git
-    tag: 65ea176c9ba5717dd8c208219e40095a3bf27466
-    --sha256: 04dqqkgqj4ydxn6xwxf852r1snzdwrz19iz5by6vpkyr2v691qvs
-
 -- Required for backward compatibility:
 
 -- ixset-typed add difference operator (https://github.com/well-typed/ixset-typed/pull/24)
@@ -186,8 +180,9 @@ allow-newer: *:transformers
 -- verifier value layer (Chainweb.VerifierPlugin.Legacy.Values) needs it.
 allow-newer: trifecta:*
 
--- wai-middleware-validation dependencies
-
+-- These were added for wai-middleware-validation, which is no longer a
+-- dependency. Remove them once a build with the release freeze shows that
+-- nothing else needs them.
 allow-newer: these:*
 allow-newer: regex-base:*
 allow-newer: regex-tdfa:*

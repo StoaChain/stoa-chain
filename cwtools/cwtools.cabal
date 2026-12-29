@@ -4,14 +4,14 @@ name:         cwtools
 version:      2.32.0
 synopsis:     A collection of various tools for Chainweb users and developers.
 description:  A collection of various tools for Chainweb users and developers.
-homepage:     https://github.com/kadena-io/chainweb
-bug-reports:  https://github.com/kadena-io/chainweb/issues
+homepage:     https://github.com/StoaChain/stoa-chain
+bug-reports:  https://github.com/StoaChain/stoa-chain/issues
 license:      BSD-3-Clause
 license-file: LICENSE
 author:       Chainweb Dev Team
-maintainer:   chainweb-dev@kadena.io
+maintainer:   StoaChain
 copyright:    Copyright (C) 2018 - 2024 Kadena LLC
-category:     Blockchain, Currency, Bitcoin, Kadena
+category:     Blockchain, Currency
 build-type:   Simple
 
 tested-with:
@@ -24,7 +24,8 @@ extra-source-files:
 
 source-repository head
     type: git
-    location: https://github.com/kadena-io/chainweb-node.git
+    location: https://github.com/StoaChain/stoa-chain.git
+    subdir: cwtools
 
 flag ed25519
     description:
