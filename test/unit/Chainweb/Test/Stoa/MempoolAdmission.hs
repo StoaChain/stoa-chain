@@ -26,6 +26,10 @@
 --   public key. Block validation does not check that, so this is admission
 --   policy only: a node applies it from the moment it runs, without a fork.
 --
+-- * The mempool refuses code without a Pact expression (empty, blank, only
+--   comments) at every height, also below 'StoaAuditFix', from which block
+--   validation refuses it too.
+--
 -- * The gas settings of the node configuration, the minimum gas price
 --   (@minGasPrice@, @--min-gas-price@) and the block gas limit
 --   (@gasLimitOfBlock@, @--block-gas-limit@), are not misread when they are
@@ -42,6 +46,7 @@ module Chainweb.Test.Stoa.MempoolAdmission
 
 import Chainweb.BlockHeader (Nonce(..), ParentHeader(..), genesisBlockHeader)
 import Chainweb.BlockHeaderDB.Internal (unsafeInsertBlockHeaderDb)
+import Chainweb.BlockHeight (BlockHeight(..))
 import Chainweb.Chainweb (validatingMempoolConfig)
 import Chainweb.Chainweb.Configuration
     (ChainwebConfiguration(..), defaultChainwebConfiguration, pChainwebConfiguration)
@@ -51,23 +56,26 @@ import Chainweb.Mempool.Consensus (MempoolConsensus(..), processFork', reintroLo
 import Chainweb.Mempool.InMem (startInMemoryMempoolTest, withInMemoryMempool)
 import Chainweb.Mempool.InMemTypes (InMemConfig(..))
 import Chainweb.Mempool.Mempool
+import Chainweb.Pact.Service.BlockValidation (pactPreInsertCheck)
 import Chainweb.Pact.Service.PactInProcApi (pactMemPoolAccess)
 import Chainweb.Pact.Types (MemPoolAccess(..))
 import Chainweb.Pact5.Transaction qualified as Pact5
 import Chainweb.Storage.Table.RocksDB (RocksDb)
 import Chainweb.Test.Pact5.CmdBuilder
-import Chainweb.Test.Pact5.RemotePactTest (_FailureResponse, mkFixture, send, textContains)
-import Chainweb.Test.TestVersions (pact5InstantCpmTestVersion)
+import Chainweb.Test.Pact5.CutFixture qualified as CutFixture
+import Chainweb.Test.Pact5.RemotePactTest (Fixture(..), _FailureResponse, mkFixture, send, textContains)
+import Chainweb.Test.TestVersions (auditFixTransitionCpmTestVersion, pact5InstantCpmTestVersion)
 import Chainweb.Test.Utils (golden, toyChainId, withToyDB)
 import Chainweb.Test.Utils.BlockHeader (testBlockHeader)
 import Chainweb.Time
 import Chainweb.Utils (T2(..), codecEncode, sshow, toText)
 import Chainweb.Version
+import Chainweb.Version.Guards (stoaAuditFix)
 import Chainweb.WebPactExecutionService (PactExecutionService(..), emptyPactExecutionService)
 
 import Control.Concurrent.MVar (newEmptyMVar, newMVar)
 import Control.Exception (evaluate)
-import Control.Lens (set, (&), (?~))
+import Control.Lens (set, (&), (?~), (^?!))
 import Control.Monad (forM_, void)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Resource (runResourceT)
@@ -123,6 +131,11 @@ tests rdb = testGroup "Chainweb.Test.Stoa.MempoolAdmission"
     , testGroup "a signer whose address is not its public key"
         [ signerAddressCheckTest
         , signerAddressSendTest rdb
+        ]
+    , testGroup "code without a Pact expression"
+        [ emptyCodeCheckTest
+        , emptyCodeInsertTest
+        , emptyCodeSendTest rdb
         ]
     , minGasPriceGolden
     , blockGasLimitGolden
@@ -525,6 +538,79 @@ signerAddressSendTest rdb = testCase "/send refuses it with 400 and the reason, 
                     ]
             admitted <- signerTx "no-address" webAuthn
             send fx v chain0 [admitted]
+
+-- -------------------------------------------------------------------------- --
+-- Code without a Pact expression
+
+-- | An @exec@ with the given code, paid by sender00.
+codeTx :: ChainwebVersion -> T.Text -> IO (Command T.Text)
+codeTx cv code = buildTextCmd cv
+    $ set cbNonce (Just ("code-" <> code))
+    $ set cbRPC (mkExec' code)
+    $ defaultCmd chain0
+
+-- | The node's pure pre-insert check ('validatingMempoolConfig') refuses code
+-- without a Pact expression, on a version without 'StoaAuditFix', so below the
+-- fork, where block validation still accepts such code. Code with an
+-- expression passes, and so does code that does not parse: the later checks
+-- refuse that with the parse error.
+emptyCodeCheckTest :: TestTree
+emptyCodeCheckTest = testCase "the node's pre-insert check refuses code without a Pact expression, below the fork" $ do
+    assertBool "the version never reaches StoaAuditFix" (not (stoaAuditFix v chain0 (BlockHeight 10_000_000)))
+    pex <- newEmptyMVar
+    let check = _inmemPreInsertPureChecks (validatingMempoolConfig chain0 v 150_000 0.00001 pex)
+        verdict code = do
+            tx <- codeTx v code
+                >>= either (assertFailure . ("unparsedCommand: " <>)) pure . Pact5.unparsedCommand
+            pure (either Just (const Nothing) (check tx))
+    forM_ emptyCodes $ \code ->
+        verdict code >>= assertEqual (show code) (Just InsertErrorEmptyCode)
+    forM_ otherCodes $ \code ->
+        verdict code >>= assertEqual (show code) Nothing
+  where
+    emptyCodes = ["", "   ", ";; a comment and nothing else", "\n\t ;; one\n ; two\n"]
+    otherCodes = ["1", ";; a comment\n(+ 1 2)", "  \"; not a comment\"", "(+ 1"]
+
+-- | Gossip ('CheckedInsert', how the transactions of a peer come in) and the
+-- reintroduction after a fork ('PureCheckedInsert') refuse code without a
+-- Pact expression too, below the fork: both run the node's pre-insert check.
+-- Code with an expression, otherwise the same, is admitted both ways.
+emptyCodeInsertTest :: TestTree
+emptyCodeInsertTest = testCase "gossip and reintroduction refuse code without a Pact expression too, below the fork" $
+    withPactMempoolChecking (\txs -> pure (Nothing <$ txs)) $ \mp ->
+        forM_ [CheckedInsert, PureCheckedInsert] $ \how -> do
+            let build nonce code = buildCwCmdNoParse v
+                    $ set cbNonce (Just (sshow how <> "-" <> nonce))
+                    $ set cbRPC (mkExec' code)
+                    $ defaultCmd chain0
+            noCode <- build "empty" ""
+            commentOnly <- build "comment" ";; a comment and nothing else"
+            withExpression <- build "expression" "1"
+            mempoolInsert mp how (V.fromList [noCode, commentOnly, withExpression])
+            isPending mp [noCode, commentOnly, withExpression]
+                >>= assertEqual (show how) [False, False, True]
+
+-- | @/send@ below the 'StoaAuditFix' height, on the version that reaches it
+-- at 20: code without a Pact expression is refused with 400 and the reason,
+-- although block validation still accepts it there, as the Pact service's own
+-- admission check (the fork's rule) shows.
+emptyCodeSendTest :: RocksDb -> TestTree
+emptyCodeSendTest rdb = testCase "/send refuses code without a Pact expression below the fork height, with 400 and the reason" $
+    runResourceT $ do
+        fx <- mkFixture vt rdb
+        liftIO $ do
+            cmd <- codeTx vt ";; nothing but a comment"
+            tx <- either (assertFailure . ("unparsedCommand: " <>)) pure (Pact5.unparsedCommand cmd)
+            let pactQueue = _cutFixture fx ^?! CutFixture.fixturePactQueues . atChain chain0
+            pactPreInsertCheck (V.singleton tx) pactQueue
+                >>= assertEqual "the fork's rule, below the height" [Nothing] . V.toList
+            send fx vt chain0 [cmd]
+                & P.throws ? P.match _FailureResponse ? P.checkAll
+                    [ P.fun responseStatusCode ? P.equals badRequest400
+                    , P.fun responseBody ? textContains "failed with: Transaction code is empty"
+                    ]
+  where
+    vt = auditFixTransitionCpmTestVersion petersenChainGraph
 
 -- -------------------------------------------------------------------------- --
 -- The gas settings in the node configuration
