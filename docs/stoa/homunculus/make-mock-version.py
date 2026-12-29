@@ -81,6 +81,13 @@ The override is refused unless it is provably safe for the clone:
   * only explicit `ForkAtBlockHeight` entries (or a typed-hole height) can be
     moved -- never `ForkAtGenesis`, `ForkNever`, or a fork that is only
     defaulted by a `_ ->` wildcard;
+  * the height may be written in the fork line (`ForkAtBlockHeight $
+    BlockHeight 880_000`) or in a top-level binding of this file that the fork
+    line names (`ForkAtBlockHeight stoaAuditFixHeight` with
+    `stoaAuditFixHeight = BlockHeight _H_AUDIT`, the 3.3.0 shape since the
+    verifier rule shares the height). The binding is what moves, so every use
+    of the name moves with it; those uses are listed in the output. A binding
+    that two forks name is refused as ambiguous;
   * every code occurrence of the fork's height token moves with it (the fork
     line and, for example, a gas-model rule keyed to the same literal height),
     so one height still drives the whole bundle. A numeric height that another
@@ -150,6 +157,10 @@ HEIGHT_RULE_RE = re.compile(
     r"^AllChains\s*\(\s*ForkAtBlockHeight\s*(?:\$\s*|\(\s*)BlockHeight\s+"
     + HEIGHT_TOKEN + r"\s*\)?\s*\)$"
 )
+# A fork line that names a top-level binding: `AllChains (ForkAtBlockHeight h)`.
+NAMED_RULE_RE = re.compile(
+    r"^AllChains\s*\(\s*ForkAtBlockHeight\s+(?P<name>[a-z][A-Za-z0-9_']*)\s*\)$"
+)
 # Any `BlockHeight <tok>` in code, wherever it is (fork table, gas model, ...).
 BLOCKHEIGHT_RE = re.compile(r"\bBlockHeight\s+" + HEIGHT_TOKEN + r"(?![0-9A-Za-z_'])")
 HOLE_RE = re.compile(r"^_[A-Za-z]")
@@ -185,6 +196,14 @@ class ForkEntry:
     lineno: int                 # 0-based line of the alternative
     kind: str                   # genesis | never | height | hole | other
     tok: str | None = None      # the height token as written, for height/hole
+    name: str | None = None     # the top-level binding the fork line names, if any
+    binding_lineno: int | None = None   # 0-based line of `name = BlockHeight tok`
+    why: str | None = None      # why a named entry could not be resolved
+
+    @property
+    def height_lineno(self) -> int:
+        """The line that holds the height token."""
+        return self.binding_lineno if self.binding_lineno is not None else self.lineno
 
     @property
     def height(self) -> int | None:
@@ -200,21 +219,60 @@ class ForkTable:
         out = []
         for e in self.entries.values():
             if e.kind in ("height", "hole"):
-                out.append(f"{e.ctor} = {e.tok}")
+                out.append(f"{e.ctor} = {e.tok}" + (f" (via {e.name})" if e.name else ""))
         return out
 
 
-def classify(rule: str) -> tuple[str, str | None]:
+def classify(rule: str) -> tuple[str, str | None, str | None]:
+    """(kind, height token, binding name). A named rule comes back as kind
+    "named" and is resolved against the file by `parse_fork_table`."""
     r = rule.strip()
     if r == "AllChains ForkAtGenesis":
-        return "genesis", None
+        return "genesis", None, None
     if r == "AllChains ForkNever":
-        return "never", None
+        return "never", None, None
     m = HEIGHT_RULE_RE.match(r)
     if m:
         tok = m.group("tok")
-        return ("hole" if HOLE_RE.match(tok) else "height"), tok
-    return "other", None
+        return ("hole" if HOLE_RE.match(tok) else "height"), tok, None
+    m = NAMED_RULE_RE.match(r)
+    if m:
+        return "named", None, m.group("name")
+    return "other", None, None
+
+
+def resolve_binding(lines: list[str], e: ForkEntry) -> None:
+    """Resolve a named fork line against its top-level binding, in place."""
+    assert e.name is not None
+    rhs_re = re.compile(rf"^{re.escape(e.name)}\s*=\s*(?P<rhs>.*?)\s*$")
+    height_re = re.compile(rf"^BlockHeight\s+{HEIGHT_TOKEN}$")
+    hits = [(i, m.group("rhs")) for i, line in enumerate(lines)
+            if (m := rhs_re.match(line))]
+    e.kind, e.tok = "other", None
+    if len(hits) != 1:
+        e.why = (f"`{e.name}` has {len(hits)} top-level bindings in this file "
+                 f"(expected exactly one `{e.name} = BlockHeight <height>`)")
+        return
+    i, rhs = hits[0]
+    m = height_re.match(rhs)
+    if not m:
+        e.why = (f"`{e.name}` is bound to `{rhs}` (line {i + 1}); only "
+                 f"`{e.name} = BlockHeight <literal or typed hole>` can be retargeted")
+        return
+    e.tok, e.binding_lineno = m.group("tok"), i
+    e.kind = "hole" if HOLE_RE.match(e.tok) else "height"
+
+
+def binding_uses(lines: list[str], e: ForkEntry) -> list[tuple[int, str]]:
+    """Code lines, other than the fork line, the binding and its signature,
+    that use a named height: they move with the fork."""
+    if e.name is None:
+        return []
+    use_re = re.compile(rf"(?<![A-Za-z0-9_']){re.escape(e.name)}(?![A-Za-z0-9_'])")
+    sig_re = re.compile(rf"^{re.escape(e.name)}\s*::")
+    return [(i, line) for i, line in enumerate(lines)
+            if i not in (e.lineno, e.binding_lineno) and not is_comment(line)
+            and not sig_re.match(line) and use_re.search(line)]
 
 
 def parse_fork_table(text: str) -> ForkTable:
@@ -246,16 +304,19 @@ def parse_fork_table(text: str) -> ForkTable:
                 continue
             if ctor in entries:
                 fail(f"fork {ctor} is listed twice in the fork table")
-            kind, tok = classify(rule)
-            last = entries[ctor] = ForkEntry(ctor, rule, i, kind, tok)
+            kind, tok, name = classify(rule)
+            last = entries[ctor] = ForkEntry(ctor, rule, i, kind, tok, name)
         elif last is not None:
             # continuation of a multi-line rule; such a rule is never movable
             last.rule += " " + line.strip()
-            last.kind, last.tok = "other", None
+            last.kind, last.tok, last.name = "other", None, None
         else:
             fail(f"cannot parse fork-table line {i + 1}: {line.strip()!r}")
     if not entries and wildcard is None:
         fail("the fork table is empty")
+    for e in entries.values():
+        if e.kind == "named":
+            resolve_binding(lines, e)
     return ForkTable(entries, wildcard)
 
 
@@ -270,6 +331,8 @@ class Override:
     new: int
     new_tok: str
     rewritten: list[tuple[int, str, str]]   # (lineno, before, after)
+    binding: str | None = None              # the named height that moved, if any
+    follows: list[tuple[int, str]] | None = None   # code lines using that name
 
 
 def parse_fork_args(specs: list[str], clone_height: int | None) -> dict[str, int]:
@@ -315,7 +378,12 @@ def rewrite_fork_heights(text: str, wanted: dict[str, int],
             fail(f"{ctor} is not in the fork table")
         if e.kind not in ("height", "hole"):
             fail(f"{ctor} is `{e.rule}`; only a ForkAtBlockHeight entry or a typed-hole "
-                 f"height can be retargeted")
+                 f"height can be retargeted" + (f" ({e.why})" if e.why else ""))
+        if e.name is not None:
+            twins = [c for c, x in table.entries.items() if c != ctor and x.name == e.name]
+            if twins:
+                fail(f"{ctor}'s height binding `{e.name}` is also named by "
+                     f"{', '.join(twins)}: moving it would move those forks too")
         if new <= clone_height:
             fail(f"{ctor}={new} is not above the clone height {clone_height}: the "
                  f"cloned history would cross the fork and stop replaying")
@@ -344,9 +412,11 @@ def rewrite_fork_heights(text: str, wanted: dict[str, int],
             if new_line != line:
                 rewritten.append((i, line, new_line))
                 lines[i] = new_line
-        if not any(i == e.lineno for i, _, _ in rewritten):
-            fail(f"the {ctor} fork line itself was not rewritten -- refusing")
-        overrides.append(Override(ctor, e.tok or "", new, new_tok, rewritten))
+        if not any(i == e.height_lineno for i, _, _ in rewritten):
+            fail(f"the line holding {ctor}'s height (line {e.height_lineno + 1}) was not "
+                 f"rewritten -- refusing")
+        overrides.append(Override(ctor, e.tok or "", new, new_tok, rewritten,
+                                  e.name, binding_uses(lines, e)))
     return "\n".join(lines), overrides
 
 
@@ -500,6 +570,10 @@ def main() -> int:
                   f"{len(o.rewritten)} line(s))")
             for i, _, after in o.rewritten:
                 print(f"        line {i + 1}: {after.strip()}")
+            if o.binding:
+                print(f"        (the fork line names `{o.binding}`; these uses move with it:)")
+                for i, line in o.follows or []:
+                    print(f"        line {i + 1}: {line.strip()}")
     else:
         print("forks     : every height unchanged (no --fork given)")
     print(f"latest    : nodeLatestBehaviorHeight will read {latest} "
@@ -516,7 +590,9 @@ def main() -> int:
         "clone_height": args.clone_height,
         "fork_overrides": {o.ctor: {"from": o.old_tok, "to": o.new,
                                     "margin": o.new - (args.clone_height or 0),
-                                    "lines": [i + 1 for i, _, _ in o.rewritten]}
+                                    "lines": [i + 1 for i, _, _ in o.rewritten],
+                                    "binding": o.binding,
+                                    "moves_with_it": [i + 1 for i, _ in (o.follows or [])]}
                            for o in overrides},
         "latest_behavior_height": latest,
         "sha256": digest,

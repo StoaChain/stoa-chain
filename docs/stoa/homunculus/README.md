@@ -181,7 +181,12 @@ HOM_FORKS="StoaAuditFix=+150" homunculus.sh build      # after `clone`: M is rel
 Every code occurrence of the fork's height token moves with it (the fork line,
 and e.g. a gas rule keyed to the same literal), so one height still drives the
 whole bundle; a typed-hole height (`_H_AUDIT`, the not-yet-chosen mainnet
-height) is filled the same way. `build` records the override in the clone
+height) is filled the same way. The height may also live in a top-level binding
+that the fork line names (`StoaAuditFix -> AllChains (ForkAtBlockHeight
+stoaAuditFixHeight)` with `stoaAuditFixHeight = BlockHeight _H_AUDIT`, the
+3.3.0 shape, because the verifier-set rule shares it): then the binding is what
+moves, and every other use of the name moves with it and is listed in the
+output and the record. A binding two forks name is refused. `build` records the override in the clone
 manifest (`fork_override`, `latest_behavior`) and in the image labels, `up`
 refuses an image built for a different clone, and after start the node's
 `/info` `nodeLatestBehaviorHeight` must equal the recorded value — the compiled
