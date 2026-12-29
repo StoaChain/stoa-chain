@@ -86,6 +86,7 @@ import GHC.Stack
 
 import Numeric.Natural
 
+import qualified Pact.Core.ChainData as Pact5 (ChainId(..))
 import qualified Pact.JSON.Encode as J
 import Pact.Types.Command
 import Pact.Types.PactValue
@@ -130,6 +131,7 @@ import Chainweb.Miner.Config
 import Chainweb.Miner.Pact
 import Chainweb.Pact.KeySet (KeySet, PublicKeyText(..), mkKeySet)
 import Chainweb.NodeVersion
+import qualified Chainweb.Pact.RestAPI.Command as Wire
 import Chainweb.Pact.RestAPI.SPV
 import Chainweb.Pact.Types
 import Chainweb.Payload
@@ -902,6 +904,12 @@ instance Arbitrary EventPactValue where
 
 instance Arbitrary SpvAlgorithm where
     arbitrary = elements [SpvSHA512t_256, SpvKeccak_256]
+
+instance Arbitrary Wire.RequestKey where
+    arbitrary = Wire.RequestKey . Wire.Hash . BS.toShort . B.pack <$> vectorOf 32 arbitrary
+
+instance Arbitrary Pact5.ChainId where
+    arbitrary = Pact5.ChainId <$> arbitrary
 
 instance Arbitrary SpvSubjectIdentifier where
     arbitrary = SpvSubjectIdentifier <$> arbitrary <*> arbitrary <*> arbitrary

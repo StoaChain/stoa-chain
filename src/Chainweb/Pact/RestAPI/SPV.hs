@@ -27,12 +27,12 @@ import GHC.Generics
 
 import Numeric.Natural
 
-import Pact.Types.Command
 import Pact.JSON.Legacy.Value
 
 -- internal modules
 
 import Chainweb.ChainId
+import Chainweb.Pact.RestAPI.Command (RequestKey)
 
 -- -------------------------------------------------------------------------- --
 -- SPV Algorithm

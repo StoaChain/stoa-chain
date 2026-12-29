@@ -88,6 +88,7 @@ import Test.Tasty.HUnit (testCaseSteps, testCase, assertFailure)
 
 import Pact.Core.Capabilities
 import Pact.Core.ChainData (TxCreationTime(..))
+import Pact.Core.ChainData qualified as Pact5 (ChainId(..))
 import Pact.Core.Command.Crypto (signEd25519, exportEd25519Signature, importEd25519KeyPair, PrivateKeyBS (..))
 import Pact.Core.Command.RPC (ContMsg (..))
 import Pact.Core.Command.Server qualified as Pact5
@@ -100,14 +101,13 @@ import Pact.Core.Hash
 import Pact.Core.Names
 import Pact.Core.PactValue
 import Pact.Core.SPV
-import Pact.Types.API qualified as Pact4
-import Pact.Types.ChainId qualified as Pact4
 
 import Chainweb.ChainId
 import Chainweb.CutDB.RestAPI.Server (someCutGetServer)
 import Chainweb.Graph (petersenChainGraph, singletonChainGraph, twentyChainGraph)
 import Chainweb.Mempool.Mempool (TransactionHash (..))
 import Chainweb.Pact.RestAPI.Client
+import Chainweb.Pact.RestAPI.Command qualified as Wire
 import Chainweb.Pact.RestAPI.Server
 import Chainweb.Pact.Types
 import Chainweb.RestAPI.Utils (someServerApplication)
@@ -1368,13 +1368,13 @@ send :: (HasCallStack, HasFixture fx)
     -> IO ()
 send fx v cid cmds = do
     let commands = NE.fromList $ toListOf each cmds
-    let batch = Pact4.SubmitBatch (fmap toPact4Command commands)
+    let batch = Wire.SubmitBatch (fmap Wire.fromPact5Command commands)
     clientEnv <- _serviceClientEnv <$> remotePactTestFixture fx
     sendResult <- runClientM (pactSendApiClient v cid batch) clientEnv
     case sendResult of
         Left e -> do
             throwM (ClientException callStack e)
-        Right (Pact4.RequestKeys (fmap toPact5RequestKey -> response)) -> do
+        Right (RequestKeys response) -> do
             -- the returned request keys should always be exactly the hashes
             -- of the commands
             response & P.equals (cmdToRequestKey <$> commands)
@@ -1392,7 +1392,7 @@ local fx v cid preflight sigVerify depth cmd = do
     -- send a single local request and return the result
     --
     clientEnv <- _serviceClientEnv <$> remotePactTestFixture fx
-    r <- runClientM (pactLocalWithQueryApiClient v cid preflight sigVerify depth (toPact4Command cmd)) clientEnv
+    r <- runClientM (pactLocalWithQueryApiClient v cid preflight sigVerify depth (Wire.fromPact5Command cmd)) clientEnv
     either (throwM . ClientException callStack) return r
 
 spvTxOutProof :: (HasCallStack, HasFixture fx)
@@ -1404,9 +1404,9 @@ spvTxOutProof :: (HasCallStack, HasFixture fx)
     -> IO TransactionOutputProofB64
 spvTxOutProof fx v trgChain srcChain reqKey = do
     clientEnv <- _serviceClientEnv <$> remotePactTestFixture fx
-    let pact4TrgChain = Pact4.ChainId $ toText trgChain
-    let pact4ReqKey = toPact4RequestKey reqKey
-    r <- runClientM (pactSpvApiClient v srcChain (SpvRequest pact4ReqKey pact4TrgChain)) clientEnv
+    let pactTrgChain = Pact5.ChainId $ toText trgChain
+    let wireReqKey = Wire.fromPact5RequestKey reqKey
+    r <- runClientM (pactSpvApiClient v srcChain (SpvRequest wireReqKey pactTrgChain)) clientEnv
     either (throwM . ClientException callStack) return r
 
 pactDeadBeef :: RequestKey

@@ -23,7 +23,7 @@ module Chainweb.Miner.RestAPI
 
 import Data.Proxy (Proxy(..))
 
-import Pact.Utils.Servant
+import Pact.Core.Command.Server.Servant (PactJson)
 
 import Servant.API
 

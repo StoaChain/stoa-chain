@@ -98,6 +98,7 @@ import Chainweb.Logger
 import Chainweb.Mempool.Mempool
     (InsertError(..), InsertType(..), MempoolBackend(..), TransactionHash(..), pact5RequestKeyToTransactionHash)
 import Chainweb.Pact.RestAPI
+import Chainweb.Pact.RestAPI.Command
 import Chainweb.Pact.RestAPI.EthSpv
 import Chainweb.Pact.RestAPI.SPV
 import Chainweb.Pact.Types
@@ -117,11 +118,13 @@ import Chainweb.Version
 import Chainweb.WebPactExecutionService
 
 import qualified Pact.JSON.Encode as J
-import qualified Pact.Types.API as Pact4
-import qualified Pact.Types.ChainId as Pact4
-import qualified Pact.Types.Command as Pact4
-import qualified Pact.Types.Hash as Pact4
 
+-- Pact 4 is only used to hand a request key to the SPV proof functions (see
+-- 'spv2Handler'), which still take Pact 4's 'Pact4.RequestKey'.
+import qualified Pact.Types.Command as Pact4 (RequestKey(..))
+import qualified Pact.Types.Hash as Pact4 (Hash(..))
+
+import qualified Pact.Core.ChainData as Pact5 (ChainId(..))
 import qualified Pact.Core.Command.Types as Pact5
 import qualified Pact.Core.Pretty as Pact5
 import qualified Chainweb.Pact5.Transaction as Pact5
@@ -212,10 +215,10 @@ somePactServers v =
     mconcat . fmap (somePactServer . uncurry (somePactServerData v))
 
 data PactCmdLog
-    = PactCmdLogSend (NonEmpty (Pact4.Command Text))
+    = PactCmdLogSend (NonEmpty (Command Text))
     | PactCmdLogPoll (NonEmpty Text)
     | PactCmdLogListen Text
-    | PactCmdLogLocal (Pact4.Command Text)
+    | PactCmdLogLocal (Command Text)
     | PactCmdLogSpv Text
     deriving (Show, Generic, NFData)
 
@@ -250,9 +253,9 @@ sendHandler
     :: Logger logger
     => logger
     -> MempoolBackend Pact5.UnparsedTransaction
-    -> Pact4.SubmitBatch
-    -> Handler Pact4.RequestKeys
-sendHandler logger mempool (Pact4.SubmitBatch cmds) = Handler $ do
+    -> SubmitBatch
+    -> Handler Pact5.RequestKeys
+sendHandler logger mempool (SubmitBatch cmds) = Handler $ do
     liftIO $ logg Info (PactCmdLogSend cmds)
     let cmdPayloads :: Either String (NonEmpty Pact5.UnparsedTransaction)
         cmdPayloads = traverse toPact5Unparsed cmds
@@ -262,7 +265,7 @@ sendHandler logger mempool (Pact4.SubmitBatch cmds) = Handler $ do
           -- If any of the txs in the batch fail validation, we reject them all.
           liftIO (mempoolInsertCheckVerbose mempool cmdsWithParsedPayloadsV) >>= checkResult
           liftIO (mempoolInsert mempool UncheckedInsert cmdsWithParsedPayloadsV)
-          return $! Pact4.RequestKeys $ NEL.map (Pact4.cmdToRequestKey . (() <$)) cmds
+          return $! Pact5.RequestKeys $ NEL.map (toPact5RequestKey . cmdToRequestKey) cmds
       Left err -> failWith $ "reading JSON for transaction failed: " <> T.pack err
   where
     failWith :: Text -> ExceptT ServerError IO a
@@ -375,7 +378,7 @@ localHandler
       -- ^ No sig verification flag
     -> Maybe RewindDepth
       -- ^ Rewind depth
-    -> Pact4.Command Text
+    -> Command Text
     -> Handler LocalResult
 localHandler logger pact preflight sigVerify rewindDepth cmd = do
     liftIO $ logg Info $ PactCmdLogLocal cmd
@@ -404,9 +407,9 @@ localHandler logger pact preflight sigVerify rewindDepth cmd = do
           -- down in the 'execLocal' code, 'noSigVerify' triggers a nop on
           -- checking again if 'preflight' is set.
           --
-          let payloadBS = encodeUtf8 (Pact4._cmdPayload cmd)
+          let payloadBS = encodeUtf8 (_cmdPayload cmd)
 
-          void $ Pact4.verifyHash @'Pact4.Blake2b_256 (Pact4._cmdHash cmd) payloadBS
+          void $ Pact5.verifyHash (toPact5Hash (_cmdHash cmd)) payloadBS
           toPact5Unparsed cmd
       | otherwise = toPact5Unparsed cmd
 
@@ -430,15 +433,15 @@ spvHandler
         -- Also contains the request key of of the cross-chain transfer
         -- tx request.
     -> Handler TransactionOutputProofB64
-spvHandler l cdb cid (SpvRequest rk (Pact4.ChainId ptid)) = do
+spvHandler l cdb cid (SpvRequest rk (Pact5.ChainId ptid)) = do
     validateRequestKey rk
 
     liftIO $! logg (sshow ph)
 
-    T2 bhe _bha <- liftIO (try $ _pactLookup pe cid Nothing (pure $ coerce $ Pact4.toUntypedHash ph)) >>= \case
+    T2 bhe _bha <- liftIO (try $ _pactLookup pe cid Nothing (pure $ coerce ph)) >>= \case
       Left (e :: PactException) ->
         toErr $ "Internal error: transaction hash lookup failed: " <> sshow e
-      Right v -> case HM.lookup (coerce $ Pact4.toUntypedHash ph) v of
+      Right v -> case HM.lookup (coerce ph) v of
         Nothing -> toErr $ "Transaction hash not found: " <> sshow ph
         Just t -> return t
 
@@ -461,8 +464,8 @@ spvHandler l cdb cid (SpvRequest rk (Pact4.ChainId ptid)) = do
     return $! b64 p
   where
     pe = _webPactExecutionService $ view CutDB.cutDbPactService cdb
-    ph = Pact4.fromUntypedHash $ Pact4.unRequestKey rk
-    ph5 = Pact5.Hash $ Pact4.unHash $ Pact4.unRequestKey rk
+    ph = unRequestKey rk
+    ph5 = toPact5Hash ph
     bdb = fromJuste $ preview (CutDB.cutDbBlockHeaderDb cid) cdb
     pdb = view CutDB.cutDbPayloadDb cdb
     b64 = TransactionOutputProofB64
@@ -524,7 +527,7 @@ spv2Handler l cdb cid r = case _spvSubjectIdType sid of
 
         let confDepth = fromMaybe (diameter (chainGraphAt cdb bhe)) $ _spv2ReqMinimalProofDepth r
 
-        liftIO (tryAllSynchronous $ f bdb pdb confDepth bha rk) >>= \case
+        liftIO (tryAllSynchronous $ f bdb pdb confDepth bha (toPact4RequestKey rk)) >>= \case
             Left e -> toErr $ "SPV proof creation failed:" <> sshow e
             Right q -> return q
 
@@ -532,7 +535,10 @@ spv2Handler l cdb cid r = case _spvSubjectIdType sid of
 
     rk = _spvSubjectIdReqKey sid
     pe = _webPactExecutionService $ view CutDB.cutDbPactService cdb
-    ph = Pact4.unRequestKey rk
+    ph = unRequestKey rk
+
+    -- the SPV proof functions still take Pact 4's request key; same bytes
+    toPact4RequestKey (RequestKey (Hash h)) = Pact4.RequestKey (Pact4.Hash h)
     bdb = fromJuste $ preview (CutDB.cutDbBlockHeaderDb cid) cdb
     pdb = view CutDB.cutDbPayloadDb cdb
 
@@ -705,15 +711,16 @@ barf e = maybe (throwError e) return
 
 -- TODO: all of the functions in this module can instead grab the current block height from consensus
 -- and pass it here to get a better estimate of what behavior is correct.
--- | Re-read a Pact-4 shaped request command as the Pact-5 mempool carrier.
+-- | Re-read a request command as the Pact-5 mempool carrier.
 --
--- The @\/send@ and @\/local@ endpoints still speak the Pact-4 request types
--- (that is a public REST surface), while the mempool and PactService now carry
--- Pact-5 commands. Re-encoding and decoding through JSON is the faithful
--- conversion: the @cmd@ payload text is carried over verbatim, so the command
--- hash still describes it, and Pact 5's decoder is what correctly classifies
--- each signature as ED25519 or WebAuthn.
-toPact5Unparsed :: Pact4.Command Text -> Either String Pact5.UnparsedTransaction
+-- The @\/send@ and @\/local@ endpoints still decode requests the way Pact 4
+-- did (that is a public REST surface, see "Chainweb.Pact.RestAPI.Command"),
+-- while the mempool and PactService carry Pact-5 commands. Re-encoding and
+-- decoding through JSON is the faithful conversion: the @cmd@ payload text is
+-- carried over verbatim, so the command hash still describes it, and Pact 5's
+-- decoder is what validates the hash and correctly classifies each signature
+-- as ED25519 or WebAuthn.
+toPact5Unparsed :: Command Text -> Either String Pact5.UnparsedTransaction
 toPact5Unparsed c =
     Pact5.unparsedCommand =<< Aeson.eitherDecodeStrict' (J.encodeStrict c)
 
@@ -731,12 +738,12 @@ validatePact5Command _v cmdText = case parsedCmd of
 
 -- | Validate the length of the request key's underlying hash.
 --
-validateRequestKey :: Pact4.RequestKey -> Handler ()
-validateRequestKey (Pact4.RequestKey h'@(Pact4.Hash h))
+validateRequestKey :: RequestKey -> Handler ()
+validateRequestKey (RequestKey h'@(Hash h))
     | keyLength == blakeHashLength = return ()
     | otherwise = throwError $ setErrText
         ( "Request Key "
-        <> Pact4.hashToText h'
+        <> hashToText h'
         <> " has incorrect hash of length "
         <> sshow keyLength
         ) err400
@@ -749,5 +756,5 @@ validateRequestKey (Pact4.RequestKey h'@(Pact4.Hash h))
     -- Blake2b_256 hash
     --
     blakeHashLength :: Int
-    blakeHashLength = Pact4.hashLength Pact4.Blake2b_256
+    blakeHashLength = Pact5.pactHashLength
 {-# INLINE validateRequestKey #-}

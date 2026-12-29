@@ -249,7 +249,8 @@ import qualified Pact.Core.Command.Types as Pact5
 import qualified Pact.Types.Runtime as Pact4
 import qualified Pact.JSON.Encode as J
 import Numeric.Natural
-import qualified Pact.Types.Command as Pact4
+import Chainweb.Pact.RestAPI.Command (RequestKey)
+import qualified Pact.Core.ChainData as Pact5 (ChainId(..))
 import qualified Data.List.NonEmpty as NE
 import Control.Concurrent.STM
 import Chainweb.Payload
@@ -1030,15 +1031,20 @@ data SyncToBlockReq = SyncToBlockReq
     }
 instance Show SyncToBlockReq where show SyncToBlockReq{..} = show _syncToBlockHeader
 
+-- | The body of a @\/spv@ request. Its JSON is the one it had with the Pact 4
+-- types: the request key decodes as Pact 4 decoded it (see
+-- "Chainweb.Pact.RestAPI.Command"), and the target chain id is the bare
+-- chain id text, which is how Pact 4's chain id newtype encoded and decoded.
+--
 data SpvRequest = SpvRequest
-    { _spvRequestKey :: !Pact4.RequestKey
-    , _spvTargetChainId :: !Pact4.ChainId
+    { _spvRequestKey :: !RequestKey
+    , _spvTargetChainId :: !Pact5.ChainId
     } deriving (Eq, Show, Generic)
 
 instance J.Encode SpvRequest where
   build r = J.object
     [ "requestKey" J..= _spvRequestKey r
-    , "targetChainId" J..= _spvTargetChainId r
+    , "targetChainId" J..= Pact5._chainId (_spvTargetChainId r)
     ]
   {-# INLINE build #-}
 
@@ -1046,7 +1052,7 @@ instance J.Encode SpvRequest where
 instance FromJSON SpvRequest where
   parseJSON = withObject "SpvRequest" $ \o -> SpvRequest
     <$> o .: "requestKey"
-    <*> o .: "targetChainId"
+    <*> (Pact5.ChainId <$> o .: "targetChainId")
   {-# INLINE parseJSON #-}
 
 newtype TransactionOutputProofB64 = TransactionOutputProofB64 Text

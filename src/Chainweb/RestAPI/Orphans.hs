@@ -58,7 +58,6 @@ import Chainweb.Pact.Types
 import P2P.Peer
 
 import Pact.Parse (ParsedInteger(..))
-import Pact.Server.API ()
 import Pact.Types.Gas (GasLimit(..))
 
 -- -------------------------------------------------------------------------- --

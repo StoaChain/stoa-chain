@@ -34,22 +34,21 @@ module Chainweb.Pact.RestAPI.Client
 
 import qualified Data.Text as T
 
-import Pact.Types.API
-import Pact.Types.Command
-import Pact.Types.Hash
-
 import Servant.Client
 
 -- internal modules
 
 import Chainweb.ChainId
 import Chainweb.Pact.RestAPI
+import Chainweb.Pact.RestAPI.Command
 import Chainweb.Pact.RestAPI.EthSpv
 import Chainweb.Pact.RestAPI.SPV
 import Chainweb.Pact.Types
 import Chainweb.SPV.PayloadProof
 import Chainweb.Version
 import qualified Pact.Core.Command.Server as Pact5
+import qualified Pact.Core.Command.Types as Pact5
+import qualified Pact.Core.Errors as Pact5
 
 -- -------------------------------------------------------------------------- --
 -- Pact Spv Transaction Output Proof Client
@@ -139,14 +138,14 @@ pactLocalApiClient_
     . KnownChainwebVersionSymbol v
     => KnownChainIdSymbol c
     => Command T.Text
-    -> ClientM (CommandResult Hash)
+    -> ClientM (Pact5.CommandResult Pact5.Hash Pact5.PactOnChainError)
 pactLocalApiClient_ = client (pactLocalApi @v @c)
 
 pactLocalApiClient
     :: ChainwebVersion
     -> ChainId
     -> Command T.Text
-    -> ClientM (CommandResult Hash)
+    -> ClientM (Pact5.CommandResult Pact5.Hash Pact5.PactOnChainError)
 pactLocalApiClient
     (FromSingChainwebVersion (SChainwebVersion :: Sing v))
     (FromSingChainId (SChainId :: Sing c))
@@ -205,14 +204,14 @@ pactSendApiClient_
     . KnownChainwebVersionSymbol v
     => KnownChainIdSymbol c
     => SubmitBatch
-    -> ClientM RequestKeys
+    -> ClientM Pact5.RequestKeys
 pactSendApiClient_ = client (pactSendApi @v @c)
 
 pactSendApiClient
     :: ChainwebVersion
     -> ChainId
     -> SubmitBatch
-    -> ClientM RequestKeys
+    -> ClientM Pact5.RequestKeys
 pactSendApiClient
     (FromSingChainwebVersion (SChainwebVersion :: Sing v))
     (FromSingChainId (SChainId :: Sing c))

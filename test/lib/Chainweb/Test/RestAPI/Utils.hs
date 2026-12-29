@@ -48,6 +48,7 @@ import Chainweb.ChainId
 import Chainweb.Cut.CutHashes (_cutHashes, _bhwhHeight)
 import Chainweb.CutDB.RestAPI.Client
 import Chainweb.Pact.RestAPI.Client
+import Chainweb.Pact.RestAPI.Command
 import Chainweb.Pact.RestAPI.EthSpv
 import Chainweb.Pact.Types
 import Chainweb.Version
@@ -56,12 +57,8 @@ import Chainweb.Test.Utils
 -- internal pact modules
 
 import qualified Pact.JSON.Encode as J
-import Pact.Types.API
-import Pact.Types.Command
-import Pact.Types.Hash
 import qualified Pact.Core.Command.Server as Pact5
 import qualified Pact.Core.Command.Types as Pact5
-import qualified Pact.Types.API as Pact4
 import qualified Data.Aeson as Aeson
 import qualified Data.Text.Lazy.Encoding as TL
 import qualified Data.Text.Lazy as TL
@@ -133,21 +130,21 @@ local
     -> ChainId
     -> ClientEnv
     -> Command Text
-    -> IO (CommandResult Hash)
+    -> IO TestPact5CommandResult
 local v sid cenv cmd = do
     Just cr <- preview _LocalResultLegacy <$>
       localWithQueryParams v sid cenv Nothing Nothing Nothing cmd
-    Just pact4Cr <- return $
+    Just pact5Cr <- return $
       Aeson.decode (TL.encodeUtf8 $ TL.fromStrict $ J.getJsonText cr)
-    pure pact4Cr
+    pure pact5Cr
 
 localTestToRetry
     :: ChainwebVersion
     -> ChainId
     -> ClientEnv
     -> Command Text
-    -> (CommandResult Hash -> Bool)
-    -> IO (CommandResult Hash)
+    -> (TestPact5CommandResult -> Bool)
+    -> IO TestPact5CommandResult
 localTestToRetry v sid cenv cmd test =
     repeatUntil (return . test) (local v sid cenv cmd)
 
@@ -205,7 +202,7 @@ sending
     -> ChainId
     -> ClientEnv
     -> SubmitBatch
-    -> IO RequestKeys
+    -> IO Pact5.RequestKeys
 sending v sid cenv batch =
     recovering testRetryPolicy [h] $ \s -> do
       debug
@@ -234,9 +231,9 @@ polling
     :: ChainwebVersion
     -> ChainId
     -> ClientEnv
-    -> RequestKeys
+    -> Pact5.RequestKeys
     -> PollingExpectation
-    -> IO Pact4.PollResponses
+    -> IO Pact5.PollResponse
 polling v sid cenv rks pollingExpectation =
   pollingWithDepth v sid cenv rks Nothing pollingExpectation
 
@@ -244,10 +241,10 @@ pollingWithDepth
     :: ChainwebVersion
     -> ChainId
     -> ClientEnv
-    -> RequestKeys
+    -> Pact5.RequestKeys
     -> Maybe ConfirmationDepth
     -> PollingExpectation
-    -> IO Pact4.PollResponses
+    -> IO Pact5.PollResponse
 pollingWithDepth v sid cenv rks confirmationDepth pollingExpectation =
     recovering testRetryPolicy [h] $ \s -> do
       debug
@@ -262,17 +259,14 @@ pollingWithDepth v sid cenv rks confirmationDepth pollingExpectation =
         Left e -> throwM $ PollingFailure (show e)
         Right r@(Pact5.PollResponse mp) ->
           if all (go mp) (toList rs)
-          then do
-            let pact4Resps = HM.fromList $
-                  [ (toPact4RequestKey rk, toPact4CommandResult cr) | (rk, cr) <- HM.toList mp ]
-            return $ Pact4.PollResponses pact4Resps
+          then return r
           else throwM $ PollingFailure $ T.unpack $ "polling check failed: " <> J.encodeText r
   where
     h _ = Handler $ \case
       PollingFailure _ -> return True
       _ -> return False
 
-    rs = toPact5RequestKey <$> _rkRequestKeys rks
+    rs = Pact5._rkRequestKeys rks
 
     validate Pact5.PactResultOk{} = pollingExpectation == ExpectPactResult
     validate Pact5.PactResultErr{} = pollingExpectation == ExpectPactError
