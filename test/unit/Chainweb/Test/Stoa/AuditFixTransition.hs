@@ -43,6 +43,11 @@
 --   that produced no output has no result below the height (as before) and
 --   the unit result from it.
 --
+-- * The retired natives ('FlagDisableRetiredNatives' set from the height on):
+--   a transaction calling @hyperlane-message-id@ succeeds in the block at 19
+--   and fails in the blocks at 20 and 21, with the fixed error of an unknown
+--   name; a transaction calling @hash-keccak256@, kept, succeeds throughout.
+--
 module Chainweb.Test.Stoa.AuditFixTransition
 ( tests
 ) where
@@ -140,6 +145,11 @@ switchedFlags site
     | otherwise = stoaFlags
   where
     stoaFlags = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaRowGasFix]
+
+-- | What the fork adds at its height, on every evaluation site: the flag that
+-- retires natives.
+addedFlags :: Set ExecutionFlag
+addedFlags = Set.singleton FlagDisableRetiredNatives
 
 allSites :: [ExecSite]
 allSites = [minBound .. maxBound]
@@ -294,6 +304,7 @@ tests baseRdb = testGroup "StoaAuditFix transition (test version)"
     , emptyCodeTest baseRdb
     , emptyOutputTest baseRdb
     , networkIdTest baseRdb
+    , retiredNativesTest baseRdb
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -365,7 +376,7 @@ smokeTest baseRdb = testCaseSteps "the fork switches in exactly the block at its
             assertBool ("row write: a larger rise than the no-write transaction; " <> gasNumbers)
                 (gasInt create20 - gasInt create19 > gasInt noWrite20 - gasInt noWrite19)
 
-            step "flags: on every chain, the block at 19 ran with the switched flags, the block at 20 without"
+            step "flags: on every chain, the block at 19 ran with the switched flags, the block at 20 without them and with the retired-natives flag"
             forM_ (HM.toList (_cutMap c18)) $ \(cid, hdr18) -> do
                 let hdr19 = _cutMap c19 HM.! cid
                 assertEqual (show cid <> ": parent of the block at 19")
@@ -379,8 +390,12 @@ smokeTest baseRdb = testCaseSteps "the fork switches in exactly the block at its
                         (switchedFlags site `Set.isSubsetOf` flags19)
                     assertBool (show (cid, site) <> ": block at 20 carries none of them")
                         (Set.disjoint (switchedFlags site) flags20)
+                    assertBool (show (cid, site) <> ": block at 19 does not carry the retired-natives flag")
+                        (Set.disjoint addedFlags flags19)
+                    assertBool (show (cid, site) <> ": block at 20 carries it")
+                        (addedFlags `Set.isSubsetOf` flags20)
                     assertEqual (show (cid, site) <> ": nothing else changes at the height")
-                        flags19 (flags20 `Set.union` switchedFlags site)
+                        flags19 ((flags20 `Set.difference` addedFlags) `Set.union` switchedFlags site)
 
             step "and the newest blocks are where the test says they are"
             assertEqual "cut at 17" (forkHeight - 3) (_cutMaxHeight c17)
@@ -728,6 +743,68 @@ networkIdTest baseRdb = testCaseSteps "a transaction for another network: accept
             validateAsNewestBlock fx [carried] >>= \case
                 Right () -> assertFailure "a block carrying another network's transaction was accepted"
                 Left e -> sshow e & textContains "Wrong network"
+
+-- -------------------------------------------------------------------------- --
+-- The retired natives
+
+-- | A call to @hyperlane-message-id@ (the example of upstream Pact's
+-- @hyperlane.repl@) and its result.
+hyperlaneMessageIdCall :: Text
+hyperlaneMessageIdCall = T.concat
+    [ "(hyperlane-message-id {\"destinationDomain\": 1,\"nonce\": 325,\"originDomain\": 626"
+    , ",\"recipient\": \"AAAAAAAAAADpgrOqkM0BOY-FQnNzkDXuYlsVcf50GRU\""
+    , ",\"sender\": \"AAAAAAAAAAAAAAAAf6k4W-ECrD6sKXSD3WIz1is-FJY\""
+    , ",\"messageBody\": \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHsABHsicHJlZCI6ICJrZXlzLWFsbCIsICJrZXlzIjpbImRhMWEzMzliZDgyZDJjMmU5MTgwNjI2YTAwZGMwNDMyNzVkZWIzYWJhYmIyN2I1NzM4YWJmNmI5ZGNlZThkYjYiXX0\""
+    , ",\"version\": 1})"
+    ]
+
+hyperlaneMessageId :: Text
+hyperlaneMessageId = "9lxextceVw0b18kUdfwSze-3Iw7OE-Z5Kq9I8HTDKGE"
+
+-- | The on-chain error of a call to a retired native: with the native gone,
+-- the bare name is read as a module reference, and there is no such module.
+retiredNativeError :: Text
+retiredNativeError = "Cannot find module:  hyperlane-message-id"
+
+retiredNativesTest :: RocksDb -> TestTree
+retiredNativesTest baseRdb = testCaseSteps "the retired natives: hyperlane-message-id works in the block at 19 and fails from the block at 20" $ \step ->
+    runResourceT $ do
+        fx <- mkFixture v baseRdb
+        liftIO $ do
+            let callTx :: Text -> Text -> IO (Command Text)
+                callTx nonce code = buildTextCmd v
+                    $ set cbNonce (Just nonce)
+                    $ set cbRPC (mkExec' code)
+                    $ defaultCmd chain0
+                -- A hash native that stays: the control.
+                keccakCall = "(hash-keccak256 [\"aGVsbG8\"])"
+                okWith h value = P.match _Just ? P.checkAll
+                    [ P.fun _crResult ? P.match _PactResultOk ? P.equals value
+                    , minedAt h
+                    ]
+
+            step "mine until the newest blocks are at 18"
+            mineTo fx (forkHeight - 2)
+
+            step "the block at 19: hyperlane-message-id resolves and runs"
+            hyp19 <- callTx "pre-hyp" hyperlaneMessageIdCall
+            ctl19 <- callTx "pre-kec" keccakCall
+            sendMineAndPoll fx [hyp19, ctl19] >>= P.list
+                [ okWith (forkHeight - 1) (PString hyperlaneMessageId)
+                , okAt (forkHeight - 1)
+                ]
+
+            step "the block at 20: it no longer resolves, and the control still runs"
+            hyp20 <- callTx "pst-hyp" hyperlaneMessageIdCall
+            ctl20 <- callTx "pst-kec" keccakCall
+            sendMineAndPoll fx [hyp20, ctl20] >>= P.list
+                [ failedAt forkHeight retiredNativeError
+                , okAt forkHeight
+                ]
+
+            step "the block at 21: and so it stays"
+            hyp21 <- callTx "pst-hyp-2" hyperlaneMessageIdCall
+            sendMineAndPoll fx [hyp21] >>= P.list [failedAt (forkHeight + 1) retiredNativeError]
 
 -- | 'applyCmd' on an evaluation that produced no output (the code above,
 -- reaching it directly): below the height its result never returns -- it is

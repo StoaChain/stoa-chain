@@ -13,9 +13,11 @@
 -- evaluation ('execSiteFlags').
 --
 --   1. Above every stoa fork height, every evaluation site carries exactly its
---      deliberate, permanent flags ('permanentFlags') and nothing else -- in
---      particular no flag that switches an engine fix off. A fix that is still
---      off above every fork fails here, on the site that runs it.
+--      deliberate, permanent flags ('permanentFlags') and the one flag the
+--      fork adds ('forkAddedFlags'), and nothing else -- in particular no
+--      flag that switches an engine fix off. A fix that is still off above
+--      every fork fails here, on the site that runs it. The added flag is no
+--      such flag: it switches no fix off, it takes a feature away.
 --
 --   2. No site's flags depend on the parent header's fork NUMBER. A stoa
 --      header always carries fork number 0 (its '_versionForkNumber' is 0, and
@@ -84,6 +86,14 @@ permanentFlags = \case
     ExecBuyGas -> Set.singleton FlagDisableRuntimeRTC
     ExecRedeemGas -> Set.singleton FlagDisableRuntimeRTC
 
+-- | What 'StoaAuditFix' adds on every site from its height on:
+-- 'FlagDisableRetiredNatives', so that the natives StoaChain retires
+-- (Kadena's Hyperlane token-bridge natives) no longer resolve. It switches no
+-- engine fix off -- it takes a feature away -- so it is the one flag a site
+-- carries above every fork besides its permanent ones.
+forkAddedFlags :: Set ExecutionFlag
+forkAddedFlags = Set.singleton FlagDisableRetiredNatives
+
 allSites :: [ExecSite]
 allSites = [minBound .. maxBound]
 
@@ -141,19 +151,20 @@ ctxAt cid fn h = TxContext
 
 tests :: TestTree
 tests = testGroup "Stoa activation proof (every fork-switched fix is ON above every fork)"
-    [ testGroup "above every fork height, each site carries only its permanent flags" $
+    [ testGroup "above every fork height, each site carries only its permanent flags and the retired-natives flag" $
         testCase "the heights are above every stoa fork height" (do
             assertBool "StoaAuditFix is one of the fork heights" (auditFixHeight `elem` stoaForkHeights)
             assertBool "above every fork" (all (\h -> all (< h) stoaForkHeights) aboveEveryFork))
         : [ testCase (show site) $
                 forM_ stoaChains $ \cid -> forM_ aboveEveryFork $ \h -> do
                     let flags = execSiteFlags site (ctxAt cid 0 h)
-                        notPermanent = flags `Set.difference` permanentFlags site
+                        expected = permanentFlags site `Set.union` forkAddedFlags
+                        unexpected = flags `Set.difference` expected
                     assertBool
                         (show (site, cid, h) <> ": flags that switch something off: "
-                            <> show (Set.toList notPermanent))
-                        (Set.null notPermanent)
-                    assertEqual (show (site, cid, h)) (permanentFlags site) flags
+                            <> show (Set.toList unexpected))
+                        (Set.null unexpected)
+                    assertEqual (show (site, cid, h)) expected flags
           | site <- allSites
           ]
 
