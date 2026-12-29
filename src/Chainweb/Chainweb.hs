@@ -308,7 +308,17 @@ validatingMempoolConfig cid v gl gp mv = Mempool.InMemConfig
         if | not $ assertChainId cid pcid  -> Left Mempool.InsertErrorMetadataMismatch
            | not $ assertSigSize sigs      -> Left $ Mempool.InsertErrorOther "Too many signatures"
            | not $ assertNetworkId v ver   -> Left Mempool.InsertErrorMetadataMismatch
+           | not $ assertSignerAddresses (P._pSigners pay)
+                                           -> Left $ Mempool.InsertErrorInvalidSigs "address does not match pubkey"
            | otherwise                     -> Right tx
+
+    -- | Validation: a signer's address, when present, must equal its public
+    -- key. Mempool admission policy only (submission, gossip and the
+    -- reintroduction of transactions after a fork); block validation does
+    -- not check it.
+    --
+    assertSignerAddresses :: [P.Signer] -> Bool
+    assertSignerAddresses = all (\s -> maybe True (== P._siPubKey s) (P._siAddress s))
 
     -- | Validation: All checks that should occur before a TX is inserted into
     -- the mempool. A rejection at this stage means that something is

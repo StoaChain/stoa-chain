@@ -20,6 +20,10 @@
 --   at log level info, where logging the failure used to throw (and @\/send@
 --   answered 500 instead of 400).
 --
+-- * The mempool refuses a transaction with a signer whose address is not its
+--   public key. Block validation does not check that, so this is admission
+--   policy only: a node applies it from the moment it runs, without a fork.
+--
 -- None of this is consensus: the mempool decides what this node accepts and
 -- puts into its own blocks, never whether a block is valid.
 --
@@ -40,26 +44,41 @@ import Chainweb.Pact.Types (MemPoolAccess(..))
 import Chainweb.Pact5.Transaction qualified as Pact5
 import Chainweb.Storage.Table.RocksDB (RocksDb)
 import Chainweb.Test.Pact5.CmdBuilder
+import Chainweb.Test.Pact5.RemotePactTest (_FailureResponse, mkFixture, send, textContains)
 import Chainweb.Test.TestVersions (pact5InstantCpmTestVersion)
 import Chainweb.Time
 import Chainweb.Utils (T2(..), codecEncode, sshow, toText)
 import Chainweb.Version
 import Chainweb.WebPactExecutionService (PactExecutionService(..), emptyPactExecutionService)
 
-import Control.Concurrent.MVar (newMVar)
+import Control.Concurrent.MVar (newEmptyMVar, newMVar)
 import Control.Exception (evaluate)
-import Control.Lens (set)
-import Control.Monad (void)
+import Control.Lens (set, (&), (?~))
+import Control.Monad (forM_, void)
+import Control.Monad.IO.Class (liftIO)
+import Control.Monad.Trans.Resource (runResourceT)
 
 import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as SB
 import Data.Either (isLeft)
 import Data.IORef
+import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
 import Data.Vector qualified as V
 
+import Network.HTTP.Types.Status (badRequest400)
+
+import Pact.Core.ChainData qualified as PCD
+import Pact.Core.Command.Client (mkCommandWithDynKeys')
+import Pact.Core.Command.Types (Command, Payload(..), StableEncoding(..), siAddress)
 import Pact.Core.Gas.Types qualified as Pact5Gas
+import Pact.JSON.Encode qualified as J
+
+import PropertyMatchers ((?))
+import PropertyMatchers qualified as P
+
+import Servant.Client (responseBody, responseStatusCode)
 
 import System.LogLevel (LogLevel(..))
 
@@ -67,7 +86,7 @@ import Test.Tasty
 import Test.Tasty.HUnit
 
 tests :: RocksDb -> TestTree
-tests _rdb = testGroup "Chainweb.Test.Stoa.MempoolAdmission"
+tests rdb = testGroup "Chainweb.Test.Stoa.MempoolAdmission"
     [ testGroup "transactions reintroduced after a fork"
         [ reintroChecksTest
         , uncheckedInsertControl
@@ -76,6 +95,10 @@ tests _rdb = testGroup "Chainweb.Test.Stoa.MempoolAdmission"
         , reintroSwitchTest False
         ]
     , infoLevelFailureTest
+    , testGroup "a signer whose address is not its public key"
+        [ signerAddressCheckTest
+        , signerAddressSendTest rdb
+        ]
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -216,8 +239,9 @@ checkedInsertControl = testCase "control: CheckedInsert refuses the included tra
 -- With it on, the clean transaction of the block that left the best chain is
 -- back in the mempool, and the ones failing a check of the node's mempool are
 -- not: below the minimum gas price, another network's, more than 100
--- signatures. With it off, none is. Either way, the transaction included by
--- the new best chain leaves the pending set.
+-- signatures, a signer whose address is not its key. With it off, none is.
+-- Either way, the transaction included by the new best chain leaves the
+-- pending set.
 --
 reintroSwitchTest :: Bool -> TestTree
 reintroSwitchTest reintro = testCase name $ withPactMempool $ \mp -> do
@@ -227,24 +251,26 @@ reintroSwitchTest reintro = testCase name $ withPactMempool $ \mp -> do
     foreignNet <- buildCwCmdNoParse otherV $ set cbNonce (Just "foreign") (defaultCmd chain0)
     manySigs <- build "many-sigs"
         $ set cbSigners (replicate 101 (mkEd25519Signer' sender00 [])) (defaultCmd chain0)
+    claimsKey <- signerTx "claims-another-key"
+            (withAddress (fst sender01) (mkWebAuthnSigner' sender02WebAuthn []))
+        >>= either (assertFailure . ("unparsedCommand: " <>)) pure . Pact5.unparsedCommand
     included <- build "included" (defaultCmd chain0)
 
     -- pending before the fork; the new best chain includes it
     mempoolInsert mp UncheckedInsert (V.singleton included)
 
     lastParent <- newIORef Nothing
-    let mpc = MempoolConsensus
+    let failing = [cheap, foreignNet, manySigs, claimsKey]
+        mpc = MempoolConsensus
             { mpcMempool = mp
             , mpcLastNewBlockParent = lastParent
-            , mpcProcessFork = \_ _ ->
-                pure (V.fromList [clean, cheap, foreignNet, manySigs], V.singleton included)
+            , mpcProcessFork = \_ _ -> pure (V.fromList (clean : failing), V.singleton included)
             , mpcReintroTxs = reintro
             }
     mpaProcessFork (pactMemPoolAccess mpc infoLogger) (genesisBlockHeader v chain0)
 
     isPending mp [clean] >>= assertEqual "the clean transaction" [reintro]
-    isPending mp [cheap, foreignNet, manySigs]
-        >>= assertEqual "the transactions failing a check" [False, False, False]
+    isPending mp failing >>= assertEqual "the transactions failing a check" (False <$ failing)
     isPending mp [included] >>= assertEqual "the transaction the new best chain includes" [False]
   where
     name
@@ -296,3 +322,87 @@ infoLevelFailureTest = testCase "a failing transaction at log level info: the re
         let line = T.take 8 (toText (hash cheap)) <> "... failed mempool check. " <> sshow refusal
         ls <- readIORef logged
         assertBool ("the log names the request key: " <> T.unpack line) (any (line `T.isInfixOf`) ls)
+
+-- -------------------------------------------------------------------------- --
+-- A signer whose address is not its public key
+
+-- | Like 'buildTextCmd', except that the payload's signers keep each
+-- 'CmdSigner''s '_siAddress'. 'mkCommandWithDynKeys', which 'buildTextCmd'
+-- goes through, always writes 'Nothing' there.
+--
+buildTextCmdKeepAddr :: CmdBuilder -> IO (Command T.Text)
+buildTextCmdKeepAddr cb = do
+    kps <- traverse mkDynKeyPairs (_cbSigners cb)
+    now <- do
+        Time ts <- getCurrentTimeIntegral @Integer
+        pure (PCD.TxCreationTime (fromIntegral (timeSpanToSeconds ts)))
+    let pm = PCD.PublicMeta
+            { PCD._pmChainId = PCD.ChainId (_cbChainId cb)
+            , PCD._pmSender = _cbSender cb
+            , PCD._pmGasLimit = _cbGasLimit cb
+            , PCD._pmGasPrice = _cbGasPrice cb
+            , PCD._pmTTL = _cbTTL cb
+            , PCD._pmCreationTime = fromMaybe now (_cbCreationTime cb)
+            }
+        payload = Payload
+            (_cbRPC cb)
+            (fromMaybe "signer-address" (_cbNonce cb))
+            (StableEncoding pm)
+            (_csSigner <$> _cbSigners cb)
+            Nothing
+            (Just (PCD.NetworkId (sshow v)))
+    fmap T.decodeUtf8 <$> mkCommandWithDynKeys' kps (J.encodeStrict payload)
+
+-- | A transaction whose gas sender00 pays, with one more signer.
+signerTx :: T.Text -> CmdSigner -> IO (Command T.Text)
+signerTx nonce signer = buildTextCmdKeepAddr
+    $ set cbNonce (Just nonce)
+    $ set cbSigners [signer, mkEd25519Signer' sender00 []]
+    $ defaultCmd chain0
+
+withAddress :: T.Text -> CmdSigner -> CmdSigner
+withAddress a = csSigner . siAddress ?~ a
+
+-- | The refusal, with the text Pact already uses when an ED25519 signer's
+-- address is not its key.
+addressRefused :: InsertError
+addressRefused = InsertErrorInvalidSigs "address does not match pubkey"
+
+-- | The node's pure pre-insert check ('validatingMempoolConfig'), which runs
+-- for @\/send@, gossip and reintroduction.
+signerAddressCheckTest :: TestTree
+signerAddressCheckTest = testCase "the node's pre-insert check refuses it, and only it" $ do
+    pex <- newEmptyMVar
+    let check = _inmemPreInsertPureChecks (validatingMempoolConfig chain0 v 150_000 0.00001 pex)
+        webAuthn = mkWebAuthnSigner' sender02WebAuthn []
+        ed25519 = mkEd25519Signer' sender01 []
+        cases =
+            [ ("WebAuthn, address = another key", withAddress (fst sender01) webAuthn, Just addressRefused)
+            , ("WebAuthn, address = its own key", withAddress (fst sender02WebAuthn) webAuthn, Nothing)
+            , ("WebAuthn, no address", webAuthn, Nothing)
+            , ("ED25519, address = another key", withAddress (fst sender00) ed25519, Just addressRefused)
+            , ("ED25519, address = its own key", withAddress (fst sender01) ed25519, Nothing)
+            , ("ED25519, no address", ed25519, Nothing)
+            ]
+    forM_ cases $ \(name, signer, expected) -> do
+        cmd <- signerTx name signer
+        tx <- either (assertFailure . ("unparsedCommand: " <>)) pure (Pact5.unparsedCommand cmd)
+        assertEqual (T.unpack name) expected (either Just (const Nothing) (check tx))
+
+-- | @\/send@ on a running node: the transaction is refused with 400 and the
+-- reason, and the same signer without the address is admitted.
+signerAddressSendTest :: RocksDb -> TestTree
+signerAddressSendTest rdb = testCase "/send refuses it with 400 and the reason, and admits the signer without the address" $
+    runResourceT $ do
+        fx <- mkFixture v rdb
+        liftIO $ do
+            let webAuthn = mkWebAuthnSigner' sender02WebAuthn []
+            refused <- signerTx "claims-another-key" (withAddress (fst sender01) webAuthn)
+            send fx v chain0 [refused]
+                & P.throws ? P.match _FailureResponse ? P.checkAll
+                    [ P.fun responseStatusCode ? P.equals badRequest400
+                    , P.fun responseBody
+                        ? textContains "failed with: Invalid transaction sigs: address does not match pubkey"
+                    ]
+            admitted <- signerTx "no-address" webAuthn
+            send fx v chain0 [admitted]
