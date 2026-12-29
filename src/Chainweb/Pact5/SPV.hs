@@ -110,6 +110,11 @@ requireCrossChainYield cid spv = spv
 
 -- | Whether a defpact proved from a block may continue on the chain @cid@.
 --
+-- A continuation runs the next step of the proved defpact and of every
+-- defpact nested in it: the next step of a nested defpact runs wherever its
+-- parent's next step runs, and resumes the nested defpact's own yield
+-- ('_npeYield'). So each of them must have chosen @cid@.
+--
 -- The step a proof continues resumes the yield the proved step left
 -- ('_peYield'). That yield has to be a cross-chain yield to @cid@: one made
 -- with a target chain, @(yield obj target-chain)@, which records the target
@@ -119,25 +124,24 @@ requireCrossChainYield cid spv = spv
 -- not from a proof. So it is refused here, and so is a yield for another chain.
 --
 -- A proved step that left no yield of its own chose no chain to continue on,
--- unless it nests defpacts that did. The next step of a nested defpact runs
--- wherever its parent's next step runs, and resumes the nested defpact's own
--- yield ('_npeYield'), so a step whose only cross-chain work is a nested
--- defpact, such as a nested @coin.transfer-crosschain@, is continued with a
--- proof on that defpact's target chain. Such a step is accepted if it nests at
--- least one defpact and every defpact it nests may continue on @cid@
--- ('nestedContinuesOn'). Otherwise it is refused: a step that nests nothing,
--- and a step that nests a defpact whose author did not choose @cid@.
+-- unless it nests defpacts that did: a step whose only cross-chain work is a
+-- nested defpact, such as a nested @coin.transfer-crosschain@, is continued
+-- with a proof on that defpact's target chain. A step that left no yield and
+-- nests nothing is refused.
+--
+-- Whatever the proved step's own yield, every defpact it nests must have
+-- chosen @cid@ ('nestedContinuesOn'), or the step is refused: a cross-chain
+-- yield to @cid@ is the choice of the defpact that made it, not of the
+-- defpacts it nests.
 --
 crossChainYieldTo :: CW.ChainId -> DefPactExec -> Either Text DefPactExec
 crossChainYieldTo cid pe = case _peYield pe of
     Nothing
         | Map.null nestedExecs ->
             Left "verifyCont: the proved step left no cross-chain yield for this chain"
-        | all (nestedContinuesOn thisChain) nestedExecs -> Right pe
-        | otherwise ->
-            Left "verifyCont: a defpact nested in the proved step left no cross-chain yield for this chain"
+        | otherwise -> nestedChoseThisChain
     Just (Yield _ (Just (Provenance target _)) (Just _))
-        | target == thisChain -> Right pe
+        | target == thisChain -> nestedChoseThisChain
         | otherwise -> Left "verifyCont: the proved yield is for another chain"
     Just (Yield _ (Just _) Nothing) ->
         Left "verifyCont: the proved yield does not record its source chain"
@@ -146,17 +150,22 @@ crossChainYieldTo cid pe = case _peYield pe of
   where
     thisChain = Pact.ChainId (CW.chainIdToText cid)
     nestedExecs = _peNestedDefPactExec pe
+    nestedChoseThisChain
+        | all (nestedContinuesOn thisChain) nestedExecs = Right pe
+        | otherwise =
+            Left "verifyCont: a defpact nested in the proved step left no cross-chain yield for this chain"
 
--- | Whether a defpact nested in a proved step may continue on the chain
--- @target@: it left a cross-chain yield to @target@, or it left no yield and
--- itself nests at least one defpact, each of which may continue on @target@.
+-- | Whether a defpact nested in a proved step chose the chain @target@: it
+-- left a cross-chain yield to @target@, or it left no yield and nests at
+-- least one defpact; and every defpact it nests chose @target@ too.
 --
 nestedContinuesOn :: Pact.ChainId -> NestedDefPactExec -> Bool
-nestedContinuesOn target npe = case _npeYield npe of
-    Just y -> isCrossChainYieldTo target y
-    Nothing -> not (Map.null innerExecs) && all (nestedContinuesOn target) innerExecs
+nestedContinuesOn target npe = choseTarget && all (nestedContinuesOn target) innerExecs
   where
     innerExecs = _npeNestedDefPactExec npe
+    choseTarget = case _npeYield npe of
+        Just y -> isCrossChainYieldTo target y
+        Nothing -> not (Map.null innerExecs)
 
 -- | Whether a yield was made with the target chain @target@, recording the
 -- chain it was made on, as @(yield obj target-chain)@ records it.

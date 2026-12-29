@@ -14,12 +14,13 @@
 -- 'Chainweb.Pact5.SPV.crossChainYieldTo', switched on by
 -- 'Chainweb.Pact5.TransactionExec.continuationSpv'. The proved step chose the
 -- chain if it left a cross-chain yield to it, or if it left no yield of its
--- own and every defpact it nests chose the chain: the next step of a nested
--- defpact runs wherever its parent's next step runs, and resumes the nested
--- defpact's own yield.
+-- own and nests defpacts; and every defpact it nests must have chosen the
+-- chain too, in the same way: the next step of a nested defpact runs wherever
+-- its parent's next step runs, and resumes the nested defpact's own yield.
 --
 --   1. The decision, for every shape of yield a proved step can leave, and for
---      the defpacts a step that left no yield of its own can nest.
+--      the defpacts it can nest, under a step that left no yield of its own
+--      and under one that left a cross-chain yield.
 --
 --   2. The switch, on synthetic contexts: off below the fork height and on at
 --      and after it, on every chain of stoa (height read from its fork table)
@@ -60,6 +61,17 @@
 --          cross-chain transfer and a defpact that never yields: accepted at
 --          19, where both nested steps run on the transfer's target chain;
 --          refused at 20, and nothing ran.
+--
+--   5. Through real blocks across the same height, defpacts nested in a step
+--      that left a cross-chain yield (started in the block at 11):
+--
+--        * a step that yields to a chain and nests a coin cross-chain transfer
+--          to the same chain, and one that nests a wrapper of such a transfer:
+--          redeemed at 19 and at 20, accepted, and the receiver gets exactly
+--          what the sender sent;
+--        * a step that yields to a chain and nests a defpact that never
+--          yields: accepted at 19, where the nested step runs on that chain;
+--          refused at 20, and the nested step did not run.
 --
 module Chainweb.Test.Stoa.CrossChainYield
 ( tests
@@ -132,6 +144,8 @@ tests baseRdb = testGroup "Stoa: a defpact continued with a proof needs a cross-
         (acrossTheFork baseRdb)
     , testCaseSteps "steps that left no yield of their own across the fork height through real blocks"
         (noYieldAcrossTheFork baseRdb)
+    , testCaseSteps "defpacts nested in a step with a cross-chain yield across the fork height through real blocks"
+        (nestedUnderYieldAcrossTheFork baseRdb)
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -256,12 +270,14 @@ decisionTests =
             @?= Left otherChainError
 
     , testGroup "a step that left no yield of its own" noYieldTests
+    , testGroup "a step whose own yield is a cross-chain yield to this chain" crossChainParentTests
     ]
 
 -- | A proved step that left no yield of its own is accepted only if it nests
 -- at least one defpact and every defpact it nests chose this chain: left a
 -- cross-chain yield to it, or left no yield and nests, in turn, only
--- defpacts that chose it.
+-- defpacts that chose it; and in either case, everything it nests in turn
+-- chose it too.
 noYieldTests :: [TestTree]
 noYieldTests =
     [ testCase "nesting two cross-chain yields to this chain is accepted" $ do
@@ -307,7 +323,60 @@ noYieldTests =
         crossChainYieldTo chain9
             (provedNesting Nothing [nestedStep "wrapper2" Nothing [transferTo "transfer" "9", noYieldLeaf "helper"]])
             @?= Left nestedError
+
+    , testCase "nesting a cross-chain yield to this chain that itself nests a defpact that left no yield is refused" $
+        crossChainYieldTo chain9
+            (provedNesting Nothing [nestedStep "transfer" (Just (crossChainYield "9" (Just "0"))) [noYieldLeaf "helper"]])
+            @?= Left nestedError
     ]
+
+-- | A proved step that left a cross-chain yield to this chain chose it for
+-- itself only: every defpact it nests must have chosen this chain too, by
+-- the same rule as under a step that left no yield.
+crossChainParentTests :: [TestTree]
+crossChainParentTests =
+    [ testCase "nesting a cross-chain yield to this chain is accepted" $ do
+        let pe = provedNesting (Just toNine) [transferTo "transfer" "9"]
+        crossChainYieldTo chain9 pe @?= Right pe
+
+    , testCase "nesting a wrapper of a cross-chain yield to this chain is accepted" $ do
+        let pe = provedNesting (Just toNine) [nestedStep "wrapper2" Nothing [transferTo "transfer" "9"]]
+        crossChainYieldTo chain9 pe @?= Right pe
+
+    , testCase "nesting a wrapper of a wrapper of a cross-chain yield to this chain is accepted" $ do
+        let pe = provedNesting (Just toNine)
+                [nestedStep "wrapper2" Nothing [nestedStep "wrapper3" Nothing [transferTo "transfer" "9"]]]
+        crossChainYieldTo chain9 pe @?= Right pe
+
+    , testCase "nesting a defpact that left no yield is refused" $
+        crossChainYieldTo chain9 (provedNesting (Just toNine) [noYieldLeaf "helper"]) @?= Left nestedError
+
+    , testCase "nesting a yield without a target chain is refused" $
+        crossChainYieldTo chain9 (provedNesting (Just toNine) [nestedStep "helper" (Just yieldWithoutTarget) []])
+            @?= Left nestedError
+
+    , testCase "nesting a cross-chain yield to another chain is refused" $
+        crossChainYieldTo chain9 (provedNesting (Just toNine) [transferTo "transfer" "8"]) @?= Left nestedError
+
+    , testCase "nesting a target chain without a source chain is refused" $
+        crossChainYieldTo chain9 (provedNesting (Just toNine) [nestedStep "transfer" (Just (crossChainYield "9" Nothing)) []])
+            @?= Left nestedError
+
+    , testCase "nesting a wrapper of a defpact that left no yield is refused" $
+        crossChainYieldTo chain9 (provedNesting (Just toNine) [nestedStep "wrapper2" Nothing [noYieldLeaf "helper"]])
+            @?= Left nestedError
+
+    , testCase "nesting a cross-chain yield to this chain and a defpact that left no yield is refused" $
+        crossChainYieldTo chain9 (provedNesting (Just toNine) [transferTo "transfer" "9", noYieldLeaf "helper"])
+            @?= Left nestedError
+
+    , testCase "nesting a cross-chain yield to this chain that itself nests a defpact that left no yield is refused" $
+        crossChainYieldTo chain9
+            (provedNesting (Just toNine) [nestedStep "transfer" (Just toNine) [noYieldLeaf "helper"]])
+            @?= Left nestedError
+    ]
+  where
+    toNine = crossChainYield "9" (Just "0")
 
 -- -------------------------------------------------------------------------- --
 -- The switch
@@ -379,8 +448,26 @@ noYieldCases =
         (Just nestedError)
     ]
 
+-- | Steps that left a cross-chain yield to this chain and nest defpacts.
+crossChainParentCases :: [SwitchCase]
+crossChainParentCases =
+    [ SwitchCase "a cross-chain yield to this chain nesting a cross-chain yield to this chain"
+        (\here -> provedNesting (Just (yieldToChain here)) [nestedStep "transfer" (Just (yieldToChain here)) []])
+        Nothing
+    , SwitchCase "a cross-chain yield to this chain nesting a wrapper of a cross-chain yield to this chain"
+        (\here -> provedNesting (Just (yieldToChain here))
+            [nestedStep "wrapper2" Nothing [nestedStep "transfer" (Just (yieldToChain here)) []]])
+        Nothing
+    , SwitchCase "a cross-chain yield to this chain nesting a defpact that left no yield"
+        (\here -> provedNesting (Just (yieldToChain here)) [noYieldLeaf "helper"])
+        (Just nestedError)
+    , SwitchCase "a cross-chain yield to this chain nesting a cross-chain yield to this chain and a defpact that left no yield"
+        (\here -> provedNesting (Just (yieldToChain here)) [nestedStep "transfer" (Just (yieldToChain here)) [], noYieldLeaf "helper"])
+        (Just nestedError)
+    ]
+
 allCases :: [SwitchCase]
-allCases = yieldCases <> noYieldCases
+allCases = yieldCases <> noYieldCases <> crossChainParentCases
 
 -- | Check the switch for the given proved steps on every chain of a version,
 -- at heights below the fork and at heights at or after it.
@@ -417,6 +504,9 @@ switchTests =
 
     , testCase "stoa activation: a step that left no yield is refused from the fork height on every chain unless all it nests chose the chain" $
         checkCases noYieldCases stoa stoaLowHeights stoaHighHeights
+
+    , testCase "stoa activation: a step with a cross-chain yield is refused from the fork height on every chain unless all it nests chose the chain" $
+        checkCases crossChainParentCases stoa stoaLowHeights stoaHighHeights
 
     , testCase "the transition version: off at 19 and on from 20" $
         forM_ [singletonChainGraph, petersenChainGraph] $ \g -> do
@@ -779,71 +869,73 @@ transferNest :: ChainId -> ChainId -> Nest
 transferNest src trg =
     Nest "coin.transfer-crosschain" ("to " <> chainIdToText trg <> " from " <> chainIdToText src) []
 
+-- | What ccnest.mark recorded on a chain for n (0: nothing).
+ranOnIn :: Fixture -> ChainId -> Integer -> IO Integer
+ranOnIn fx c n = localOnIn fx c ("(free.ccnest.ran \"" <> T.pack (show n) <> "\")") >>= \case
+    PactResultOk (PInteger x) -> return x
+    other -> assertFailure ("free.ccnest.ran on " <> show c <> ": " <> show other)
+
+-- | A command on @src@ in which sender00 sends @amount@ to @receiver@ on
+-- @trg@ through the defpact @fn@, which takes the arguments of
+-- coin.transfer-crosschain, then @extra@.
+sendVia :: Text -> Text -> ChainId -> ChainId -> Text -> Decimal -> IO (Command Text)
+sendVia fn extra src trg receiver amount = buildTextCmd v
+    $ set cbSigners
+        [ mkEd25519Signer' sender00
+            [ CapToken (QualifiedName "GAS" coin) []
+            , CapToken (QualifiedName "TRANSFER_XCHAIN" coin)
+                [PString "sender00", PString receiver, PDecimal amount, PString (chainIdToText trg)]
+            ]
+        ]
+    $ set cbRPC (mkExec
+        ("(" <> fn <> " \"sender00\" \"" <> receiver <> "\" (read-keyset \"ks\") \""
+            <> chainIdToText trg <> "\" " <> decimalLit amount <> extra <> ")")
+        (mkKeySetData "ks" [sender01]))
+    $ set cbGasLimit (GasLimit (Gas 30_000))
+    $ defaultCmd src
+
+-- | The proved step left the yield @ys@ of its own and nests @ns@.
+checkShape :: TestPact5CommandResult -> Text -> [Nest] -> IO ()
+checkShape r ys ns = do
+    pe <- pendingOf r
+    assertEqual "the yield of the proved step" ys (yieldShape (_peYield pe))
+    assertEqual "what the proved step nests" (sortedNests ns) (nests (_peNestedDefPactExec pe))
+
+-- | The sender was debited what it sends to @receiver@.
+checkDebited :: Text -> Decimal -> TestPact5CommandResult -> IO ()
+checkDebited receiver amount r =
+    assertBool ("the sender is debited what it sends to " <> T.unpack receiver)
+        (hasTransfer "sender00" "" amount r)
+
+-- | A transfer redeemed: the receiver on @trg@ is credited exactly @amount@,
+-- and holds it.
+checkCreditedIn :: Fixture -> ChainId -> Text -> Decimal -> TestPact5CommandResult -> IO ()
+checkCreditedIn fx trg receiver amount r = do
+    assertBool ("the receiver " <> T.unpack receiver <> " is credited what was sent")
+        (hasTransfer "" receiver amount r)
+    balanceOnIn fx trg receiver
+        >>= assertEqual ("the receiver " <> T.unpack receiver <> " holds what was sent") (Just amount)
+
+-- | Nothing arrived for @receiver@ on chain @c@.
+checkNothingArrivedIn :: Fixture -> ChainId -> Text -> IO ()
+checkNothingArrivedIn fx c receiver =
+    balanceOnIn fx c receiver >>= assertEqual ("nothing arrived for " <> T.unpack receiver <> " on " <> show c) Nothing
+
 noYieldAcrossTheFork :: RocksDb -> (String -> IO ()) -> IO ()
 noYieldAcrossTheFork baseRdb step = runResourceT $ do
     fx <- mkFixture v baseRdb
     liftIO $ do
         let mineTo = mineToIn fx
             mineOne = mineOneIn fx
-            localOn = localOnIn fx
-            balanceOn = balanceOnIn fx
             continueOn = continueOnIn fx (GasLimit (Gas 30_000))
-
-            -- What ccnest.mark recorded on a chain for n (0: nothing).
-            ranOn :: ChainId -> Integer -> IO Integer
-            ranOn c n = localOn c ("(free.ccnest.ran \"" <> T.pack (show n) <> "\")") >>= \case
-                PactResultOk (PInteger x) -> return x
-                other -> assertFailure ("free.ccnest.ran on " <> show c <> ": " <> show other)
+            ranOn = ranOnIn fx
+            checkCredited = checkCreditedIn fx
+            checkNothingArrived = checkNothingArrivedIn fx
 
             startPlain :: ChainId -> Integer -> IO (Command Text)
             startPlain c n = buildTextCmd v
                 $ set cbRPC (mkExec' ("(free.ccnest.plain " <> T.pack (show n) <> ")"))
                 $ defaultCmd c
-
-            -- sender00 sends amount to receiver on trg through the ccnest
-            -- defpact fn: it takes the arguments of coin.transfer-crosschain,
-            -- then extra.
-            sendVia :: Text -> Text -> ChainId -> ChainId -> Text -> Decimal -> IO (Command Text)
-            sendVia fn extra src trg receiver amount = buildTextCmd v
-                $ set cbSigners
-                    [ mkEd25519Signer' sender00
-                        [ CapToken (QualifiedName "GAS" coin) []
-                        , CapToken (QualifiedName "TRANSFER_XCHAIN" coin)
-                            [PString "sender00", PString receiver, PDecimal amount, PString (chainIdToText trg)]
-                        ]
-                    ]
-                $ set cbRPC (mkExec
-                    ("(free.ccnest." <> fn <> " \"sender00\" \"" <> receiver <> "\" (read-keyset \"ks\") \""
-                        <> chainIdToText trg <> "\" " <> decimalLit amount <> extra <> ")")
-                    (mkKeySetData "ks" [sender01]))
-                $ set cbGasLimit (GasLimit (Gas 30_000))
-                $ defaultCmd src
-
-            -- The proved step left the yield ys of its own and nests ns.
-            checkShape :: TestPact5CommandResult -> Text -> [Nest] -> IO ()
-            checkShape r ys ns = do
-                pe <- pendingOf r
-                assertEqual "the yield of the proved step" ys (yieldShape (_peYield pe))
-                assertEqual "what the proved step nests" (sortedNests ns) (nests (_peNestedDefPactExec pe))
-
-            -- A transfer through ccnest: debited on its source chain at 11.
-            checkDebited :: Text -> Decimal -> TestPact5CommandResult -> IO ()
-            checkDebited receiver amount r =
-                assertBool ("the sender is debited what it sends to " <> T.unpack receiver)
-                    (hasTransfer "sender00" "" amount r)
-
-            -- A transfer through ccnest redeemed: the receiver on trg is
-            -- credited exactly the amount, and holds it.
-            checkCredited :: ChainId -> Text -> Decimal -> TestPact5CommandResult -> IO ()
-            checkCredited trg receiver amount r = do
-                assertBool ("the receiver " <> T.unpack receiver <> " is credited what was sent")
-                    (hasTransfer "" receiver amount r)
-                balanceOn trg receiver >>= assertEqual ("the receiver " <> T.unpack receiver <> " holds what was sent") (Just amount)
-
-            -- Nothing arrived for the receiver on chain c.
-            checkNothingArrived :: ChainId -> Text -> IO ()
-            checkNothingArrived c receiver =
-                balanceOn c receiver >>= assertEqual ("nothing arrived for " <> T.unpack receiver <> " on " <> show c) Nothing
 
         step "the version has StoaAuditFix at block height 20 on every chain"
         forM_ (chainIds v) $ \cid ->
@@ -863,12 +955,12 @@ noYieldAcrossTheFork baseRdb step = runResourceT $ do
         started <- mineOne =<< sequence
             [ (chain 2,) <$> startPlain (chain 2) 19
             , (chain 6,) <$> startPlain (chain 6) 20
-            , (chain 8,) <$> sendVia "wrapped" "" (chain 8) (chain 0) "f14c-wrapped-below" 0.21
-            , (chain 4,) <$> sendVia "wrapped" "" (chain 4) (chain 5) "f14c-wrapped-across" 0.22
-            , (chain 9,) <$> sendVia "rewrapped" "" (chain 9) (chain 3) "f14c-rewrapped-below" 0.23
-            , (chain 0,) <$> sendVia "rewrapped" "" (chain 0) (chain 7) "f14c-rewrapped-across" 0.24
-            , (chain 1,) <$> sendVia "wrapped-plain" " 219" (chain 1) (chain 9) "f14c-mixed-below" 0.26
-            , (chain 5,) <$> sendVia "wrapped-plain" " 220" (chain 5) (chain 4) "f14c-mixed-across" 0.27
+            , (chain 8,) <$> sendVia "free.ccnest.wrapped" "" (chain 8) (chain 0) "f14c-wrapped-below" 0.21
+            , (chain 4,) <$> sendVia "free.ccnest.wrapped" "" (chain 4) (chain 5) "f14c-wrapped-across" 0.22
+            , (chain 9,) <$> sendVia "free.ccnest.rewrapped" "" (chain 9) (chain 3) "f14c-rewrapped-below" 0.23
+            , (chain 0,) <$> sendVia "free.ccnest.rewrapped" "" (chain 0) (chain 7) "f14c-rewrapped-across" 0.24
+            , (chain 1,) <$> sendVia "free.ccnest.wrapped-plain" " 219" (chain 1) (chain 9) "f14c-mixed-below" 0.26
+            , (chain 5,) <$> sendVia "free.ccnest.wrapped-plain" " 220" (chain 5) (chain 4) "f14c-mixed-across" 0.27
             ]
         [plainBelow, plainAcross, wrapBelow, wrapAcross, rewrapBelow, rewrapAcross, mixedBelow, mixedAcross]
             <- return started
@@ -930,3 +1022,129 @@ noYieldAcrossTheFork baseRdb step = runResourceT $ do
         mixedAcrossDone & failedAt 20 (P.equals ("Continuation error: " <> nestedError))
         checkNothingArrived (chain 4) "f14c-mixed-across"
         ranOn (chain 4) 220 >>= assertEqual "the refused nested defpact that never yields did not run" 0
+
+-- -------------------------------------------------------------------------- --
+-- Through real blocks: defpacts nested in a step with a cross-chain yield
+
+-- | A module whose defpacts yield to a chain and nest defpacts there:
+--
+-- * @sent@ nests a coin cross-chain transfer to the chain it yields to;
+-- * @sent-wrapped@ nests ccnest's @wrapped@, a wrapper of such a transfer;
+-- * @sent-plain@ nests ccnest's @plain@, which never yields.
+--
+-- The second step of each resumes its own yield and continues what it nests.
+sentModule :: Text
+sentModule = T.unlines
+    [ "(namespace 'free)"
+    , "(module ccsent G"
+    , "  (defcap G () true)"
+    , "  (defpact sent (sender:string receiver:string receiver-guard:guard target-chain:string amount:decimal)"
+    , "    (step"
+    , "      (let ((r (coin.transfer-crosschain sender receiver receiver-guard target-chain amount)))"
+    , "        (yield {\"amount\": amount} target-chain)"
+    , "        r))"
+    , "    (step"
+    , "      (resume {\"amount\" := a}"
+    , "        (continue (coin.transfer-crosschain sender receiver receiver-guard target-chain amount)))))"
+    , "  (defpact sent-wrapped (sender:string receiver:string receiver-guard:guard target-chain:string amount:decimal)"
+    , "    (step"
+    , "      (let ((r (free.ccnest.wrapped sender receiver receiver-guard target-chain amount)))"
+    , "        (yield {\"amount\": amount} target-chain)"
+    , "        r))"
+    , "    (step"
+    , "      (resume {\"amount\" := a}"
+    , "        (continue (free.ccnest.wrapped sender receiver receiver-guard target-chain amount)))))"
+    , "  (defpact sent-plain (target-chain:string n:integer)"
+    , "    (step"
+    , "      (let ((r (free.ccnest.plain n)))"
+    , "        (yield {\"n\": n} target-chain)"
+    , "        r))"
+    , "    (step"
+    , "      (resume {\"n\" := m}"
+    , "        (continue (free.ccnest.plain m))))))"
+    ]
+
+nestedUnderYieldAcrossTheFork :: RocksDb -> (String -> IO ()) -> IO ()
+nestedUnderYieldAcrossTheFork baseRdb step = runResourceT $ do
+    fx <- mkFixture v baseRdb
+    liftIO $ do
+        let mineTo = mineToIn fx
+            mineOne = mineOneIn fx
+            continueOn = continueOnIn fx (GasLimit (Gas 30_000))
+            ranOn = ranOnIn fx
+            checkCredited = checkCreditedIn fx
+
+            startSentPlain :: ChainId -> ChainId -> Integer -> IO (Command Text)
+            startSentPlain src trg n = buildTextCmd v
+                $ set cbRPC (mkExec'
+                    ("(free.ccsent.sent-plain \"" <> chainIdToText trg <> "\" " <> T.pack (show n) <> ")"))
+                $ set cbGasLimit (GasLimit (Gas 30_000))
+                $ defaultCmd src
+
+        step "the version has StoaAuditFix at block height 20 on every chain"
+        forM_ (chainIds v) $ \cid ->
+            assertEqual (show cid)
+                (Just (ForkAtBlockHeight forkHeight))
+                (v ^? versionForks . at StoaAuditFix . _Just . atChain cid)
+
+        step "blocks 9 and 10: deploy the nest module, then the sent module, on every chain"
+        mineTo 8
+        forM_ [(BlockHeight 9, nestModule), (BlockHeight 10, sentModule)] $ \(h, code) -> do
+            deploys <- forM (toList (chainIds v)) $ \c -> fmap (c,) $ buildTextCmd v
+                $ set cbRPC (mkExec' code)
+                $ set cbGasLimit (GasLimit (Gas 90_000))
+                $ defaultCmd c
+            mineOne deploys >>= P.list (okAt h <$ deploys)
+
+        step "block 11 (below the height): start every defpact"
+        started <- mineOne =<< sequence
+            [ (chain 6,) <$> sendVia "free.ccsent.sent" "" (chain 6) (chain 8) "f14c-sent-below" 0.31
+            , (chain 2,) <$> sendVia "free.ccsent.sent" "" (chain 2) (chain 0) "f14c-sent-across" 0.32
+            , (chain 1,) <$> sendVia "free.ccsent.sent-wrapped" "" (chain 1) (chain 3) "f14c-sent-wrapped-below" 0.33
+            , (chain 4,) <$> sendVia "free.ccsent.sent-wrapped" "" (chain 4) (chain 9) "f14c-sent-wrapped-across" 0.34
+            , (chain 3,) <$> startSentPlain (chain 3) (chain 5) 319
+            , (chain 7,) <$> startSentPlain (chain 7) (chain 1) 320
+            ]
+        [sentBelow, sentAcross, sentWrappedBelow, sentWrappedAcross, sentPlainBelow, sentPlainAcross]
+            <- return started
+        started & P.list (okAt 11 <$ started)
+        checkShape sentBelow "to 8 from 6" [transferNest (chain 6) (chain 8)]
+        checkShape sentAcross "to 0 from 2" [transferNest (chain 2) (chain 0)]
+        checkShape sentWrappedBelow "to 3 from 1" [Nest "free.ccnest.wrapped" "none" [transferNest (chain 1) (chain 3)]]
+        checkShape sentWrappedAcross "to 9 from 4" [Nest "free.ccnest.wrapped" "none" [transferNest (chain 4) (chain 9)]]
+        checkShape sentPlainBelow "to 5 from 3" [Nest "free.ccnest.plain" "none" []]
+        checkShape sentPlainAcross "to 1 from 7" [Nest "free.ccnest.plain" "none" []]
+        checkDebited "f14c-sent-below" 0.31 sentBelow
+        checkDebited "f14c-sent-across" 0.32 sentAcross
+        checkDebited "f14c-sent-wrapped-below" 0.33 sentWrappedBelow
+        checkDebited "f14c-sent-wrapped-across" 0.34 sentWrappedAcross
+
+        step "block 19 (below the height): continue with proofs"
+        mineTo 18
+        at19 <- mineOne =<< sequence
+            [ (chain 8,) <$> continueOn (chain 6) (chain 8) (chain 8) sentBelow
+            , (chain 3,) <$> continueOn (chain 1) (chain 3) (chain 3) sentWrappedBelow
+            , (chain 5,) <$> continueOn (chain 3) (chain 5) (chain 5) sentPlainBelow
+            ]
+        [sentBelowDone, sentWrappedBelowDone, sentPlainBelowDone] <- return at19
+        sentBelowDone & okAt 19
+        checkCredited (chain 8) "f14c-sent-below" 0.31 sentBelowDone
+        sentWrappedBelowDone & okAt 19
+        checkCredited (chain 3) "f14c-sent-wrapped-below" 0.33 sentWrappedBelowDone
+        sentPlainBelowDone & okAt 19
+        ranOn (chain 5) 319
+            >>= assertEqual "below the fork the nested defpact that never yields ran on the chain its parent yielded to" 319
+
+        step "block 20 (the height): continue with proofs"
+        at20 <- mineOne =<< sequence
+            [ (chain 0,) <$> continueOn (chain 2) (chain 0) (chain 0) sentAcross
+            , (chain 9,) <$> continueOn (chain 4) (chain 9) (chain 9) sentWrappedAcross
+            , (chain 1,) <$> continueOn (chain 7) (chain 1) (chain 1) sentPlainAcross
+            ]
+        [sentAcrossDone, sentWrappedAcrossDone, sentPlainAcrossDone] <- return at20
+        sentAcrossDone & okAt 20
+        checkCredited (chain 0) "f14c-sent-across" 0.32 sentAcrossDone
+        sentWrappedAcrossDone & okAt 20
+        checkCredited (chain 9) "f14c-sent-wrapped-across" 0.34 sentWrappedAcrossDone
+        sentPlainAcrossDone & failedAt 20 (P.equals ("Continuation error: " <> nestedError))
+        ranOn (chain 1) 320 >>= assertEqual "the refused nested defpact that never yields did not run" 0
