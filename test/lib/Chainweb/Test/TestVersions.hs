@@ -12,8 +12,6 @@ module Chainweb.Test.TestVersions
     , fastForkingCpmTestVersion
     , noBridgeCpmTestVersion
     , slowForkingCpmTestVersion
-    , quirkedGasInstantCpmTestVersion
-    , quirkedGasPact5InstantCpmTestVersion
     , timedConsensusVersion
     , instantCpmTestVersion
     , pact5InstantCpmTestVersion
@@ -36,8 +34,6 @@ import qualified Chainweb.BlockHeader.Genesis.InstantTimedCPM0Payload as IN0
 import qualified Chainweb.BlockHeader.Genesis.InstantTimedCPM1to9Payload as INN
 import qualified Chainweb.BlockHeader.Genesis.Pact5InstantTimedCPM0Payload as PIN0
 import qualified Chainweb.BlockHeader.Genesis.Pact5InstantTimedCPM1to9Payload as PINN
-import qualified Chainweb.BlockHeader.Genesis.QuirkedGasPact5InstantTimedCPM0Payload as QPIN0
-import qualified Chainweb.BlockHeader.Genesis.QuirkedGasPact5InstantTimedCPM1to9Payload as QPINN
 
 import System.IO.Unsafe
 
@@ -58,7 +54,6 @@ import Chainweb.Version
 import Chainweb.Version.Registry
 import P2P.Peer
 
-import qualified Pact.Core.Gas.Types as P
 
 import Pact.Core.Names (VerifierName(..))
 
@@ -122,12 +117,6 @@ testVersions = _versionName <$> concat
         | g1 :: KnownGraph <- [minBound..maxBound]
         , g2 :: KnownGraph <- [minBound..maxBound]
         , forkNum :: ForkNumber <- [0..2]
-        ]
-    ,   [ quirkedGasInstantCpmTestVersion (knownChainGraph g)
-        | g :: KnownGraph <- [minBound..maxBound]
-        ]
-    ,   [ quirkedGasPact5InstantCpmTestVersion (knownChainGraph g)
-        | g :: KnownGraph <- [minBound..maxBound]
         ]
     ,   [ instantCpmTestVersion (knownChainGraph g)
         | g :: KnownGraph <- [minBound..maxBound]
@@ -199,7 +188,6 @@ barebonesTestVersion g = buildTestVersion $ \v ->
                 -- StoaChain-only consensus fork: never on in test versions.
                 & at StoaAuditFix ?~ AllChains ForkNever
             )
-        & versionQuirks .~ noQuirks
         & versionUpgrades .~ AllChains HM.empty
 
 -- | A test version without Pact or PoW, with a chain graph upgrade at block height 8.
@@ -218,7 +206,6 @@ timedConsensusVersion forkNum g1 g2 = buildTestVersion $ \v -> v
         StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis
     )
-    & versionQuirks .~ noQuirks
     & versionUpgrades .~ AllChains HM.empty
     & versionGraphs .~ (BlockHeight 8, g2) `Above` Bottom (minBound, g1)
     & versionCheats .~ VersionCheats
@@ -268,7 +255,6 @@ yinTransitionCpmTestVersion g = buildTestVersion $ \v -> v
         StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis
         )
-    & versionQuirks .~ noQuirks
     & versionGenesis .~ VersionGenesis
         { _genesisBlockPayload = onChains $
             (unsafeChainId 0, PIN0.payloadBlock) :
@@ -320,7 +306,6 @@ auditFixTransitionCpmTestVersion g = buildTestVersion $ \v -> v
         StoaAuditFix -> AllChains (ForkAtBlockHeight (BlockHeight 20))
         _ -> AllChains ForkAtGenesis
         )
-    & versionQuirks .~ noQuirks
     & versionGenesis .~ VersionGenesis
         { _genesisBlockPayload = onChains $
             (unsafeChainId 0, PIN0.payloadBlock) :
@@ -355,7 +340,6 @@ pact5CheckpointerTestVersion g1 = buildTestVersion $ \v -> v
         StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis
     )
-    & versionQuirks .~ noQuirks
     & versionUpgrades .~ AllChains HM.empty
     & versionGraphs .~ Bottom (minBound, g1)
     & versionCheats .~ VersionCheats
@@ -513,60 +497,6 @@ slowForkingCpmTestVersion g = buildTestVersion $ \v -> v
     & versionForks .~ slowForks
     & versionVerifierPluginNames .~ AllChains
         (Bottom (minBound, Set.fromList $ map VerifierName ["allow", "hyperlane_v3_announcement", "hyperlane_v3_message"]))
-    & versionQuirks .~ noQuirks
-
--- | CPM version (see `cpmTestVersion`) with forks and upgrades instantly enabled,
--- and with a gas fee quirk.
-quirkedGasInstantCpmTestVersion :: ChainGraph -> ChainwebVersion
-quirkedGasInstantCpmTestVersion g = buildTestVersion $ \v -> v
-    & cpmTestVersion g
-    & versionName .~ ChainwebVersionName ("quirked-instant-CPM-" <> toText g)
-    & versionForks .~ tabulateHashMap (\case
-        Pact5Fork -> AllChains ForkNever
-        -- StoaChain-only consensus fork: never on by default in test versions.
-        StoaMinGasPrice -> AllChains ForkNever
-        Pact6Fork -> AllChains ForkNever
-        StoaAuditFix -> AllChains ForkNever
-        _ -> AllChains ForkAtGenesis)
-    & versionQuirks .~ VersionQuirks
-        { _quirkGasFees = onChain (unsafeChainId 0)
-            $ HM.singleton (BlockHeight 2, TxBlockIdx 0) (P.Gas 1)
-        }
-    & versionGenesis .~ VersionGenesis
-        { _genesisBlockPayload = onChains $
-            (unsafeChainId 0, IN0.payloadBlock) :
-            [(n, INN.payloadBlock) | n <- HS.toList (unsafeChainId 0 `HS.delete` graphChainIds g)]
-        , _genesisBlockTarget = AllChains maxTarget
-        , _genesisTime = AllChains $ BlockCreationTime epoch
-        }
-    & versionUpgrades .~ AllChains mempty
-    & versionVerifierPluginNames .~ AllChains (Bottom (minBound, mempty))
-
--- | CPM version (see `cpmTestVersion`) with forks and upgrades instantly enabled,
--- and with a gas fee quirk.
-quirkedGasPact5InstantCpmTestVersion :: ChainGraph -> ChainwebVersion
-quirkedGasPact5InstantCpmTestVersion g = buildTestVersion $ \v -> v
-    & cpmTestVersion g
-    & versionName .~ ChainwebVersionName ("quirked-pact5-instant-CPM-" <> toText g)
-    & versionForks .~ tabulateHashMap (\case
-        -- StoaChain-only consensus fork: never on by default in test versions.
-        StoaMinGasPrice -> AllChains ForkNever
-        Pact6Fork -> AllChains ForkNever
-        StoaAuditFix -> AllChains ForkNever
-        _ -> AllChains ForkAtGenesis)
-    & versionQuirks .~ VersionQuirks
-        { _quirkGasFees = onChain (unsafeChainId 0)
-            $ HM.singleton (BlockHeight 1, TxBlockIdx 0) (P.Gas 1)
-        }
-    & versionGenesis .~ VersionGenesis
-        { _genesisBlockPayload = onChains $
-            (unsafeChainId 0, QPIN0.payloadBlock) :
-            [(n, QPINN.payloadBlock) | n <- HS.toList (unsafeChainId 0 `HS.delete` graphChainIds g)]
-        , _genesisBlockTarget = AllChains maxTarget
-        , _genesisTime = AllChains $ BlockCreationTime epoch
-        }
-    & versionUpgrades .~ AllChains mempty
-    & versionVerifierPluginNames .~ AllChains (Bottom (minBound, mempty))
 
 -- | CPM version (see `cpmTestVersion`) with forks and upgrades quickly enabled.
 fastForkingCpmTestVersion :: ChainGraph -> ChainwebVersion
@@ -574,7 +504,6 @@ fastForkingCpmTestVersion g = buildTestVersion $ \v -> v
     & cpmTestVersion g
     & versionName .~ ChainwebVersionName ("fastfork-CPM-" <> toText g)
     & versionForks .~ fastForks
-    & versionQuirks .~ noQuirks
 
 -- | CPM version (see `cpmTestVersion`) with forks and upgrades quickly enabled
 -- but with no SPV bridge.
@@ -583,7 +512,6 @@ noBridgeCpmTestVersion g = buildTestVersion $ \v -> v
     & cpmTestVersion g
     & versionName .~ ChainwebVersionName ("nobridge-CPM-" <> toText g)
     & versionForks .~ (fastForks & at SPVBridge ?~ AllChains ForkNever)
-    & versionQuirks .~ noQuirks
 
 -- | CPM version (see `cpmTestVersion`) with forks and upgrades instantly enabled
 -- at genesis EXCEPT Pact 5.
@@ -600,7 +528,6 @@ instantCpmTestVersion g = buildTestVersion $ \v -> v
         StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis
         )
-    & versionQuirks .~ noQuirks
     & versionGenesis .~ VersionGenesis
         { _genesisBlockPayload = onChains $
             (unsafeChainId 0, IN0.payloadBlock) :
@@ -634,7 +561,6 @@ pact5InstantCpmTestVersion g = buildTestVersion $ \v -> v
         StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis
         )
-    & versionQuirks .~ noQuirks
     & versionGenesis .~ VersionGenesis
         { _genesisBlockPayload = onChains $
             (unsafeChainId 0, PIN0.payloadBlock) :
@@ -672,7 +598,6 @@ pact5SlowCpmTestVersion g = buildTestVersion $ \v -> v
         StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis
         )
-    & versionQuirks .~ noQuirks
     & versionGenesis .~ VersionGenesis
         { _genesisBlockPayload = onChains $
             (unsafeChainId 0, IN0.payloadBlock) :
@@ -708,7 +633,6 @@ instantCpmTransitionTestVersion g = buildTestVersion $ \v -> v
         StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis
         )
-    & versionQuirks .~ noQuirks
     & versionGenesis .~ VersionGenesis
         { _genesisBlockPayload = onChains $
             (unsafeChainId 0, IN0.payloadBlock) :

@@ -107,8 +107,6 @@ library
         , Chainweb.BlockHeader.Genesis.InstantTimedCPM1to9Payload
         , Chainweb.BlockHeader.Genesis.Pact5InstantTimedCPM0Payload
         , Chainweb.BlockHeader.Genesis.Pact5InstantTimedCPM1to9Payload
-        , Chainweb.BlockHeader.Genesis.QuirkedGasPact5InstantTimedCPM0Payload
-        , Chainweb.BlockHeader.Genesis.QuirkedGasPact5InstantTimedCPM1to9Payload
         , Chainweb.BlockHeader.Genesis.Stoa0Payload
         , Chainweb.BlockHeader.Genesis.Stoa1to9Payload
         , Chainweb.BlockHeader.Validation
@@ -695,7 +693,6 @@ test-suite chainweb-tests
         Chainweb.Test.Stoa.LegacyVerifiers
         Chainweb.Test.Stoa.MempoolAdmission
         Chainweb.Test.Stoa.MempoolApi
-        Chainweb.Test.Stoa.NoQuirks
         Chainweb.Test.Stoa.ReadPathApi
         Chainweb.Test.Stoa.RetiredHeaderGuards
         Chainweb.Test.Stoa.RetiredPactFlags

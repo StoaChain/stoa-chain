@@ -101,7 +101,6 @@ tests baseRdb = testGroup "Pact5 TransactionExecTest"
     , testCase "payload failure all gas should go to the miner - insufficient funds" (payloadFailureShouldPayAllGasToTheMinerInsufficientFunds baseRdb)
     , testCase "event spec" (testEvents baseRdb)
     , testCase "writes from failed transaction should not make it into the db" (testWritesFromFailedTxDontMakeItIn baseRdb)
-    , testCase "quirk spec" (quirkSpec baseRdb)
     , testCase "test writes to nonexistent tables" (testWritesToNonExistentTables baseRdb)
     , testCase "test CommandResult 5 is read by the SPV proofs" (testCommandResultSpvDecoding baseRdb)
     , testCase "test hash-keccak256" (testKeccak256 baseRdb)
@@ -492,39 +491,6 @@ applyCmdSpec rdb = readFromAfterGenesis v rdb $ do
                             P.match InMemDb._ReadEntry P.succeed
                         ]
                 ]
-
-quirkSpec :: RocksDb -> IO ()
-quirkSpec rdb = readFromAfterGenesis quirkVer rdb $
-    pactTransaction Nothing $ \pactDb -> do
-        cmd <- buildCwCmd v (defaultCmd cid)
-            { _cbRPC = mkExec' "(* 1000 200000)"
-            , _cbSigners = [mkEd25519Signer' sender00 []]
-            , _cbSender = "sender00"
-            , _cbGasPrice = GasPrice 2
-            , _cbGasLimit = GasLimit (Gas 70_000)
-            }
-        let txCtx = TxContext
-                { _tcParentHeader = ParentHeader (gh quirkVer cid)
-                , _tcMiner = noMiner
-                }
-        logger <- testLogger
-        applyCmd logger Nothing pactDb txCtx (TxBlockIdx 0) noSPVSupport (Gas 1) (view payloadObj <$> cmd)
-            >>= P.match _Right
-            ? P.checkAll
-            -- gas buy event
-                [ P.fun _crEvents ? P.list
-                    [ event
-                        (P.equals "TRANSFER")
-                        -- gas 1, gas price 2
-                        (P.equals [PString "sender00", PString "NoMiner", PDecimal (1 * 2)])
-                        (P.equals coinModuleName)
-                    ]
-                , P.fun _crResult ? P.equals ? PactResultOk (PInteger (1000 * 200000))
-                -- quirked gas
-                , P.fun _crGas ? P.equals ? Gas 1
-                ]
-    where
-    quirkVer = quirkedGasPact5InstantCpmTestVersion petersen
 
 applyCmdVerifierSpec :: RocksDb -> IO ()
 applyCmdVerifierSpec rdb = readFromAfterGenesis v rdb $

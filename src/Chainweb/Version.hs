@@ -56,9 +56,6 @@ module Chainweb.Version
     , ChainwebVersion(..)
     , TxIdxInBlock(..)
     , _TxBlockIdx
-    , VersionQuirks(..)
-    , noQuirks
-    , quirkGasFees
     , versionForks
     , versionBlockDelay
     , versionCheats
@@ -75,7 +72,6 @@ module Chainweb.Version
     , versionWindow
     , versionGenesis
     , versionVerifierPluginNames
-    , versionQuirks
     , versionForkNumber
     , versionForkVoteCastingLength
     , genesisBlockPayload
@@ -171,7 +167,6 @@ import Data.Word
 import GHC.Generics(Generic)
 import GHC.TypeLits
 import GHC.Stack
-import Pact.Core.Gas.Types (Gas)
 import Chainweb.BlockCreationTime
 import Chainweb.BlockHeight
 import Chainweb.ChainId
@@ -475,20 +470,6 @@ newtype TxIdxInBlock = TxBlockIdx Word
 
 makePrisms ''TxIdxInBlock
 
--- The type of quirks, i.e. special validation behaviors that are in some
--- sense one-offs which can't be expressed as upgrade transactions and must be
--- preserved.
-newtype VersionQuirks = VersionQuirks
-    { _quirkGasFees :: ChainMap (HashMap (BlockHeight, TxIdxInBlock) Gas)
-    }
-    deriving stock (Show, Eq, Ord, Generic)
-    deriving anyclass (NFData)
-
-noQuirks :: VersionQuirks
-noQuirks = VersionQuirks
-    { _quirkGasFees = AllChains HM.empty
-    }
-
 -- | Chainweb versions are sets of properties that must remain consistent among
 -- all nodes on the same network. For examples see `Chainweb.Version.Mainnet`,
 -- `Chainweb.Version.Testnet`, `Chainweb.Version.RecapDevelopment`, and
@@ -547,8 +528,6 @@ data ChainwebVersion
         -- ^ Version-specific defaults that can be overridden elsewhere.
     , _versionVerifierPluginNames :: ChainMap (Rule ForkHeight (Set VerifierName))
         -- ^ Verifier plugins that can be run to verify transaction contents.
-    , _versionQuirks :: VersionQuirks
-        -- ^ Modifications to behavior at particular blockheights
     , _versionForkNumber :: ForkNumber
         -- ^ The current fork number for this version. Starting with
         -- chainweb-node version 2.33, fork numbers replace named forks. Fork
@@ -654,7 +633,6 @@ makeLensesWith (lensRules & generateLazyPatterns .~ True) 'ChainwebVersion
 makeLensesWith (lensRules & generateLazyPatterns .~ True) 'VersionGenesis
 makeLensesWith (lensRules & generateLazyPatterns .~ True) 'VersionCheats
 makeLensesWith (lensRules & generateLazyPatterns .~ True) 'VersionDefaults
-makeLensesWith (lensRules & generateLazyPatterns .~ True) 'VersionQuirks
 
 genesisBlockPayloadHash :: ChainwebVersion -> ChainId -> BlockPayloadHash
 genesisBlockPayloadHash v cid = v ^?! versionGenesis . genesisBlockPayload . atChain cid . to _payloadWithOutputsPayloadHash
