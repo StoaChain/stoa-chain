@@ -42,6 +42,8 @@ module Chainweb.Pact.PactService.ExecBlock
     , pact6BlockEngine
     , continueBlock
     , execExistingBlock
+    , checkTxsDistinct
+    , repeatedTxHashes
     , validateHashes
     , transactionsFromPayload
     , newTimeout
@@ -49,6 +51,7 @@ module Chainweb.Pact.PactService.ExecBlock
     , InvalidTransactions
     ) where
 
+import Chainweb.BlockHash (blockHashToText)
 import Chainweb.BlockHeader
 import Chainweb.BlockHeight
 import Chainweb.Logger
@@ -402,6 +405,17 @@ execExistingBlock be currHeader payload = do
   db <- view psBlockDbEnv
   isGenesis <- view psIsGenesis
   blockHandlePreCoinbase <- use pbBlockHandle
+  -- From 'StoaAuditFix' on, a block may carry a transaction at most once. This
+  -- is a property of the whole block, so it is checked here, once, before any
+  -- transaction is validated or run: the per-transaction checks below each see
+  -- one transaction against the state before the block, and cannot see its
+  -- siblings. Below the fork height nothing is checked.
+  case checkTxsDistinct v cid (view blockHeight currHeader) (beTxHash be <$> V.toList txs) of
+    Right () -> return ()
+    Left dups -> throwM $ BlockValidationFailure $ BlockValidationFailureMsg $
+      "duplicate transaction hashes within block " <> blockHashToText (view blockHash currHeader)
+        <> " at height " <> sshow (view blockHeight currHeader)
+        <> ": " <> T.intercalate ", " (toText <$> dups)
   let
     txValidationTime = ParentCreationTime (parentBlockHeader ^. blockCreationTime)
   errors <- liftIO $ flip foldMap txs $ \tx -> do
@@ -459,6 +473,33 @@ transactionsFromPayload be plData = do
   where
     toCWTransaction bs =
       evaluate (force (beDecodeTransaction be $ _transactionBytes bs))
+
+-- | The block-level transaction check of 'StoaAuditFix', given the hashes
+-- ('beTxHash', the request key) of a block's transactions in block order.
+--
+-- At and after the fork height a block is valid only if no transaction occurs
+-- in it twice; @Left@ lists the ones that do. Below the height this is always
+-- @Right ()@ and does not look at the hashes, so replaying history is
+-- unchanged.
+checkTxsDistinct
+    :: ChainwebVersion -> ChainId -> BlockHeight -> [TransactionHash]
+    -> Either [TransactionHash] ()
+checkTxsDistinct v cid bh hashes
+    | not (stoaAuditFix v cid bh) = Right ()
+    | otherwise = case repeatedTxHashes hashes of
+        [] -> Right ()
+        dups -> Left dups
+
+-- | The values that occur more than once, each listed once, in the order in
+-- which they first repeat.
+repeatedTxHashes :: Ord h => [h] -> [h]
+repeatedTxHashes = go S.empty S.empty
+  where
+    go _ _ [] = []
+    go seen reported (h : hs)
+        | h `S.member` reported = go seen reported hs
+        | h `S.member` seen = h : go seen (S.insert h reported) hs
+        | otherwise = go (S.insert h seen) reported hs
 
 -- | Check that the two payloads agree. If we have access to the outputs, we
 -- check those too.

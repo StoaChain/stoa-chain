@@ -714,6 +714,7 @@ test-suite chainweb-tests
         Chainweb.Test.SPV.EventProof
         Chainweb.Test.Stoa.AuditFixFork
         Chainweb.Test.Stoa.AuditFixTransition
+        Chainweb.Test.Stoa.BlockTxsDistinct
         Chainweb.Test.Stoa.GasFloor
         Chainweb.Test.Stoa.RetiredPactFlags
         Chainweb.Test.Stoa.VerifierGas

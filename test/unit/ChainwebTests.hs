@@ -51,6 +51,7 @@ import qualified Chainweb.Test.Mempool.Sync (tests)
 import qualified Chainweb.Test.MinerReward (tests)
 import qualified Chainweb.Test.Stoa.AuditFixFork (tests)
 import qualified Chainweb.Test.Stoa.AuditFixTransition (tests)
+import qualified Chainweb.Test.Stoa.BlockTxsDistinct (tests)
 import qualified Chainweb.Test.Stoa.GasFloor (tests)
 import qualified Chainweb.Test.Stoa.RetiredPactFlags (tests)
 import qualified Chainweb.Test.Stoa.VerifierGas (tests)
@@ -126,6 +127,7 @@ suite rdb =
         , Chainweb.Test.Pact5.SignedListPluginTests.tests rdb
         , Chainweb.Test.Stoa.YinTransition.tests rdb
         , Chainweb.Test.Stoa.AuditFixTransition.tests rdb
+        , Chainweb.Test.Stoa.BlockTxsDistinct.tests rdb
         , Chainweb.Test.Pact5.TransactionTests.tests
         , Chainweb.Test.Pact4Reference.Wire.tests
         , Chainweb.Test.Pact4Reference.Gas.tests
