@@ -938,11 +938,9 @@ benchmark bench
         , deepseq >= 1.4
         , direct-sqlite
         , exceptions >= 0.8
-        , file-embed >= 0.0
         , lens >= 4.17
         , loglevel >= 0.1
         , mtl >= 2.3
-        , pact
         , pact-json >= 0.1
         , pact-tng
         , pact-tng:pact-request-api
@@ -954,4 +952,3 @@ benchmark bench
         , text >= 2.0
         , unordered-containers
         , vector >= 0.12.2
-        , yaml >= 0.11

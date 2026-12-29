@@ -39,6 +39,7 @@ import Control.Monad.Except
 import Control.Monad.IO.Class
 import Control.Monad.Reader
 import Control.Monad.Trans.Resource
+import Data.Aeson qualified as Aeson
 import Data.Decimal
 import Data.HashMap.Strict qualified as HashMap
 import Data.IORef
@@ -65,6 +66,9 @@ import Pact.Core.SPV (noSPVSupport)
 import Pact.Core.Verifiers
 import Chainweb.Pact.KeySet qualified as Pact4
 import Pact.JSON.Encode qualified as J
+-- Pact 4 is only used by testCommandResult5To4, see 'toPact4CommandResult'.
+import Pact.Types.Command qualified as P4
+import Pact.Types.Hash qualified as P4
 import PropertyMatchers ((?), pattern (:=>))
 import PropertyMatchers qualified as P
 import Test.Tasty
@@ -958,6 +962,16 @@ testCommandResult5To4 rdb = readFromAfterGenesis v rdb $ do
                 ? P.fun toPact4CommandResult
                 ? P.forced
             ]
+
+-- | Re-read a Pact 5 command result with Pact 4's decoder. The SPV output
+-- proof code (Chainweb.SPV.OutputProof) still decodes transaction outputs as
+-- Pact 4 command results, which is what testCommandResult5To4 guards; this
+-- helper (and the Pact 4 imports above) go when that code moves off Pact 4.
+toPact4CommandResult :: TestPact5CommandResult -> P4.CommandResult P4.Hash
+toPact4CommandResult cr5 =
+    case Aeson.eitherDecodeStrictText (J.encodeText cr5) of
+        Left err -> error $ "toPact4CommandResult: decode failed: " ++ err
+        Right cr4 -> cr4
 
 cid :: ChainId
 cid = unsafeChainId 0

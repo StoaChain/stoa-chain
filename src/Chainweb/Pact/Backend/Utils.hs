@@ -46,7 +46,6 @@ module Chainweb.Pact.Backend.Utils
   -- * SQLite conversions and assertions
   , toUtf8
   , fromUtf8
-  , asStringUtf8
   , convSavepointName
   , expectSingleRowCol
   , expectSingle
@@ -86,7 +85,6 @@ import System.LogLevel
 
 import qualified Chainweb.Pact.Backend.SQLite.Types as Pact4
 import qualified Pact.Core.Persistence as Pact5
-import Pact.Types.Util (AsString(..))
 
 
 -- chainweb
@@ -123,10 +121,6 @@ toUtf8 = SQ3.Utf8 . T.encodeUtf8
 fromUtf8 :: SQ3.Utf8 -> Text
 fromUtf8 (SQ3.Utf8 bytes) = T.decodeUtf8 bytes
 {-# INLINE fromUtf8 #-}
-
-asStringUtf8 :: AsString a => a -> SQ3.Utf8
-asStringUtf8 = toUtf8 . asString
-{-# INLINE asStringUtf8 #-}
 
 
 -- -------------------------------------------------------------------------- --
@@ -208,16 +202,16 @@ expectSingleRowCol _ [[s]] = return s
 expectSingleRowCol s v =
   internalError $
   "expectSingleRowCol: "
-  <> asString s <>
+  <> T.pack s <>
   " expected single row and column result, got: "
-  <> asString (show v)
+  <> T.pack (show v)
 
 expectSingle :: Show a => String -> [a] -> IO a
 expectSingle _ [s] = return s
 expectSingle desc v =
   internalError $
-  "Expected single-" <> asString (show desc) <> " result, got: " <>
-  asString (show v)
+  "Expected single-" <> T.pack (show desc) <> " result, got: " <>
+  T.pack (show v)
 
 chainwebPragmas :: [Pact4.Pragma]
 chainwebPragmas =
@@ -284,7 +278,7 @@ openSQLiteConnection file ps = open2 file >>= \case
     Left (err, msg) ->
       internalError $
       "withSQLiteConnection: Can't open db with "
-      <> asString (show err) <> ": " <> asString (show msg)
+      <> T.pack (show err) <> ": " <> T.pack (show msg)
     Right r -> do
       Pact4.runPragmas r ps
       return r
