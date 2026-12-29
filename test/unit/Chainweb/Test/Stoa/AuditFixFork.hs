@@ -211,7 +211,6 @@ testVersionSample =
         , pact5CheckpointerTestVersion
         , pact5SlowCpmTestVersion
         , instantCpmTransitionTestVersion
-        , pact53TransitionCpmTestVersion
         , auditFixTransitionCpmTestVersion
         ]
 

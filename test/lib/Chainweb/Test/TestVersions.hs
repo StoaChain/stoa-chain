@@ -22,7 +22,6 @@ module Chainweb.Test.TestVersions
     , pact5CheckpointerTestVersion
     , pact5SlowCpmTestVersion
     , instantCpmTransitionTestVersion
-    , pact53TransitionCpmTestVersion
     ) where
 
 import Control.Lens hiding (elements)
@@ -37,8 +36,6 @@ import qualified Chainweb.BlockHeader.Genesis.InstantTimedCPM0Payload as IN0
 import qualified Chainweb.BlockHeader.Genesis.InstantTimedCPM1to9Payload as INN
 import qualified Chainweb.BlockHeader.Genesis.Pact5InstantTimedCPM0Payload as PIN0
 import qualified Chainweb.BlockHeader.Genesis.Pact5InstantTimedCPM1to9Payload as PINN
-import qualified Chainweb.BlockHeader.Genesis.Pact53TransitionTimedCPM0Payload as PIT0
-import qualified Chainweb.BlockHeader.Genesis.Pact53TransitionTimedCPM1to9Payload as PITN
 import qualified Chainweb.BlockHeader.Genesis.QuirkedGasPact5InstantTimedCPM0Payload as QPIN0
 import qualified Chainweb.BlockHeader.Genesis.QuirkedGasPact5InstantTimedCPM1to9Payload as QPINN
 
@@ -145,9 +142,6 @@ testVersions = _versionName <$> concat
         | g :: KnownGraph <- [minBound..maxBound]
         ]
     ,   [ instantCpmTransitionTestVersion (knownChainGraph g)
-        | g :: KnownGraph <- [minBound..maxBound]
-        ]
-    ,   [ pact53TransitionCpmTestVersion (knownChainGraph g)
         | g :: KnownGraph <- [minBound..maxBound]
         ]
         -- APPEND-ONLY below this point: a test version's `versionCode` is
@@ -655,38 +649,6 @@ pact5InstantCpmTestVersion g = buildTestVersion $ \v -> v
     & versionSpvProofRootValidWindow .~
         ( (ForkAtBlockHeight $ BlockHeight 5, Nothing) `Above`
             Bottom (minBound, Just 20)
-        )
-
-pact53TransitionCpmTestVersion :: ChainGraph -> ChainwebVersion
-pact53TransitionCpmTestVersion g = buildTestVersion $ \v -> v
-    & cpmTestVersion g
-    & versionName .~ ChainwebVersionName ("pact53-transition-CPM-" <> toText g)
-    & versionForks .~ tabulateHashMap (\case
-        -- SPV Bridge is not in effect for Pact 5 yet.
-        SPVBridge -> AllChains ForkNever
-
-        Chainweb230Pact -> AllChains $ ForkAtBlockHeight (BlockHeight 5)
-
-        -- StoaChain-only consensus fork: never on by default in test versions.
-        StoaMinGasPrice -> AllChains ForkNever
-        Pact6Fork -> AllChains ForkNever
-        StoaAuditFix -> AllChains ForkNever
-        _ -> AllChains ForkAtGenesis
-        )
-    & versionQuirks .~ noQuirks
-    & versionGenesis .~ VersionGenesis
-        { _genesisBlockPayload = onChains $
-            (unsafeChainId 0, PIT0.payloadBlock) :
-            [(n, PITN.payloadBlock) | n <- HS.toList (unsafeChainId 0 `HS.delete` graphChainIds g)]
-        , _genesisBlockTarget = AllChains maxTarget
-        , _genesisTime = AllChains $ BlockCreationTime epoch
-        }
-    & versionUpgrades .~ AllChains mempty
-    & versionVerifierPluginNames .~ AllChains
-        (Bottom
-            ( minBound
-            , Set.fromList $ map VerifierName ["allow", "hyperlane_v3_announcement", "hyperlane_v3_message"]
-            )
         )
 
 -- | CPM version (see `cpmTestVersion`) with forks and upgrades instantly enabled

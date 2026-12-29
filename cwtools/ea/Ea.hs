@@ -78,7 +78,6 @@ main = do
       [ fastnet
       , instantnet
       , pact5Instantnet
-      , pact53Transitionnet
       , quirkedPact5Instantnet
       , stoaNet
       , genTxModules
@@ -92,7 +91,6 @@ main = do
     fastnet = mkPayloads [fastTimedCPM0, fastTimedCPMN]
     instantnet = mkPayloads [instantCPM0, instantCPMN]
     pact5Instantnet = mkPayloads [pact5InstantCPM0, pact5InstantCPMN]
-    pact53Transitionnet = mkPayloads [pact53TransitionCPM0, pact53TransitionCPMN]
     quirkedPact5Instantnet = mkPayloads [quirkedPact5InstantCPM0, quirkedPact5InstantCPMN]
     stoaNet = mkPayloads [stoa0, stoaN]
 
