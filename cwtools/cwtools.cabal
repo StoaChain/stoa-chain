@@ -132,7 +132,6 @@ executable db-checksum
         , directory
         , ram >=0.2.2
         , mtl
-        , pact
         , safe-exceptions
         , text
         , unordered-containers
@@ -162,7 +161,6 @@ executable ea
         , chainweb-storage
         , lens
         , loglevel
-        , pact
         , pact-tng
         , pact-tng:pact-request-api
         , temporary
@@ -223,8 +221,9 @@ executable header-dump
         , lens-aeson
         , loglevel
         , mtl
-        , pact
         , pact-json
+        , pact-tng
+        , pact-tng:pact-request-api
         , rocksdb-haskell-kadena
         , streaming
         , text
@@ -313,8 +312,9 @@ executable tx-list
         , lens
         , loglevel
         , mtl
-        , pact
         , pact-json
+        , pact-tng
+        , pact-tng:pact-request-api
         , servant-client
         , streaming
         , text

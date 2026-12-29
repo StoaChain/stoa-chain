@@ -52,7 +52,8 @@ import Data.LogMessage
 import GHC.Generics
 import Network.HTTP.Client
 import Network.HTTP.Client.TLS
-import Pact.Types.Command
+import Pact.Core.Command.Types (Command(..), CommandResult)
+import Pact.Core.Errors (PactOnChainError)
 import Servant.Client
 import System.LogLevel
 import Data.ByteString.Lazy qualified as BL
@@ -258,7 +259,7 @@ runOutputs config logg = do
             (return 0)
             (const $ return ())
 
-prettyCommandWithOutputs :: Bool -> (BlockHeight, Command T.Text, CommandResult T.Text) -> T.Text
+prettyCommandWithOutputs :: Bool -> (BlockHeight, Command T.Text, CommandResult T.Text PactOnChainError) -> T.Text
 prettyCommandWithOutputs p (bh, c, o) = T.decodeUtf8
     $ BL.toStrict
     $ (if p then encodePretty else encode)
@@ -277,7 +278,7 @@ txOutputsStream
     :: Config
     -> Manager
     -> LogFunction
-    -> S.Stream (Of (BlockHeight, Command T.Text, CommandResult T.Text)) IO ()
+    -> S.Stream (Of (BlockHeight, Command T.Text, CommandResult T.Text PactOnChainError)) IO ()
 txOutputsStream config mgr logg = do
         hdb <- liftIO $ devNetDb config mgr logg
 

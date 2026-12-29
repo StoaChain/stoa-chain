@@ -32,6 +32,7 @@ import Chainweb.BlockHeight
 import Chainweb.ChainValue
 import Chainweb.Logger
 import Chainweb.Miner.Pact
+import Chainweb.Pact.RestAPI.Command qualified as RestAPI (toPact5RequestKey)
 import Chainweb.Payload
 import Chainweb.Payload.PayloadStore
 import Chainweb.Payload.PayloadStore.RocksDB
@@ -68,9 +69,9 @@ import Data.Vector qualified as V
 import Database.RocksDB.Base qualified as R
 import GHC.Generics hiding (to)
 import Numeric.Natural
+import Pact.Core.Command.Types (Command(..), CommandResult(..), PactResult(..))
+import Pact.Core.Errors (PactOnChainError)
 import Pact.JSON.Encode qualified as J
-import Pact.Types.Command
-import Pact.Types.PactError
 import Streaming.Prelude qualified as S
 import System.Directory
 import System.LogLevel
@@ -521,23 +522,44 @@ coinbaseOutput l = S.map $ over l _payloadWithOutputsCoinbase
 
 coinbaseResult
     :: MonadThrow m
-    => Traversal a b PayloadWithOutputs (CommandResult T.Text)
+    => Traversal a b PayloadWithOutputs (CommandResult T.Text PactOnChainError)
     -> S.Stream (Of a) m r
     -> S.Stream (Of b) m r
 coinbaseResult l = S.mapM
-    $ l (decodeStrictOrThrow' . _coinbaseOutput . _payloadWithOutputsCoinbase)
+    $ l (fmap _coinbaseCommandResult . decodeStrictOrThrow' . _coinbaseOutput . _payloadWithOutputsCoinbase)
+
+-- | The command result of a coinbase output.
+--
+-- Pact 5 decodes the request key of a command result as a 32-byte hash, but
+-- the request key of a coinbase is the UTF-8 encoding of the parent block
+-- hash's base64url text, i.e. 43 bytes (see @applyCoinbase@), so Pact 5's
+-- decoder rejects every coinbase output ("Invalid hash length 58"). The
+-- request key is decoded like the request key of a REST request instead
+-- (unpadded base64url of any length, as Pact 4 did), and the rest of the
+-- result with Pact 5's own decoder.
+--
+newtype CoinbaseCommandResult = CoinbaseCommandResult
+    { _coinbaseCommandResult :: CommandResult T.Text PactOnChainError }
+
+instance FromJSON CoinbaseCommandResult where
+    parseJSON v = do
+        rk <- withObject "CommandResult" (.: "reqKey") v
+        r <- parseJSON (v & key "reqKey" .~ placeholder)
+        return $ CoinbaseCommandResult r { _crReqKey = RestAPI.toPact5RequestKey rk }
+      where
+        -- a well-formed 32-byte request key, overwritten right away
+        placeholder = String (T.replicate 43 "A")
 
 failures
     :: Monad m
-    => Traversal a b (CommandResult T.Text) (Maybe PactError)
+    => Traversal a b (CommandResult T.Text PactOnChainError) (Maybe PactOnChainError)
     -> S.Stream (Of a) m r
     -> S.Stream (Of b) m r
 failures l = S.map $ over l (go . _crResult)
   where
-    go :: PactResult -> Maybe PactError
-    go (PactResult x) = case x of
-        Left e -> Just e
-        Right _ -> Nothing
+    go :: PactResult PactOnChainError -> Maybe PactOnChainError
+    go (PactResultErr e) = Just e
+    go (PactResultOk _) = Nothing
 
 transactionsWithOutputs
     :: MonadThrow m
@@ -552,7 +574,7 @@ transactionsWithOutputs l = S.mapM $ l
         )
     . _payloadWithOutputsTransactions
 
-commandWithOutputsValue :: (Command T.Text, CommandResult T.Text) -> Value
+commandWithOutputsValue :: (Command T.Text, CommandResult T.Text PactOnChainError) -> Value
 commandWithOutputsValue (c, o) = object
     [ "sigs" .= fmap J.toJsonViaEncode (_cmdSigs c)
     , "hash" .= J.toJsonViaEncode (_cmdHash c)
