@@ -12,26 +12,29 @@
 -- Below the fork the three verifier plugins stoa enables run exactly as they
 -- did on v3.2.1 ("Chainweb.VerifierPlugin.Legacy": the Pact 5 to Pact 4
 -- conversion of every proof and capability argument, the Pact-4-typed
--- plugins); from the fork on they run on Pact 5 values
--- ("Chainweb.VerifierPlugin"). This mines an in-process network of
--- 'auditFixTransitionCpmTestVersion' (fork at block height 20) and puts the
--- same transactions into the blocks at 18 and 19 and at 20 and 21, one pair per
--- plugin whose result depends on the pipeline, and one transaction per plugin
--- whose result does not:
+-- plugins); from the fork on stoa enables only @signed_list@, which runs on
+-- Pact 5 values ("Chainweb.VerifierPlugin"). This mines an in-process network
+-- of 'auditFixTransitionCpmTestVersion' (fork at block height 20, stoa's
+-- verifier rule) and puts the same transactions into the blocks at 18 and 19
+-- and at 20 and 21:
 --
---   * @allow@ with a @null@ capability argument: 3.2.1 cannot decode it and
---     rejects the transaction; 3.3.0 grants the capability.
+--   * @allow@, with a valid proof and with a @null@ capability argument. Below
+--     the height it runs as on 3.2.1: the valid proof is accepted, and the
+--     @null@ is rejected because 3.2.1 cannot decode it. From the fork on
+--     @allow@ is no longer an enabled verifier, so both transactions fail as
+--     naming an unknown verifier.
 --
 --   * @hyperlane_v3_message@: from the fork on it is no longer an enabled
---     verifier (stoa's rule, which the transition version copies), so a
---     transaction that names it fails as naming an unknown verifier. Below the
---     height it runs as on 3.2.1: a valid message is accepted, and a wrong
---     message id is rejected with the value rendered the 3.2.1 way (Pact 4's
---     record syntax).
+--     verifier either. Below the height it runs as on 3.2.1: a valid message
+--     is accepted, and a wrong message id is rejected with the value rendered
+--     the 3.2.1 way (Pact 4's record syntax).
 --
 --   * @signed_list@ over one message list, signed under each preimage: the
 --     signature over the 3.2.1 preimage verifies only below the height, the
 --     signature over the 3.3.0 preimage only from it.
+--
+--   * a verifier name that no version registers: refused on both sides, with
+--     the error that @allow@ and @hyperlane_v3_message@ get from the fork on.
 --
 -- and @/local@ follows the height of the block it executes in.
 --
@@ -189,9 +192,25 @@ hlWrongIdLegacy :: Text
 hlWrongIdLegacy = "Invalid message id. Expected: PLiteral (LString {_lString = \""
     <> encodeB64UrlNoPaddingText hlMessageId <> "\"}) but got PLiteral (LString {_lString = \"wrong-id\"})"
 
+-- | The rejection of a transaction that names a verifier its block does not
+-- enable: a name that was never registered, or, from the fork on, @allow@ or
+-- @hyperlane_v3_message@.
+notEnabled :: Text -> Text
+notEnabled n = "verifier does not exist: " <> n
+
 -- | Any transaction that names @hyperlane_v3_message@, from the fork on.
 hlNotEnabled :: Text
-hlNotEnabled = "verifier does not exist: hyperlane_v3_message"
+hlNotEnabled = notEnabled "hyperlane_v3_message"
+
+-- | Any transaction that names @allow@, from the fork on.
+allowNotEnabled :: Text
+allowNotEnabled = notEnabled "allow"
+
+-- | A verifier under a name that no version registers.
+neverRegistered :: Verifier ParsedVerifierProof
+neverRegistered = Verifier (VerifierName "no_such_verifier")
+    (ParsedVerifierProof (PString (allowProofText ["\"x\""])))
+    [capC [PString "x"]]
 
 -- | @signed_list@: one message list, signed under the 3.2.1 preimage and under
 -- the 3.3.0 one. The amount carries a trailing zero and a mantissa that is not
@@ -258,7 +277,7 @@ tests baseRdb = testGroup "verifier pipeline across StoaAuditFix (test version)"
                         when (cur > h) $
                             assertFailure ("already at " <> show cur <> ", past " <> show h)
                         replicateM_ (int (h - cur)) (CutFixture.advanceAllChains_ fx)
-                    -- the same seven transactions (fresh nonces), mined into
+                    -- the same eight transactions (fresh nonces), mined into
                     -- the next block
                     mineBatch :: IO [Maybe TestPact5CommandResult]
                     mineBatch = do
@@ -270,6 +289,7 @@ tests baseRdb = testGroup "verifier pipeline across StoaAuditFix (test version)"
                             , (Gas 25_000, [hlWrongId])
                             , (Gas 7_000, [slLegacySig])
                             , (Gas 7_000, [slCurrentSig])
+                            , (Gas 5_000, [neverRegistered])
                             ]
                         send fx v chain0 txs
                         CutFixture.advanceAllChains_ fx
@@ -282,22 +302,29 @@ tests baseRdb = testGroup "verifier pipeline across StoaAuditFix (test version)"
                         , rejectedAt h hlWrongIdLegacy
                         , okAt h
                         , rejectedAt h "Signature verification failed"
+                        , rejectedAt h (notEnabled "no_such_verifier")
                         ]
                     currentBlock h =
                         [ okAt h
-                        , okAt h
-                        , okAt h
+                        , rejectedAt h allowNotEnabled
+                        , rejectedAt h allowNotEnabled
                         , rejectedAt h hlNotEnabled
                         , rejectedAt h hlNotEnabled
                         , rejectedAt h "Signature verification failed"
                         , okAt h
+                        , rejectedAt h (notEnabled "no_such_verifier")
                         ]
-                    localAllowNull :: IO TestPact5CommandResult
-                    localAllowNull = do
-                        tx <- verifierTx (Gas 5_000) [allowNull]
+                    localWith :: Gas -> [Verifier ParsedVerifierProof] -> IO TestPact5CommandResult
+                    localWith gas vs = do
+                        tx <- verifierTx gas vs
                         r <- local fx v chain0 Nothing Nothing Nothing tx
                         maybe (assertFailure "no /local command result") return
                             (r ^? _Pact5LocalResultLegacy)
+                    localRejected :: Text -> P.Prop TestPact5CommandResult
+                    localRejected msg = P.fun _crResult ? P.match _PactResultErr ? P.fun (_boundedText . _peMsg)
+                        ? P.equals msg
+                    localOk :: P.Prop TestPact5CommandResult
+                    localOk = P.fun _crResult ? P.match _PactResultOk ? P.succeed
 
                 step "the version has StoaAuditFix at block height 20 on every chain"
                 forM_ (chainIds v) $ \cid ->
@@ -312,11 +339,11 @@ tests baseRdb = testGroup "verifier pipeline across StoaAuditFix (test version)"
                 step "mine until the newest blocks are at 17"
                 mineTo (forkHeight - 3)
 
-                step "/local at the tip 17 executes at 18: the 3.2.1 pipeline"
-                localAllowNull >>= P.checkAll
-                    [ P.fun _crResult ? P.match _PactResultErr ? P.fun (_boundedText . _peMsg)
-                        ? P.equals ("argument was not a JSON-encoded capability: " <> allowProofText ["null"])
-                    ]
+                step "/local at the tip 17 executes at 18: the 3.2.1 pipeline, allow enabled"
+                localWith (Gas 5_000) [allowNull] >>=
+                    localRejected ("argument was not a JSON-encoded capability: " <> allowProofText ["null"])
+                localWith (Gas 5_000) [allowOk] >>= localOk
+                localWith (Gas 7_000) [slCurrentSig] >>= localRejected "Signature verification failed"
 
                 step "blocks at 18 and 19 (below the height): the 3.2.1 behaviour"
                 rs18 <- mineBatch
@@ -324,10 +351,12 @@ tests baseRdb = testGroup "verifier pipeline across StoaAuditFix (test version)"
                 rs19 <- mineBatch
                 rs19 & P.list (legacyBlock (forkHeight - 1))
 
-                step "/local at the tip 19 executes at 20: the 3.3.0 pipeline"
-                localAllowNull >>= P.checkAll [ P.fun _crResult ? P.match _PactResultOk ? P.succeed ]
+                step "/local at the tip 19 executes at 20: the 3.3.0 pipeline, allow not enabled"
+                localWith (Gas 5_000) [allowNull] >>= localRejected allowNotEnabled
+                localWith (Gas 5_000) [allowOk] >>= localRejected allowNotEnabled
+                localWith (Gas 7_000) [slCurrentSig] >>= localOk
 
-                step "blocks at 20 and 21 (the height and after): the 3.3.0 behaviour, hyperlane_v3_message no longer enabled"
+                step "blocks at 20 and 21 (the height and after): the 3.3.0 behaviour, allow and hyperlane_v3_message no longer enabled"
                 rs20 <- mineBatch
                 rs20 & P.list (currentBlock forkHeight)
                 rs21 <- mineBatch

@@ -300,7 +300,8 @@ yinTransitionCpmTestVersion g = buildTestVersion $ \v -> v
 -- * 'Chainweb32' at a block height, as on stoa. Its guard compares the
 --   parent's fork NUMBER, and test versions keep fork number 0, so below
 --   height 20 this version runs with stoa's execution flags.
--- * stoa's verifier plugins, active from genesis.
+-- * stoa's verifier rule: its three plugins below height 20, and only
+--   signed_list from it.
 -- * no SPV proof-root expiry, as on stoa.
 -- * one flat gas model (stoa's current one), so gas is comparable across the
 --   fork.
@@ -329,9 +330,10 @@ auditFixTransitionCpmTestVersion g = buildTestVersion $ \v -> v
         , _genesisTime = AllChains $ BlockCreationTime epoch
         }
     & versionUpgrades .~ AllChains mempty
-    -- stoa's verifier rule: hyperlane_v3_message is not enabled from the fork on
+    -- stoa's verifier rule: allow and hyperlane_v3_message are not enabled
+    -- from the fork on
     & versionVerifierPluginNames .~ AllChains
-        ( (ForkAtBlockHeight (BlockHeight 20), Set.fromList $ map VerifierName ["allow", "signed_list"])
+        ( (ForkAtBlockHeight (BlockHeight 20), Set.fromList $ map VerifierName ["signed_list"])
         `Above`
         Bottom
             ( minBound
