@@ -6,9 +6,7 @@ WHY THIS EDITS `stoa` IN PLACE INSTEAD OF ADDING A NEW VERSION MODULE
 ---------------------------------------------------------------------
 `Chainweb.Version.Registry.lookupVersionByCode` short-circuits:
 
-    | code == _versionCode mainnet   = mainnet
-    | code == _versionCode testnet04 = testnet04
-    | code == _versionCode stoa      = stoa      <-- hardcoded, bypasses the registry
+    | code == _versionCode stoa = stoa      <-- hardcoded, bypasses the registry
 
 and `ChainwebVersionCode` is part of every block header's Merkle log
 (`BlockHeader/Internal.hs`, `toLog`), so it determines the block hash.
@@ -37,15 +35,14 @@ Chain 0 at height 816,351 carries a target requiring ~5.07e15 hashes per block
 120 blocks have been mined at that difficulty. "Clone the live chain and CPU-mine
 it" cannot work with PoW on. With `_disablePow = True` the node uses
 `Chainweb.Miner.Miners.localTest`, which sleeps a geometric delay and declares
-the work solved -- mean 30 s per chain at the default `MinerCount 10`, i.e.
-mainnet's own cadence.
+the work solved.
 
 THREE INDEPENDENT ISOLATION BARRIERS, as a result
 -------------------------------------------------
  1. version NAME differs -> the P2P/service API path is
     /chainweb/0.0/homunculus/... so a real node 404s every request, AND
-    `preInsertSingle` (Chainweb.hs:306) rejects any foreign-networkId
-    transaction at /send and at mempool gossip.
+    `preInsertSingle` rejects any foreign-networkId transaction at /send and at
+    mempool gossip.
  2. PoW is off  -> blocks mined here are INVALID on mainnet. Even a leaked
     block cannot be accepted by the real network.
  3. the binary cannot run mainnet at all -> `findKnownVersion "stoa"` fails
@@ -53,10 +50,45 @@ THREE INDEPENDENT ISOLATION BARRIERS, as a result
     A Homunculus image deployed to a fleet host dies immediately instead of
     diverging silently.
 
-Checked 2026-12-09: nothing in src/, node/ or cwtools/ branches on the literal
-string "stoa". The only comparisons are value-level (`v == stoa`), which survive
-a rename because they compare the same Haskell value -- including
-`Compaction.hs:675`, which keeps Stoa's 1000-block compaction margin.
+Checked 2026-12-09 (3.2.1) and again 2026-12-29 (the 3.3.0 tree): nothing in
+src/, node/ or cwtools/ branches on the literal string "stoa". The only
+comparisons are value-level (`v == stoa`), which survive a rename because they
+compare the same Haskell value -- including `Compaction.hs`, which keeps Stoa's
+1000-block compaction margin.
+
+ONE OPTIONAL, DELIBERATE CONSENSUS DEVIATION: --fork CTOR=HEIGHT
+----------------------------------------------------------------
+Everything above keeps the mock on EXACTLY mainnet's consensus rules. A fork
+that is still in the future, though, cannot be exercised on a clone at all if
+the mock carries mainnet's height: the clone would have to mine tens of
+thousands of blocks first. `--fork CTOR=HEIGHT` moves ONE such future fork to a
+low test height just above the clone tip, so that both sides of it are
+reachable in one session:
+
+    H_test = H_clone + M        (M ~ 100-200 blocks per chain)
+
+  * H_test > H_clone, so the whole cloned history stays below the fork and
+    replays byte-identically;
+  * blocks mined at or above H_test run the new rules.
+
+The override is refused unless it is provably safe for the clone:
+
+  * `--clone-height` (the clone's highest block on any chain) is mandatory;
+  * the new height must be ABOVE the clone height;
+  * the fork's CURRENT height must also be above the clone height, or still be
+    a typed hole: a fork already active in the cloned history can never move,
+    because moving it rewrites that history;
+  * only explicit `ForkAtBlockHeight` entries (or a typed-hole height) can be
+    moved -- never `ForkAtGenesis`, `ForkNever`, or a fork that is only
+    defaulted by a `_ ->` wildcard;
+  * every code occurrence of the fork's height token moves with it (the fork
+    line and, for example, a gas-model rule keyed to the same literal height),
+    so one height still drives the whole bundle. A numeric height that another
+    fork shares is refused as ambiguous.
+
+The result is printed line by line, and `--record` writes it as JSON for the
+clone manifest: the mock's one deliberate deviation must be written down, not
+remembered.
 """
 
 from __future__ import annotations
@@ -64,16 +96,19 @@ from __future__ import annotations
 import argparse
 import difflib
 import hashlib
+import json
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 # The version code must survive untouched. This is the load-bearing invariant:
 # it is what keeps the cloned database's block headers valid.
 VERSION_CODE_LINE = "    { _versionCode = ChainwebVersionCode 0x0000_000A"
 
-# Every changed line must contain one of these. Anything else means the file
-# drifted and this script is editing something it does not understand.
+# Every changed line must contain one of these (or be a fork-override line, see
+# `rewrite_fork_heights`). Anything else means the file drifted and this script
+# is editing something it does not understand.
 ALLOWED_CHANGE_MARKERS = (
     "_versionName",
     "_disablePow",
@@ -84,15 +119,6 @@ ALLOWED_CHANGE_MARKERS = (
 # The bootstrap list's own brackets also move. Allowed only when the line is
 # nothing but a bracket -- a list delimiter and nothing else.
 ALLOWED_BARE_LINES = ("[", "]")
-
-
-def line_is_expected(body: str) -> bool:
-    stripped = body.strip()
-    if not stripped:
-        return True
-    if stripped in ALLOWED_BARE_LINES:
-        return True
-    return any(m in body for m in ALLOWED_CHANGE_MARKERS)
 
 NAME_RE = re.compile(
     r'^(?P<pre>\s*,\s*_versionName\s*=\s*ChainwebVersionName\s*")stoa(?P<post>"\s*)$',
@@ -112,6 +138,22 @@ BOOTSTRAPS_RE = re.compile(
     re.MULTILINE,
 )
 
+# --- the fork table ---------------------------------------------------------
+
+FORK_TABLE_START_RE = re.compile(r"_versionForks\s*=\s*tabulateHashMap\s*\$\s*\\case\s*$")
+# The table ends at the next record field of the ChainwebVersion value.
+RECORD_FIELD_RE = re.compile(r"^\s*,\s*_version[A-Za-z]+\s*=")
+ALT_RE = re.compile(r"^\s*(?P<ctor>[A-Z][A-Za-z0-9_']*|_)\s*->\s*(?P<rule>.+?)\s*$")
+# A height token: a numeric literal (NumericUnderscores allowed) or a typed hole.
+HEIGHT_TOKEN = r"(?P<tok>[0-9][0-9_]*|_[A-Za-z][A-Za-z0-9_']*)"
+HEIGHT_RULE_RE = re.compile(
+    r"^AllChains\s*\(\s*ForkAtBlockHeight\s*(?:\$\s*|\(\s*)BlockHeight\s+"
+    + HEIGHT_TOKEN + r"\s*\)?\s*\)$"
+)
+# Any `BlockHeight <tok>` in code, wherever it is (fork table, gas model, ...).
+BLOCKHEIGHT_RE = re.compile(r"\bBlockHeight\s+" + HEIGHT_TOKEN + r"(?![0-9A-Za-z_'])")
+HOLE_RE = re.compile(r"^_[A-Za-z]")
+
 
 def fail(msg: str) -> None:
     print("REFUSING TO WRITE: " + msg, file=sys.stderr)
@@ -123,6 +165,203 @@ def sub_once(pattern: re.Pattern[str], repl: str, text: str, what: str) -> str:
     if n != 1:
         fail(f"expected exactly 1 match for {what}, found {n}")
     return out
+
+
+def is_comment(line: str) -> bool:
+    return line.lstrip().startswith("--")
+
+
+def tok_value(tok: str) -> int | None:
+    """Numeric value of a height token, or None for a typed hole."""
+    if HOLE_RE.match(tok):
+        return None
+    return int(tok.replace("_", ""))
+
+
+@dataclass
+class ForkEntry:
+    ctor: str
+    rule: str
+    lineno: int                 # 0-based line of the alternative
+    kind: str                   # genesis | never | height | hole | other
+    tok: str | None = None      # the height token as written, for height/hole
+
+    @property
+    def height(self) -> int | None:
+        return tok_value(self.tok) if self.kind == "height" and self.tok else None
+
+
+@dataclass
+class ForkTable:
+    entries: dict[str, ForkEntry]
+    wildcard: str | None        # the `_ ->` rule, if any
+
+    def describe(self) -> list[str]:
+        out = []
+        for e in self.entries.values():
+            if e.kind in ("height", "hole"):
+                out.append(f"{e.ctor} = {e.tok}")
+        return out
+
+
+def classify(rule: str) -> tuple[str, str | None]:
+    r = rule.strip()
+    if r == "AllChains ForkAtGenesis":
+        return "genesis", None
+    if r == "AllChains ForkNever":
+        return "never", None
+    m = HEIGHT_RULE_RE.match(r)
+    if m:
+        tok = m.group("tok")
+        return ("hole" if HOLE_RE.match(tok) else "height"), tok
+    return "other", None
+
+
+def parse_fork_table(text: str) -> ForkTable:
+    lines = text.split("\n")
+    start = None
+    for i, line in enumerate(lines):
+        if FORK_TABLE_START_RE.search(line):
+            if start is not None:
+                fail("found two `_versionForks = tabulateHashMap $ \\case` tables")
+            start = i
+    if start is None:
+        fail("could not find `_versionForks = tabulateHashMap $ \\case` -- "
+             "Stoa.hs has drifted; re-read it before trusting this script")
+    entries: dict[str, ForkEntry] = {}
+    wildcard = None
+    last: ForkEntry | None = None
+    for i in range(start + 1, len(lines)):
+        line = lines[i]
+        if RECORD_FIELD_RE.match(line):
+            break
+        if not line.strip() or is_comment(line):
+            continue
+        m = ALT_RE.match(line)
+        if m:
+            ctor, rule = m.group("ctor"), m.group("rule")
+            if ctor == "_":
+                wildcard = rule
+                last = None
+                continue
+            if ctor in entries:
+                fail(f"fork {ctor} is listed twice in the fork table")
+            kind, tok = classify(rule)
+            last = entries[ctor] = ForkEntry(ctor, rule, i, kind, tok)
+        elif last is not None:
+            # continuation of a multi-line rule; such a rule is never movable
+            last.rule += " " + line.strip()
+            last.kind, last.tok = "other", None
+        else:
+            fail(f"cannot parse fork-table line {i + 1}: {line.strip()!r}")
+    if not entries and wildcard is None:
+        fail("the fork table is empty")
+    return ForkTable(entries, wildcard)
+
+
+def format_height(h: int, underscores: bool) -> str:
+    return f"{h:_}" if underscores else str(h)
+
+
+@dataclass
+class Override:
+    ctor: str
+    old_tok: str
+    new: int
+    new_tok: str
+    rewritten: list[tuple[int, str, str]]   # (lineno, before, after)
+
+
+def parse_fork_args(specs: list[str], clone_height: int | None) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for spec in specs:
+        m = re.fullmatch(r"([A-Z][A-Za-z0-9_']*)=(\+?)([0-9][0-9_]*)", spec)
+        if not m:
+            fail(f"--fork {spec!r}: expected CTOR=HEIGHT or CTOR=+MARGIN")
+        ctor, rel, num = m.group(1), m.group(2), int(m.group(3).replace("_", ""))
+        if ctor in out:
+            fail(f"--fork {ctor} given twice")
+        if rel:
+            if clone_height is None:
+                fail(f"--fork {spec}: a +MARGIN needs --clone-height")
+            if num < 1:
+                fail(f"--fork {spec}: the margin must be at least 1 block")
+            out[ctor] = clone_height + num
+        else:
+            out[ctor] = num
+    return out
+
+
+def rewrite_fork_heights(text: str, wanted: dict[str, int],
+                         clone_height: int | None, underscores: bool) -> tuple[str, list[Override]]:
+    if not wanted:
+        return text, []
+    if clone_height is None:
+        fail("--fork needs --clone-height: the override is only safe relative to "
+             "the clone it will run on")
+
+    # Parsed from THIS text, so every line number below is a line of it.
+    table = parse_fork_table(text)
+    heights_by_ctor = {c: e.height for c, e in table.entries.items() if e.height is not None}
+    lines = text.split("\n")
+    overrides: list[Override] = []
+    for ctor, new in wanted.items():
+        e = table.entries.get(ctor)
+        if e is None:
+            if table.wildcard is not None:
+                fail(f"{ctor} is not listed explicitly; it is defaulted by the "
+                     f"`_ -> {table.wildcard}` wildcard. List it explicitly with a "
+                     f"block height before overriding it.")
+            fail(f"{ctor} is not in the fork table")
+        if e.kind not in ("height", "hole"):
+            fail(f"{ctor} is `{e.rule}`; only a ForkAtBlockHeight entry or a typed-hole "
+                 f"height can be retargeted")
+        if new <= clone_height:
+            fail(f"{ctor}={new} is not above the clone height {clone_height}: the "
+                 f"cloned history would cross the fork and stop replaying")
+        if e.kind == "height":
+            cur = e.height
+            assert cur is not None
+            if cur <= clone_height:
+                fail(f"{ctor} is at {cur}, at or below the clone height {clone_height}: it "
+                     f"is already active in the cloned history and can never be moved")
+            shared = [c for c, h in heights_by_ctor.items() if c != ctor and h == cur]
+            if shared:
+                fail(f"{ctor}'s height {cur} is shared with {', '.join(shared)}: cannot "
+                     f"tell which `BlockHeight {e.tok}` belongs to which fork")
+        new_tok = format_height(new, underscores)
+        rewritten: list[tuple[int, str, str]] = []
+        for i, line in enumerate(lines):
+            if is_comment(line):
+                continue
+
+            def repl(m: re.Match[str]) -> str:
+                tok = m.group("tok")
+                same = (tok == e.tok) if e.kind == "hole" else (tok_value(tok) == e.height)
+                return m.group(0).replace(tok, new_tok, 1) if same else m.group(0)
+
+            new_line = BLOCKHEIGHT_RE.sub(repl, line)
+            if new_line != line:
+                rewritten.append((i, line, new_line))
+                lines[i] = new_line
+        if not any(i == e.lineno for i, _, _ in rewritten):
+            fail(f"the {ctor} fork line itself was not rewritten -- refusing")
+        overrides.append(Override(ctor, e.tok or "", new, new_tok, rewritten))
+    return "\n".join(lines), overrides
+
+
+def line_is_expected(body: str, overrides: list[Override]) -> bool:
+    stripped = body.strip()
+    if not stripped:
+        return True
+    if stripped in ALLOWED_BARE_LINES:
+        return True
+    if any(m in body for m in ALLOWED_CHANGE_MARKERS):
+        return True
+    for o in overrides:
+        if any(body in (before, after) for _, before, after in o.rewritten):
+            return True
+    return False
 
 
 def main() -> int:
@@ -137,6 +376,16 @@ def main() -> int:
                     help="path to src/Chainweb/Miner/Config.hs in the BUILD TREE; "
                          "sets the test miner count to 1 so the mocknet runs at "
                          "mainnet's block cadence")
+    ap.add_argument("--fork", action="append", default=[], metavar="CTOR=HEIGHT",
+                    help="retarget a FUTURE fork to HEIGHT (or +MARGIN above "
+                         "--clone-height) in the mock; repeatable. Refused for any "
+                         "fork already active in the cloned history.")
+    ap.add_argument("--clone-height", type=int,
+                    help="the clone's highest block height on any chain; mandatory "
+                         "with --fork")
+    ap.add_argument("--record",
+                    help="write a JSON record of every change to this file (for the "
+                         "clone manifest)")
     ap.add_argument("--check", action="store_true",
                     help="report what would change and exit without writing")
     args = ap.parse_args()
@@ -152,7 +401,9 @@ def main() -> int:
     if not path.is_file():
         fail(f"no such file: {path}")
 
-    original = path.read_text(encoding="utf-8")
+    raw = path.read_bytes().decode("utf-8")
+    crlf = "\r\n" in raw
+    original = raw.replace("\r\n", "\n")
 
     if VERSION_CODE_LINE not in original:
         fail("could not find the version-code line verbatim:\n"
@@ -160,6 +411,10 @@ def main() -> int:
              "Stoa.hs has drifted; re-read it before trusting this script.")
     if '_versionName = ChainwebVersionName "stoa"' not in original:
         fail("this file is not the real stoa version (name is already changed?)")
+
+    table_before = parse_fork_table(original)
+    wanted = parse_fork_args(args.fork, args.clone_height)
+    underscores = "NumericUnderscores" in original
 
     patched = original
     patched = sub_once(NAME_RE, rf'\g<pre>{args.network}\g<post>', patched,
@@ -175,6 +430,8 @@ def main() -> int:
         patched,
         "_versionBootstraps",
     )
+    patched, overrides = rewrite_fork_heights(patched, wanted, args.clone_height,
+                                              underscores)
 
     # --- the guards -------------------------------------------------------
     if VERSION_CODE_LINE not in patched:
@@ -186,6 +443,26 @@ def main() -> int:
     if '"stoa"' in patched:
         fail("the string \"stoa\" still appears; a Homunculus binary must not "
              "be able to run the real network")
+    holes = sorted({m.group("tok") for line in patched.split("\n") if not is_comment(line)
+                    for m in BLOCKHEIGHT_RE.finditer(line) if HOLE_RE.match(m.group("tok"))})
+    if holes:
+        fail(f"a fork height is still a typed hole ({', '.join(holes)}), so the "
+             f"build cannot compile. Give the mock its test height: "
+             f"--fork <Ctor>=+<margin> --clone-height <H_clone>")
+
+    # The fork table must be the same table, except exactly the overrides.
+    table_after = parse_fork_table(patched)
+    if set(table_after.entries) != set(table_before.entries) or \
+            table_after.wildcard != table_before.wildcard:
+        fail("the set of forks changed -- the mocknet must run the SAME consensus rules")
+    for ctor, before in table_before.entries.items():
+        after = table_after.entries[ctor]
+        if ctor in wanted:
+            if after.kind != "height" or after.height != wanted[ctor]:
+                fail(f"{ctor} did not end up at {wanted[ctor]} ({after.rule})")
+        elif (after.kind, after.tok, after.rule) != (before.kind, before.tok, before.rule):
+            fail(f"fork {ctor} changed ({before.rule} -> {after.rule}) -- the mocknet "
+                 f"must run the SAME consensus rules")
 
     # Every differing line must be one we meant to touch. This is the same
     # discipline as _coindeploy.py --mock: enumerate every difference rather
@@ -197,31 +474,62 @@ def main() -> int:
             continue
         if line.startswith(("-", "+")):
             body = line[1:]
-            if not line_is_expected(body):
+            if not line_is_expected(body, overrides):
                 fail("an unexpected line changed -- refusing to write:\n  " + line)
             changed.append(line)
 
-    forks_before = re.findall(r"ForkAtBlockHeight \$ BlockHeight [0-9_]+", original)
-    forks_after = re.findall(r"ForkAtBlockHeight \$ BlockHeight [0-9_]+", patched)
-    if forks_before != forks_after:
-        fail("fork heights changed -- the mocknet must run the SAME consensus rules")
+    fork_heights = [e.height for e in table_after.entries.values() if e.height is not None]
+    latest = (max(fork_heights) + 1) if fork_heights else 1
+    out_text = patched.replace("\n", "\r\n") if crlf else patched
+    digest = hashlib.sha256(out_text.encode()).hexdigest()
 
     print(f"file      : {path}")
     print(f"network   : stoa -> {args.network}")
     print("disablePow: False -> True")
     print(f"bootstraps: -> {args.network}.invalid:1789 (RFC 2606, never resolves)")
-    print(f"code      : 0x0000_000A UNCHANGED  (cloned headers stay valid)")
-    print(f"forks     : {len(forks_after)} explicit fork height(s), unchanged")
-    print(f"sha256    : {hashlib.sha256(patched.encode()).hexdigest()[:16]} (patched)")
+    print("code      : 0x0000_000A UNCHANGED  (cloned headers stay valid)")
+    print(f"fork table: {len(table_after.entries)} explicit entries"
+          + (f" + wildcard `_ -> {table_after.wildcard}`" if table_after.wildcard else
+             " (exhaustive, no wildcard)"))
+    if overrides:
+        print(f"OVERRIDES : the mock's deliberate consensus deviation "
+              f"(clone height {args.clone_height}):")
+        for o in overrides:
+            print(f"    {o.ctor}: {o.old_tok} -> {o.new_tok}  "
+                  f"(clone height + {o.new - (args.clone_height or 0)}; "
+                  f"{len(o.rewritten)} line(s))")
+            for i, _, after in o.rewritten:
+                print(f"        line {i + 1}: {after.strip()}")
+    else:
+        print("forks     : every height unchanged (no --fork given)")
+    print(f"latest    : nodeLatestBehaviorHeight will read {latest} "
+          f"(highest fork height + 1)")
+    print(f"sha256    : {digest[:16]} (patched)")
     print(f"changed   : {len(changed)} diff line(s)")
     for line in changed:
         print("    " + line)
+
+    record = {
+        "file": str(path),
+        "network": args.network,
+        "version_code": "0x0000_000A",
+        "clone_height": args.clone_height,
+        "fork_overrides": {o.ctor: {"from": o.old_tok, "to": o.new,
+                                    "margin": o.new - (args.clone_height or 0),
+                                    "lines": [i + 1 for i, _, _ in o.rewritten]}
+                           for o in overrides},
+        "latest_behavior_height": latest,
+        "sha256": digest,
+        "written": not args.check,
+    }
+    if args.record:
+        Path(args.record).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 
     if args.check:
         print("\n--check given: nothing written.")
         return 0
 
-    path.write_text(patched, encoding="utf-8")
+    path.write_bytes(out_text.encode("utf-8"))
     print("\nwritten.")
 
     if args.miner_config:
@@ -241,7 +549,7 @@ def main() -> int:
 #
 # It has to be patched because `_nodeTestMiners` appears in NEITHER the
 # FromJSON instance nor pNodeMiningConfig: there is no flag and no config-file
-# key for it. Checked 2026-12-09.
+# key for it. Checked 2026-12-09, and again on the 3.3.0 tree 2026-12-29.
 MINER_COUNT_RE = re.compile(
     r"^(?P<pre>\s*,\s*_nodeTestMiners\s*=\s*MinerCount\s+)10(?P<post>\s*)$",
     re.MULTILINE,
@@ -251,7 +559,9 @@ MINER_COUNT_RE = re.compile(
 def patch_miner_count(path: Path) -> None:
     if not path.is_file():
         fail(f"no such file: {path}")
-    original = path.read_text(encoding="utf-8")
+    raw = path.read_bytes().decode("utf-8")
+    crlf = "\r\n" in raw
+    original = raw.replace("\r\n", "\n")
     patched, n = MINER_COUNT_RE.subn(r"\g<pre>1\g<post>", original)
     if n != 1:
         fail(f"expected exactly 1 `_nodeTestMiners = MinerCount 10`, found {n} "
@@ -262,7 +572,7 @@ def patch_miner_count(path: Path) -> None:
                if l.startswith(("-", "+")) and not l.startswith(("---", "+++"))]
     if len(changed) != 2 or not all("_nodeTestMiners" in l for l in changed):
         fail("unexpected change in the miner config:\n  " + "\n  ".join(changed))
-    path.write_text(patched, encoding="utf-8")
+    path.write_bytes((patched.replace("\n", "\r\n") if crlf else patched).encode("utf-8"))
     print(f"\nfile      : {path}")
     print("testMiners: MinerCount 10 -> 1  "
           "(30 s/chain, mainnet cadence; was ~5 min/chain)")
