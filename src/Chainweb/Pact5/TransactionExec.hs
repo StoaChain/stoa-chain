@@ -713,9 +713,11 @@ runPayload execMode execFlags db spv specialCaps namespacePolicy gasEnv txCtx tx
     maybeQuirkGasFee = v ^? versionQuirks . quirkGasFees . ixg cid . ix (ctxCurrentBlockHeight txCtx, txIdxInBlock)
 
 -- | The SPV support a continuation runs with. From 'StoaAuditFix' on, a
--- defpact continued with a proof must have left a cross-chain yield to this
--- chain, or no yield ('Chainweb.Pact5.SPV.crossChainYieldTo'); below the fork
--- the support is used as it is, so every block below the fork runs as before.
+-- defpact continued with a proof must have chosen this chain, and so must
+-- every defpact nested in it: each left a cross-chain yield to this chain, or
+-- left no yield and nests defpacts that all chose it
+-- ('Chainweb.Pact5.SPV.crossChainYieldTo'); below the fork the support is used
+-- as it is, so every block below the fork runs as before.
 continuationSpv :: TxContext -> SPVSupport -> SPVSupport
 continuationSpv txCtx spv
   | guardCtx stoaAuditFix txCtx = requireCrossChainYield (_chainId txCtx) spv
