@@ -48,6 +48,12 @@
 --   and fails in the blocks at 20 and 21, with the fixed error of an unknown
 --   name; a transaction calling @hash-keccak256@, kept, succeeds throughout.
 --
+-- * The duplicate Poseidon name, retired by the same flag: a transaction
+--   calling @poseidon-hash-hack-a-chain@ succeeds in the block at 19 and
+--   fails in the blocks at 20 and 21 with exactly the error of an unknown
+--   name; a transaction calling @hash-poseidon@, the same function under its
+--   canonical name, gives the same value in the blocks at 19, 20 and 21.
+--
 module Chainweb.Test.Stoa.AuditFixTransition
 ( tests
 ) where
@@ -305,6 +311,7 @@ tests baseRdb = testGroup "StoaAuditFix transition (test version)"
     , emptyOutputTest baseRdb
     , networkIdTest baseRdb
     , retiredNativesTest baseRdb
+    , retiredPoseidonNameTest baseRdb
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -805,6 +812,67 @@ retiredNativesTest baseRdb = testCaseSteps "the retired natives: hyperlane-messa
             step "the block at 21: and so it stays"
             hyp21 <- callTx "pst-hyp-2" hyperlaneMessageIdCall
             sendMineAndPoll fx [hyp21] >>= P.list [failedAt (forkHeight + 1) retiredNativeError]
+
+-- | The same Poseidon hash under its two names, on the same inputs.
+poseidonHackACall, hashPoseidonCall :: Text
+poseidonHackACall = "(poseidon-hash-hack-a-chain 1 2 3)"
+hashPoseidonCall = "(hash-poseidon 1 2 3)"
+
+-- | Their value: the vector of upstream Pact's @poseidon-hash.repl@ for 1 2 3.
+poseidonDigest :: Integer
+poseidonDigest = 6542985608222806190361240322586112750744169038454362455181422643027100751666
+
+-- | The whole on-chain error of a call to the retired duplicate name.
+poseidonHackAError :: Text
+poseidonHackAError = "Cannot find module:  poseidon-hash-hack-a-chain"
+
+retiredPoseidonNameTest :: RocksDb -> TestTree
+retiredPoseidonNameTest baseRdb = testCaseSteps "the duplicate Poseidon name: poseidon-hash-hack-a-chain works in the block at 19 and fails from the block at 20 while hash-poseidon gives the same value" $ \step ->
+    runResourceT $ do
+        fx <- mkFixture v baseRdb
+        liftIO $ do
+            let callTx :: Text -> Text -> IO (Command Text)
+                callTx nonce code = buildTextCmd v
+                    $ set cbNonce (Just nonce)
+                    $ set cbRPC (mkExec' code)
+                    $ defaultCmd chain0
+                digestAt h = P.match _Just ? P.checkAll
+                    [ P.fun _crResult ? P.match _PactResultOk ? P.equals (PInteger poseidonDigest)
+                    , minedAt h
+                    ]
+                -- Failed with exactly this message (not just one containing it).
+                refusedAt h = P.match _Just ? P.checkAll
+                    [ P.fun _crResult ? P.match _PactResultErr ? P.fun _peMsg ? P.fun _boundedText
+                        ? P.equals poseidonHackAError
+                    , minedAt h
+                    ]
+
+            step "mine until the newest blocks are at 18"
+            mineTo fx (forkHeight - 2)
+
+            step "the block at 19: both names resolve and give the same value"
+            hack19 <- callTx "pre-pos-hack" poseidonHackACall
+            canon19 <- callTx "pre-pos" hashPoseidonCall
+            sendMineAndPoll fx [hack19, canon19] >>= P.list
+                [ digestAt (forkHeight - 1)
+                , digestAt (forkHeight - 1)
+                ]
+
+            step "the block at 20: the duplicate name is refused; hash-poseidon gives the same value"
+            hack20 <- callTx "pst-pos-hack" poseidonHackACall
+            canon20 <- callTx "pst-pos" hashPoseidonCall
+            sendMineAndPoll fx [hack20, canon20] >>= P.list
+                [ refusedAt forkHeight
+                , digestAt forkHeight
+                ]
+
+            step "the block at 21: and so it stays"
+            hack21 <- callTx "pst-pos-hack-2" poseidonHackACall
+            canon21 <- callTx "pst-pos-2" hashPoseidonCall
+            sendMineAndPoll fx [hack21, canon21] >>= P.list
+                [ refusedAt (forkHeight + 1)
+                , digestAt (forkHeight + 1)
+                ]
 
 -- | 'applyCmd' on an evaluation that produced no output (the code above,
 -- reaching it directly): below the height its result never returns -- it is
