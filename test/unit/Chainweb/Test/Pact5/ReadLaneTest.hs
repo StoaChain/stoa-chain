@@ -41,6 +41,7 @@ import Data.ByteString.Lazy qualified as LBS
 import Data.Decimal (Decimal)
 import Data.IORef
 import Data.List qualified as List
+import Data.List.NonEmpty qualified as NE
 import Data.Maybe
 import Data.Proxy
 import Data.Text (Text)
@@ -64,6 +65,7 @@ import Text.Printf (printf)
 import Pact.Core.Capabilities
 import Pact.Core.Command.Types qualified as Pact5
 import Pact.Core.Gas.Types
+import Pact.Core.Hash qualified as Pact5
 import Pact.Core.Names
 import Pact.Core.PactValue
 import Pact.JSON.Encode qualified as J
@@ -85,7 +87,7 @@ import Chainweb.Pact.Backend.Utils (chainDbFileName, chainwebPragmas, closeSQLit
 import Chainweb.Pact.PactService
 import Chainweb.Pact.RestAPI
 import Chainweb.Pact.RestAPI.Command qualified as Wire
-import Chainweb.Pact.RestAPI.Server (localHandler)
+import Chainweb.Pact.RestAPI.Server (localBatchHandler, localHandler)
 import Chainweb.Pact.Service.BlockValidation
 import Chainweb.Pact.Service.PactInProcApi
 import Chainweb.Pact.Service.PactQueue
@@ -135,6 +137,12 @@ tests rdb = testGroup "Chainweb.Test.Pact5.ReadLaneTest"
         , testCase "per-address read throttle answers 429 with Retry-After on read paths only" readThrottle
         , testCase "read-path classification" readPaths
         , testCase "configuration: defaults, JSON round trip, validation" configTests
+        ]
+    , testGroup "local batch"
+        [ testCase "each command is answered as /local answers it, in order, with the flags of the batch" (batchParity rdb)
+        , testCase "an empty or malformed batch is answered with 400" (batchMalformed rdb)
+        , testCase "a batch over its gas budget is answered with 413 and runs nothing" (batchGasBudget rdb)
+        , testCase "a saturated lane answers a batch with 429 and Retry-After" (batch429 rdb)
         ]
     , testCase "load: block latency under a /local flood (set CHAINWEB_READLANE_LOAD=1 to run)" (loadTest rdb)
     ]
@@ -769,6 +777,162 @@ localApp logger pes = case someChainwebVersionVal v of
         SomeChainIdT (_ :: Proxy ct) -> someServerApplication $
             SomeServer (Proxy @(PactLocalWithQueryApi vt ct)) (localHandler logger pes)
 
+-- -------------------------------------------------------------------------- --
+-- /local/batch
+
+-- | /local and /local/batch with the real handlers, a batch gas budget, and
+-- the 429 middleware.
+batchApp :: Logger logger => logger -> PactExecutionService -> Natural -> Application
+batchApp logger pes budget = readLaneBusyMiddleware $ case someChainwebVersionVal v of
+    SomeChainwebVersionT (_ :: Proxy vt) -> case someChainIdVal chain of
+        SomeChainIdT (_ :: Proxy ct) -> someServerApplication $
+            SomeServer (Proxy @(PactLocalWithQueryApi vt ct)) (localHandler logger pes)
+            <> SomeServer (Proxy @(PactLocalBatchApi vt ct)) (localBatchHandler logger pes budget)
+
+apiPath :: BS.ByteString -> BS.ByteString
+apiPath p = "/chainweb/0.0/" <> T.encodeUtf8 (toText (_versionName v)) <> "/chain/0/pact/api/v1/" <> p
+
+postTo :: BS.ByteString -> LBS.ByteString -> WaiTest.Session WaiTest.SResponse
+postTo path body = WaiTest.srequest $ WaiTest.SRequest
+    (WaiTest.setPath defaultRequest
+        { requestMethod = methodPost, requestHeaders = [(hContentType, "application/json")] }
+        path)
+    body
+
+batchBody :: [Wire.Command Text] -> LBS.ByteString
+batchBody cs = J.encode (Wire.SubmitBatch (NE.fromList cs))
+
+-- | Commands for the batch tests: reads, a write, a Pact failure, a parse
+-- error, the chain data, each with gas limit 20,000.
+batchCmds :: IO [Wire.Command Text]
+batchCmds = forM
+    [ ("b-details", "(coin.details \"sender00\")")
+    , ("b-row", "[(free.t8.get-row \"a\") (keys free.t8.tbl)]")
+    , ("b-writes", "(free.t8.put-row \"a\" 100) (free.t8.get-row \"a\")")
+    , ("b-enforce", "(enforce false \"no\")")
+    , ("b-parse", "(+ 1")
+    , ("b-chain-data", "(chain-data)")
+    ] $ \(n, code) -> Wire.fromPact5Command <$> buildTextCmd v
+        ((defaultCmd chain) { _cbRPC = mkExec' code, _cbNonce = Just n, _cbGasLimit = GasLimit (Gas 20_000) })
+
+-- | What a batch carries for a command, given what /local answers for it
+-- alone: the result, or, for a 400, @{"preflightValidationFailures": ...}@ with
+-- the failures or the text of that 400.
+expectedElement :: WaiTest.SResponse -> A.Value
+expectedElement r
+    | WaiTest.simpleStatus r == status200 = jsonBody r
+    | Just failures <- T.stripPrefix "Metadata validation failed: " text =
+        A.object [ "preflightValidationFailures" A..= jsonText failures ]
+    | otherwise = A.object [ "preflightValidationFailures" A..= [text] ]
+  where
+    text = T.decodeUtf8 (LBS.toStrict (WaiTest.simpleBody r))
+    jsonText t = fromMaybe (error "not JSON") (A.decodeStrict (T.encodeUtf8 t)) :: A.Value
+
+jsonBody :: WaiTest.SResponse -> A.Value
+jsonBody r = fromMaybe (error ("not JSON: " <> show (WaiTest.simpleBody r))) (A.decode (WaiTest.simpleBody r))
+
+batchResults :: WaiTest.SResponse -> [A.Value]
+batchResults r = maybe (error "no results") Vector.toList (jsonBody r ^? A.key "results" . A._Array)
+
+-- | Every command of a batch is answered as /local answers it alone, with the
+-- flags of the batch, in the order of the commands; a command that /local
+-- answers with 400 is a result of the batch, which still answers 200; and no
+-- write of the batch persists.
+batchParity :: RocksDb -> IO ()
+batchParity rdb = runResourceT $ do
+    fx <- mkFixture (laneConfig 2 16 2_000_000) rdb
+    liftIO $ do
+        seedHistory fx
+        logger <- getTestLogger
+        cs <- batchCmds
+        bad <- case cs of
+            c0 : c1 : _ -> return c0 { Wire._cmdHash = Wire._cmdHash c1 }
+            _ -> assertFailure "too few commands"
+        rowCmd <- Wire.fromPact5Command <$> buildTextCmd v
+            ((defaultCmd chain) { _cbRPC = mkExec' "(free.t8.get-row \"a\")", _cbNonce = Just "b-row-check", _cbGasLimit = GasLimit (Gas 20_000) })
+        -- a payload that does not read as a command at all
+        let garbage = Wire.Command "not json" [] (Wire.Hash (Pact5.unHash (Pact5.hash "not json")))
+            cmds = cs <> [bad, garbage]
+            app = batchApp logger (_fxLaneService fx) 20_000_000
+            rowRead = WaiTest.runSession (postTo (apiPath "local") (J.encode rowCmd)) app
+        rowBefore <- rowRead
+        forM_ ["", "?preflight=true", "?signatureVerification=false", "?rewindDepth=1", "?preflight=true&signatureVerification=false"] $ \q -> do
+            singles <- forM cmds $ \c -> WaiTest.runSession (postTo (apiPath ("local" <> q)) (J.encode c)) app
+            batch <- WaiTest.runSession (postTo (apiPath ("local/batch" <> q)) (batchBody cmds)) app
+            assertEqual ("status of the batch " <> show q) status200 (WaiTest.simpleStatus batch)
+            assertEqual ("results of the batch " <> show q) (expectedElement <$> singles) (batchResults batch)
+        -- what /local answers with 400 is a result of the batch, which answers 200
+        forM_ [bad, garbage] $ \c -> do
+            alone <- WaiTest.runSession (postTo (apiPath "local") (J.encode c)) app
+            WaiTest.simpleStatus alone @?= status400
+            batch <- WaiTest.runSession (postTo (apiPath "local/batch") (batchBody [c])) app
+            WaiTest.simpleStatus batch @?= status200
+            batchResults batch @?= [expectedElement alone]
+            all (isJust . (^? A.key "preflightValidationFailures")) (batchResults batch)
+                @? "the failure is carried as preflightValidationFailures"
+        -- the batch wrote nothing: the row it wrote reads the same as before
+        rowAfter <- rowRead
+        WaiTest.simpleStatus rowAfter @?= status200
+        WaiTest.simpleBody rowAfter @?= WaiTest.simpleBody rowBefore
+
+-- | A batch must be @{"cmds": [...]}@ with at least one command.
+batchMalformed :: RocksDb -> IO ()
+batchMalformed rdb = runResourceT $ do
+    fx <- mkFixture (laneConfig 2 16 2_000_000) rdb
+    liftIO $ do
+        logger <- getTestLogger
+        let app = batchApp logger (_fxLaneService fx) 20_000_000
+        forM_ ["{\"cmds\":[]}", "[]", "{\"cmds\":\"x\"}", "{}", "not json"] $ \body -> do
+            r <- WaiTest.runSession (postTo (apiPath "local/batch") body) app
+            assertEqual ("status for " <> show body) status400 (WaiTest.simpleStatus r)
+
+-- | The gas limits of the commands of a batch add up to at most the budget:
+-- exactly the budget is answered; one command more is answered with 413, which
+-- names the sum and the budget, and none of its commands runs.
+batchGasBudget :: RocksDb -> IO ()
+batchGasBudget rdb = runResourceT $ do
+    fx <- mkFixture (laneConfig 2 16 2_000_000) rdb
+    liftIO $ do
+        logger <- getTestLogger
+        cs <- forM [1 .. 4 :: Int] $ \i -> Wire.fromPact5Command <$> buildTextCmd v
+            ((defaultCmd chain) { _cbRPC = mkExec' "(+ 1 2)", _cbNonce = Just ("gas-" <> sshow i), _cbGasLimit = GasLimit (Gas 1_000) })
+        let app = batchApp logger (_fxLaneService fx) 3_000
+            admitted = _gcAdmitted . _readLaneStatsCounters <$> readLaneStats (theLane fx)
+        ok <- WaiTest.runSession (postTo (apiPath "local/batch") (batchBody (take 3 cs))) app
+        WaiTest.simpleStatus ok @?= status200
+        length (batchResults ok) @?= 3
+        before <- admitted
+        overBudget <- WaiTest.runSession (postTo (apiPath "local/batch") (batchBody cs)) app
+        WaiTest.simpleStatus overBudget @?= status413
+        lookup hContentType (WaiTest.simpleHeaders overBudget) @?= Just "application/json;charset=utf-8"
+        let body = jsonBody overBudget
+        body ^? A.key "error" . A._String @?= Just "batch gas budget exceeded"
+        body ^? A.key "summedGasLimit" . A._Integer @?= Just 4_000
+        body ^? A.key "maxBatchGasLimit" . A._Integer @?= Just 3_000
+        admitted >>= (@?= before)
+
+-- | With the only reader held and no queue, a batch is answered with 429 and
+-- Retry-After; once the reader is free, with 200.
+batch429 :: RocksDb -> IO ()
+batch429 rdb = runResourceT $ do
+    fx <- mkFixture (laneConfig 1 0 200_000) rdb
+    liftIO $ do
+        logger <- getTestLogger
+        cs <- batchCmds
+        let app = batchApp logger (_fxLaneService fx) 20_000_000
+        holding <- newEmptyMVar
+        letGo <- newEmptyMVar
+        holder <- async $ readLaneWithConnection (theLane fx) $ \_ -> putMVar holding () >> takeMVar letGo
+        takeMVar holding
+        busy <- WaiTest.runSession (postTo (apiPath "local/batch") (batchBody cs)) app
+        WaiTest.simpleStatus busy @?= status429
+        lookup retryAfterHeader (WaiTest.simpleHeaders busy) @?= Just "1"
+        putMVar letGo ()
+        _ <- wait holder
+        ok <- WaiTest.runSession (postTo (apiPath "local/batch") (batchBody cs)) app
+        WaiTest.simpleStatus ok @?= status200
+        length (batchResults ok) @?= length cs
+
 readThrottle :: IO ()
 readThrottle = do
     mkServiceReadThrottle 0 >>= \t -> isNothing t @? "rate 0: no throttle"
@@ -819,7 +983,15 @@ configTests = do
     _pactReadLane testPactServiceConfig @?= disabledReadLaneConfig
     -- JSON: every field round-trips; an absent field keeps its default
     _readLanePauseEvery defaultReadLaneConfig @?= 250_000
-    let rlc = ReadLaneConfig 5 7 123_456 4 77_000
+    _readLaneBatchGasLimit defaultReadLaneConfig @?= 20_000_000
+    let rlc = defaultReadLaneConfig
+            { _readLaneWorkers = 5
+            , _readLaneQueueDepth = 7
+            , _readLaneMaxWait = 123_456
+            , _readLaneRetryAfter = 4
+            , _readLanePauseEvery = 77_000
+            , _readLaneBatchGasLimit = 1_234_567
+            }
         update :: A.Value -> Maybe ReadLaneConfig
         update j = AT.parseMaybe A.parseJSON j <*> pure defaultReadLaneConfig
     update (A.toJSON rlc) @?= Just rlc

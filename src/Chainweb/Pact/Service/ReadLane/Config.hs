@@ -28,6 +28,7 @@ module Chainweb.Pact.Service.ReadLane.Config
 , readLaneMaxWait
 , readLaneRetryAfter
 , readLanePauseEvery
+, readLaneBatchGasLimit
 , defaultReadLaneConfig
 , disabledReadLaneConfig
 , readLaneEnabled
@@ -76,6 +77,11 @@ data ReadLaneConfig = ReadLaneConfig
         -- is busy all the time keeps every block commit's WAL checkpoint from
         -- completing, and the chain's WAL file grows for as long as the load
         -- lasts. 0: never pause.
+    , _readLaneBatchGasLimit :: !Natural
+        -- ^ The most gas one @/local/batch@ request may ask for: the sum of
+        -- the gas limits that its commands declare. A batch that asks for
+        -- more is answered with HTTP 413, which names this limit, and none of
+        -- its commands runs. It applies also with 'readLaneWorkers' 0.
     }
     deriving (Show, Eq, Ord, Generic)
 
@@ -83,7 +89,9 @@ makeLenses ''ReadLaneConfig
 
 -- | The read lane as it ships: two readers per chain, up to 64 calls waiting
 -- per chain for at most two seconds, @Retry-After: 1@ (and a call beyond the
--- queue held one second before its 429), a pause every 250 ms.
+-- queue held one second before its 429), a pause every 250 ms, and at most
+-- 20,000,000 gas per @/local/batch@ request (ten times the most gas a Stoa
+-- block may use).
 --
 -- These are node-policy values, not part of the wire contract.
 --
@@ -94,6 +102,7 @@ defaultReadLaneConfig = ReadLaneConfig
     , _readLaneMaxWait = 2_000_000
     , _readLaneRetryAfter = 1
     , _readLanePauseEvery = 250_000
+    , _readLaneBatchGasLimit = 20_000_000
     }
 
 -- | The read lane switched off: @/local@ is served by the Pact service worker
@@ -112,6 +121,7 @@ instance ToJSON ReadLaneConfig where
         , "maxWait" .= _readLaneMaxWait o
         , "retryAfter" .= _readLaneRetryAfter o
         , "pauseEvery" .= _readLanePauseEvery o
+        , "batchGasLimit" .= _readLaneBatchGasLimit o
         ]
 
 instance FromJSON (ReadLaneConfig -> ReadLaneConfig) where
@@ -121,6 +131,7 @@ instance FromJSON (ReadLaneConfig -> ReadLaneConfig) where
         <*< readLaneMaxWait ..: "maxWait" % o
         <*< readLaneRetryAfter ..: "retryAfter" % o
         <*< readLanePauseEvery ..: "pauseEvery" % o
+        <*< readLaneBatchGasLimit ..: "batchGasLimit" % o
 
 pReadLaneConfig :: MParser ReadLaneConfig
 pReadLaneConfig = id
@@ -144,3 +155,7 @@ pReadLaneConfig = id
         % long "read-lane-pause-every"
         <> help "how often, in microseconds, the read lane pauses for 10 ms so that the block path's WAL checkpoints can complete under constant /local load (0: never)"
         <> metavar "MICROSECONDS"
+    <*< readLaneBatchGasLimit .:: option auto
+        % long "read-lane-batch-gas-limit"
+        <> help "the most gas one /local/batch request may ask for, summed over its commands; a batch that asks for more gets 413"
+        <> metavar "GAS"

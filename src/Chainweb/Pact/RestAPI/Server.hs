@@ -25,6 +25,7 @@ module Chainweb.Pact.RestAPI.Server
 , pollHandler
 , listenHandler
 , localHandler
+, localBatchHandler
 , spvHandler
 , mempoolMemberHandler
 , mempoolStatusHandler
@@ -92,6 +93,7 @@ import Chainweb.Mempool.Mempool
     (InsertError(..), InsertType(..), MempoolBackend(..), MempoolFull(..), TransactionHash(..), pact5RequestKeyToTransactionHash)
 import Chainweb.Pact.RestAPI
 import Chainweb.Pact.RestAPI.Command
+import Chainweb.Pact.RestAPI.LocalBatch
 import Chainweb.Pact.RestAPI.Mempool
 import Chainweb.Pact.RestAPI.SPV
 import Chainweb.Pact.Types
@@ -114,7 +116,7 @@ import Chainweb.WebPactExecutionService
 
 import qualified Pact.JSON.Encode as J
 
-import qualified Pact.Core.ChainData as Pact5 (ChainId(..))
+import qualified Pact.Core.ChainData as Pact5 (ChainId(..), pmGasLimit)
 import qualified Pact.Core.Command.Types as Pact5
 import qualified Chainweb.Pact5.Transaction as Pact5
 import qualified Chainweb.Pact5.Types as Pact5
@@ -131,6 +133,8 @@ data PactServerData logger tbl = PactServerData
     , _pactServerDataMempool :: !(MempoolBackend Pact5.UnparsedTransaction)
     , _pactServerDataLogger :: !logger
     , _pactServerDataPact :: !PactExecutionService
+    , _pactServerDataLocalBatchGasLimit :: !Natural
+        -- ^ the most gas one @\/local\/batch@ request may ask for
     }
 
 newtype PactServerData_ (v :: ChainwebVersionT) (c :: ChainIdT) logger tbl
@@ -184,6 +188,7 @@ pactServer d =
       :<|> pollHandler logger cdb cid pact mempool
       :<|> listenHandler logger cdb cid pact mempool
       :<|> localHandler logger pact
+      :<|> localBatchHandler logger pact (_pactServerDataLocalBatchGasLimit d)
 
     pactSpvHandler = spvHandler logger cdb cid
     pactSpv2Handler = spv2Handler logger cdb cid
@@ -211,6 +216,7 @@ data PactCmdLog
     | PactCmdLogPoll (NonEmpty Text)
     | PactCmdLogListen Text
     | PactCmdLogLocal (Command Text)
+    | PactCmdLogLocalBatch (NonEmpty (Command Text))
     | PactCmdLogSpv Text
     | PactCmdLogMempoolMember (NonEmpty Text)
     deriving (Show, Generic, NFData)
@@ -231,6 +237,10 @@ instance ToJSON PactCmdLog where
     toJSON (PactCmdLogLocal x) = object
         [ "tag" .= ("PactCmdLogLocal" :: T.Text)
         , "contents" .= J.toJsonViaEncode x
+        ]
+    toJSON (PactCmdLogLocalBatch x) = object
+        [ "tag" .= ("PactCmdLogLocalBatch" :: T.Text)
+        , "contents" .= fmap J.toJsonViaEncode x
         ]
     toJSON (PactCmdLogSpv x) = object
         [ "tag" .= ("PactCmdLogSpv" :: T.Text)
@@ -409,7 +419,7 @@ localHandler
     -> Handler LocalResult
 localHandler logger pact preflight sigVerify rewindDepth cmd = do
     liftIO $ logg Info $ PactCmdLogLocal cmd
-    cmd' <- case validatedCommand of
+    cmd' <- case validateLocalCommand sigVerify cmd of
       Right c -> return c
       Left err ->
         throwError $ setErrText ("Validation failed: " <> T.pack err) err400
@@ -425,20 +435,78 @@ localHandler logger pact preflight sigVerify rewindDepth cmd = do
   where
     logg = logFunctionJson (setComponent "local-handler" logger)
 
-    validatedCommand
-      | Just NoVerify <- sigVerify = do
-          --
-          -- desnote(emily): This workflow is 'Pact.Types.Command.verifyCommand'
-          -- lite - only decode the pact command, no sig checking.
-          -- We at least check the consistency of the payload hash. Further
-          -- down in the 'execLocal' code, 'noSigVerify' triggers a nop on
-          -- checking again if 'preflight' is set.
-          --
-          let payloadBS = encodeUtf8 (_cmdPayload cmd)
+-- | What @\/local@ checks before it runs a command: the command must read as a
+-- Pact 5 command, and, without signature verification, its hash must match its
+-- payload.
+--
+validateLocalCommand
+    :: Maybe LocalSignatureVerification
+    -> Command Text
+    -> Either String Pact5.UnparsedTransaction
+validateLocalCommand sigVerify cmd
+    | Just NoVerify <- sigVerify = do
+        --
+        -- desnote(emily): This workflow is 'Pact.Types.Command.verifyCommand'
+        -- lite - only decode the pact command, no sig checking.
+        -- We at least check the consistency of the payload hash. Further
+        -- down in the 'execLocal' code, 'noSigVerify' triggers a nop on
+        -- checking again if 'preflight' is set.
+        --
+        let payloadBS = encodeUtf8 (_cmdPayload cmd)
 
-          void $ Pact5.verifyHash (toPact5Hash (_cmdHash cmd)) payloadBS
-          toPact5Unparsed cmd
-      | otherwise = toPact5Unparsed cmd
+        void $ Pact5.verifyHash (toPact5Hash (_cmdHash cmd)) payloadBS
+        toPact5Unparsed cmd
+    | otherwise = toPact5Unparsed cmd
+
+-- -------------------------------------------------------------------------- --
+-- Local Batch Handler
+
+-- | @\/local\/batch@ (see "Chainweb.Pact.RestAPI.LocalBatch"): every command
+-- of the batch is checked and run as by @\/local@, with the flags of the batch,
+-- one after the other, in order; the results come back in the same order.
+--
+-- What @\/local@ answers with HTTP 400 is, for a command of a batch, its
+-- result: @{"preflightValidationFailures": [text]}@ with the text of that 400.
+-- Before anything runs, the gas limits that the commands declare are added up;
+-- if the sum is more than the node allows one batch, the batch is answered
+-- with 413 and none of its commands runs. Each command goes through the
+-- chain's @\/local@ path ('_pactLocal'), so the read lane admits it as any
+-- @\/local@; if the lane is saturated, the batch is answered with 429.
+--
+localBatchHandler
+    :: Logger logger
+    => logger
+    -> PactExecutionService
+    -> Natural
+        -- ^ the most gas one batch may ask for, summed over its commands
+    -> Maybe LocalPreflightSimulation
+    -> Maybe LocalSignatureVerification
+    -> Maybe RewindDepth
+    -> SubmitBatch
+    -> Handler LocalBatchResult
+localBatchHandler logger pact gasBudget preflight sigVerify rewindDepth (SubmitBatch cmds) = do
+    liftIO $ logg Info $ PactCmdLogLocalBatch cmds
+    let checked = validateLocalCommand sigVerify <$> NEL.toList cmds
+        summed = sum [ declaredGasLimit tx | Right tx <- checked ]
+    when (summed > toInteger gasBudget) $ throwError err413
+        { errBody = batchGasExceededBody (BatchGasExceeded summed gasBudget)
+        , errHeaders = [("Content-Type", "application/json;charset=utf-8")]
+        }
+    LocalBatchResult <$> liftIO (mapM runOne checked)
+  where
+    logg = logFunctionJson (setComponent "local-handler" logger)
+
+    runOne (Left err) = return $ MetadataValidationFailure (pure ("Validation failed: " <> T.pack err))
+    runOne (Right tx) = try (_pactLocal pact preflight sigVerify rewindDepth tx) <&> \case
+        Left (err :: PactException) -> MetadataValidationFailure (pure ("Execution failed: " <> T.pack (show err)))
+        Right lr -> lr
+
+-- | The gas limit that a command declares.
+--
+declaredGasLimit :: Pact5.UnparsedTransaction -> Integer
+declaredGasLimit tx =
+    case view (Pact5.cmdPayload . Pact5.payloadObj . Pact5.pMeta . Pact5.pmGasLimit) tx of
+        Pact5.GasLimit g -> toInteger (Pact5.unSatWord (Pact5._gas g))
 
 -- -------------------------------------------------------------------------- --
 -- Cross Chain SPV Handler

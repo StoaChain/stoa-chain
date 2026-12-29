@@ -1388,6 +1388,7 @@ mkFixture v baseRdb = do
             , _pactServerDataMempool = fx ^. CutFixture.fixtureMempools ^?! atChain cid
             , _pactServerDataLogger = logger
             , _pactServerDataPact = mkPactExecutionService (fx ^. CutFixture.fixturePactQueues ^?! atChain cid)
+            , _pactServerDataLocalBatchGasLimit = 20_000_000
             }
     let pactServer = somePactServers v $ List.map (\cid -> (cid, mkSomePactServerData cid)) (HashSet.toList (chainIds v))
     let cutGetServer = someCutGetServer v (fx ^. CutFixture.fixtureCutDb)

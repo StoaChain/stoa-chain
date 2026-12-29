@@ -30,6 +30,8 @@ module Chainweb.Pact.RestAPI
 , pactSendApi
 , PactLocalWithQueryApi
 , pactLocalWithQueryApi
+, PactLocalBatchApi
+, pactLocalBatchApi
 , PactPollWithQueryApi
 , pactPollWithQueryApi
 -- * Pact Spv Api
@@ -68,6 +70,7 @@ import Servant
 
 import Chainweb.ChainId
 import Chainweb.Pact.RestAPI.Command (Command, SubmitBatch)
+import Chainweb.Pact.RestAPI.LocalBatch (LocalBatchResult)
 import Chainweb.Pact.RestAPI.Mempool
 import Chainweb.Pact.RestAPI.SPV
 import Chainweb.Pact.Types
@@ -90,6 +93,7 @@ type PactApi_
        :<|> PactPollWithQueryApi_
        :<|> ApiListen
        :<|> PactLocalWithQueryApi_
+       :<|> PactLocalBatchApi_
        )
 
 type PactApi (v :: ChainwebVersionT) (c :: ChainIdT)
@@ -160,6 +164,28 @@ pactLocalWithQueryApi
   :: forall (v :: ChainwebVersionT) (c :: ChainIdT)
   . Proxy (PactLocalWithQueryApi v c)
 pactLocalWithQueryApi = Proxy
+
+-- -------------------------------------------------------------------------- --
+-- POST Pact Local Batch
+
+-- | @\/local\/batch@: several @\/local@ calls in one request, answered in the
+-- order of the commands (see "Chainweb.Pact.RestAPI.LocalBatch").
+--
+type PactLocalBatchApi_
+    = "local"
+    :> "batch"
+    :> QueryParam "preflight" LocalPreflightSimulation
+    :> QueryParam "signatureVerification" LocalSignatureVerification
+    :> QueryParam "rewindDepth" RewindDepth
+    :> ReqBody '[PactJson] SubmitBatch
+    :> Post '[PactJson] LocalBatchResult
+
+type PactLocalBatchApi v c = PactV1ApiEndpoint v c PactLocalBatchApi_
+
+pactLocalBatchApi
+  :: forall (v :: ChainwebVersionT) (c :: ChainIdT)
+  . Proxy (PactLocalBatchApi v c)
+pactLocalBatchApi = Proxy
 
 -- -------------------------------------------------------------------------- --
 -- POST Queries for Pact Poll
