@@ -97,6 +97,7 @@ module Chainweb.Pact.Service.ReadLane
 , readLaneConnections
 ) where
 
+import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM (STM)
@@ -336,7 +337,7 @@ withReadLane logger v cid bhdb pdb dbFile config blockWork inner
             Right Nothing -> fallback preflight sigVerify rdepth tx
             Left reason -> do
                 -- a call that timed out has waited already
-                when (reason == GateFull) $ approximateThreadDelay fullHold
+                when (reason == GateFull) $ threadDelay fullHold
                 throwIO $ ReadLaneBusy cid reason (_readLaneRetryAfter rlc)
       where
         onReader r = ready r >>= \case
