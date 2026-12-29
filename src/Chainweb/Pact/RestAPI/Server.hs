@@ -98,6 +98,7 @@ import Chainweb.Graph
 import Chainweb.Logger
 import Chainweb.Mempool.Mempool
     (InsertError(..), InsertType(..), MempoolBackend(..), MempoolFull(..), TransactionHash(..), pact5RequestKeyToTransactionHash)
+import Chainweb.Pact.NumberBounds (checkRequestNumbers, payloadNumberWork)
 import Chainweb.Pact.RestAPI
 import Chainweb.Pact.RestAPI.Command
 import Chainweb.Pact.RestAPI.LocalBatch
@@ -274,6 +275,8 @@ sendHandler
     -> Handler Pact5.RequestKeys
 sendHandler logger mempool (SubmitBatch cmds) = Handler $ do
     liftIO $ logg Info (PactCmdLogSend cmds)
+    -- the numbers of the whole batch, before any of it is decoded
+    either (failWith . T.pack) return $ requestNumbers cmds
     let cmdPayloads :: Either String (NonEmpty Pact5.UnparsedTransaction)
         cmdPayloads = traverse toPact5Unparsed cmds
     case cmdPayloads of
@@ -546,6 +549,8 @@ localBatchHandler
     -> Handler LocalBatchResult
 localBatchHandler logger pact gasBudget preflight sigVerify rewindDepth height (SubmitBatch cmds) = do
     liftIO $ logg Info $ PactCmdLogLocalBatch cmds
+    -- the numbers of the whole batch, before any of it is decoded
+    either (\e -> throwError $ setErrText (T.pack e) err400) return $ requestNumbers cmds
     let checked = validateLocalCommand sigVerify <$> NEL.toList cmds
         summed = sum [ declaredGasLimit tx | Right tx <- checked ]
     when (summed > toInteger gasBudget) $ throwError err413
@@ -561,6 +566,14 @@ localBatchHandler logger pact gasBudget preflight sigVerify rewindDepth height (
     runOne readAt (Right tx) = try (_pactLocal pact preflight sigVerify readAt tx) <&> \case
         Left (err :: PactException) -> MetadataValidationFailure (pure ("Execution failed: " <> T.pack (show err)))
         Right lr -> lr
+
+-- | The admission check of the numbers of a batch: their work, summed over
+-- its commands, is at most what one request may take (see
+-- "Chainweb.Pact.NumberBounds").
+--
+requestNumbers :: NonEmpty (Command Text) -> Either String ()
+requestNumbers cmds = checkRequestNumbers
+    [ fromMaybe mempty (payloadNumberWork (encodeUtf8 (_cmdPayload c))) | c <- NEL.toList cmds ]
 
 -- | The gas limit that a command declares.
 --

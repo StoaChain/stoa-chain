@@ -26,6 +26,7 @@ import Servant
 import Chainweb.ChainId
 import Chainweb.Mempool.Mempool
 import Chainweb.Mempool.RestAPI
+import Chainweb.Pact.NumberBounds (checkRequestNumbers, commandNumberWork)
 import Chainweb.RestAPI.Orphans ()
 import Chainweb.RestAPI.Utils
 import Chainweb.Utils
@@ -51,6 +52,9 @@ insertHandler mempool txsT = handleErrs (NoContent <$ begin)
 
     begin :: Handler ()
     begin = do
+        -- the numbers of the whole request, before any of it is decoded
+        either (throwM . DecodeException . T.pack) return $
+            checkRequestNumbers (commandNumberWork . T.encodeUtf8 <$> txsT)
         txs <- mapM go txsT
         let txV = V.fromList txs
         liftIO $ mempoolInsert mempool CheckedInsert txV
