@@ -61,6 +61,10 @@ data MempoolConsensus = MempoolConsensus
     , mpcLastNewBlockParent :: !(IORef (Maybe BlockHeader))
     , mpcProcessFork
         :: LogFunction -> BlockHeader -> IO (Vector Pact5.UnparsedTransaction, Vector Pact5.UnparsedTransaction)
+    , mpcReintroTxs :: !Bool
+        -- ^ Whether the transactions of blocks that left the best chain are
+        -- put back into the mempool (@--tx-reintro@, the default) or dropped
+        -- (@--disable-tx-reintro@); the node's '_configReintroTxs'.
     }
 
 data ReintroducedTxsLog = ReintroducedTxsLog
@@ -81,17 +85,21 @@ instance Exception MempoolException
 ------------------------------------------------------------------------------
 mkMempoolConsensus
     :: CanReadablePayloadCas tbl
-    => MempoolBackend Pact5.UnparsedTransaction
+    => Bool
+        -- ^ whether to reintroduce the transactions of blocks that left the
+        -- best chain ('mpcReintroTxs')
+    -> MempoolBackend Pact5.UnparsedTransaction
     -> BlockHeaderDb
     -> Maybe (PayloadDb tbl)
     -> IO MempoolConsensus
-mkMempoolConsensus mempool blockHeaderDb payloadStore = do
+mkMempoolConsensus reintroTxs mempool blockHeaderDb payloadStore = do
     lastParentRef <- newIORef Nothing :: IO (IORef (Maybe BlockHeader))
 
     return MempoolConsensus
         { mpcMempool = mempool
         , mpcLastNewBlockParent = lastParentRef
         , mpcProcessFork = processFork blockHeaderDb payloadStore lastParentRef
+        , mpcReintroTxs = reintroTxs
         }
 
 

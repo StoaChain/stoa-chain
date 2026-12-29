@@ -216,7 +216,24 @@ data TransactionConfig t = TransactionConfig {
 type MempoolTxId = Int64
 type ServerNonce = Int
 type HighwaterMark = (ServerNonce, MempoolTxId)
-data InsertType = CheckedInsert | UncheckedInsert
+
+-- | Which checks 'mempoolInsert' runs before it adds transactions to the
+-- pending set. Remote mempools ignore it.
+--
+data InsertType
+  = CheckedInsert
+    -- ^ All checks: the mempool's pure checks on each transaction, then the
+    -- pre-insert batch check, which calls into the Pact service. For
+    -- transactions that are new to this node (gossip).
+  | UncheckedInsert
+    -- ^ No checks, for transactions that have just been checked (@/send@
+    -- checks them with 'mempoolInsertCheckVerbose' first).
+  | PureCheckedInsert
+    -- ^ For transactions put back into the mempool because the block that
+    -- contained them left the best chain: the pure checks except the
+    -- duplicate check, and no batch check (the reintroduction runs inside the
+    -- Pact service, which the batch check calls into). See the in-memory
+    -- mempool for the details.
   deriving (Show, Eq)
 
 data InsertError
@@ -290,7 +307,7 @@ data MempoolBackend t = MempoolBackend {
   , mempoolLookupEncoded :: Vector TransactionHash -> IO (Vector (LookupResult ByteString))
 
     -- | Insert the given transactions into the mempool.
-  , mempoolInsert :: InsertType      -- run pre-gossip check? Ignored at remote pools.
+  , mempoolInsert :: InsertType      -- which checks to run first. Ignored at remote pools.
                   -> Vector t
                   -> IO ()
 

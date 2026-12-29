@@ -26,6 +26,7 @@ module Chainweb.Pact.Service.PactInProcApi
     ) where
 
 import Control.Concurrent.Async
+import Control.Monad (unless)
 
 import Data.IORef
 import Data.Vector (Vector)
@@ -155,11 +156,19 @@ pactProcessFork
 pactProcessFork mpc theLogger bHeader = do
     let forkFunc = (mpcProcessFork mpc) (logFunction theLogger)
     (reintroTxs, validatedTxs) <- forkFunc bHeader
-    logFn theLogger Debug $!
-        "pactMemPoolAccess - " <> sshow (length reintroTxs) <> " transactions to reintroduce"
-    -- No need to run pre-insert check here -- we know these are ok, and
-    -- calling the pre-check would block here (it calls back into pact service)
-    mempoolInsert (mpcMempool mpc) UncheckedInsert reintroTxs
+    if mpcReintroTxs mpc
+    then do
+        logFn theLogger Debug $!
+            "pactMemPoolAccess - " <> sshow (length reintroTxs) <> " transactions to reintroduce"
+        -- The mempool's pure checks, but not the pre-insert batch check,
+        -- which calls back into the pact service that is running this and
+        -- would block.
+        mempoolInsert (mpcMempool mpc) PureCheckedInsert reintroTxs
+    else unless (null reintroTxs) $
+        logFn theLogger Info $!
+            "pactMemPoolAccess - transaction reintroduction is disabled: "
+            <> sshow (length reintroTxs)
+            <> " transactions of blocks that left the best chain are not reintroduced"
     mempoolMarkValidated (mpcMempool mpc) validatedTxs
 
   where

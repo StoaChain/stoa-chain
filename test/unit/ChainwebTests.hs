@@ -52,6 +52,7 @@ import qualified Chainweb.Test.MinerReward (tests)
 import qualified Chainweb.Test.Stoa.AuditFixFork (tests)
 import qualified Chainweb.Test.Stoa.AuditFixTransition (tests)
 import qualified Chainweb.Test.Stoa.GasFloor (tests)
+import qualified Chainweb.Test.Stoa.MempoolAdmission (tests)
 import qualified Chainweb.Test.Stoa.RetiredPactFlags (tests)
 import qualified Chainweb.Test.Stoa.VerifierGas (tests)
 import qualified Chainweb.Test.Stoa.YinTransition (tests)
@@ -142,6 +143,7 @@ suite rdb =
         , Chainweb.Test.MinerReward.tests
         , Chainweb.Test.Stoa.AuditFixFork.tests
         , Chainweb.Test.Stoa.GasFloor.tests
+        , Chainweb.Test.Stoa.MempoolAdmission.tests rdb
         , Chainweb.Test.Stoa.RetiredPactFlags.tests
         , Chainweb.Test.Stoa.VerifierGas.tests
         , Chainweb.Test.Misc.tests

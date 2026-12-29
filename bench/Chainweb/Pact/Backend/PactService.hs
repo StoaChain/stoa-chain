@@ -133,7 +133,7 @@ createFixture v rdb pactServiceConfig = do
         pactExecutionServiceVar <- liftIO $ newMVar (mkPactExecutionService pactQueue)
         let mempoolCfg = validatingMempoolConfig chain v (Mempool.GasLimit 150_000) (Mempool.GasPrice 1e-8) pactExecutionServiceVar
         mempool <- liftIO $ startInMemoryMempoolTest mempoolCfg
-        mempoolConsensus <- liftIO $ mkMempoolConsensus mempool bhdb (Just (_bdbPayloadDb tdb))
+        mempoolConsensus <- liftIO $ mkMempoolConsensus True mempool bhdb (Just (_bdbPayloadDb tdb))
         let mempoolAccess = pactMemPoolAccess mempoolConsensus logger
         tid <- forkIO $ runPactService v chain logger Nothing pactQueue mempoolAccess bhdb (_bdbPayloadDb tdb) sql pactServiceConfig
         return (mempool, pactQueue, tid, sql)

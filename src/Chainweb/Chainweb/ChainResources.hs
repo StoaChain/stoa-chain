@@ -86,6 +86,9 @@ withChainResources
     -> RocksDb
     -> logger
     -> (MVar PactExecutionService -> Mempool.InMemConfig Pact5.UnparsedTransaction)
+    -> Bool
+        -- ^ whether to reintroduce the transactions of blocks that left the
+        -- best chain into the mempool (@--tx-reintro@)
     -> PayloadDb tbl
     -> FilePath
         -- ^ database directory for checkpointer
@@ -94,12 +97,12 @@ withChainResources
     -> (ChainResources logger -> IO a)
     -> IO a
 withChainResources
-  v cid rdb logger mempoolCfg0 payloadDb pactDbDir pactConfig txFailuresCounter inner =
+  v cid rdb logger mempoolCfg0 reintroTxs payloadDb pactDbDir pactConfig txFailuresCounter inner =
     withBlockHeaderDb rdb v cid $ \cdb -> do
       pexMv <- newEmptyMVar
       let mempoolCfg = mempoolCfg0 pexMv
       Mempool.withInMemoryMempool (setComponent "mempool" logger) mempoolCfg v $ \mempool -> do
-        mpc <- MPCon.mkMempoolConsensus mempool cdb $ Just payloadDb
+        mpc <- MPCon.mkMempoolConsensus reintroTxs mempool cdb $ Just payloadDb
         withPactService v cid logger (Just txFailuresCounter) mpc cdb
                         payloadDb pactDbDir pactConfig $ \requestQ -> do
             let pex = pes requestQ

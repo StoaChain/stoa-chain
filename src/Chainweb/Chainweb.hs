@@ -420,6 +420,7 @@ withChainwebInternal conf logger peer serviceSock rocksDb pactDbDir backupDir re
                     rocksDb
                     (chainLogger cid)
                     mcfg
+                    (_configReintroTxs conf)
                     payloadDb
                     pactDbDir
                     (pactConfig maxGasLimit)

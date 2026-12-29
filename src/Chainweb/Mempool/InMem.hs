@@ -315,7 +315,7 @@ insertCheckInMem logger cfg lock txs
     withHashes :: Either (T2 TransactionHash InsertError) (Vector (T2 TransactionHash t)) <- runExceptT $ do
       forM txs $ \tx -> do
         let !h = hasher tx
-        case validateOne cfg badmap curTxIdx now tx h of
+        case validateOne cfg badmap (CheckDuplicate curTxIdx) now tx h of
           Right t -> pure (T2 h t)
           Left insertErr -> do
             liftIO $ logValidateOneFailure logger "insertCheckInMem" h insertErr
@@ -351,7 +351,7 @@ insertCheckVerboseInMem logger cfg lock txs
       withHashesAndPositions :: (HashMap TransactionHash (Int, InsertError), HashMap TransactionHash (Int, t)) <- do
         pos <- flip V.imapM txs $ \i tx -> do
           let !h = hasher tx
-          case validateOne cfg badmap curTxIdx now tx h of
+          case validateOne cfg badmap (CheckDuplicate curTxIdx) now tx h of
             Right t -> pure (i, h, Right t)
             Left insertErr -> do
               logValidateOneFailure logger "insertCheckVerboseInMem" h insertErr
@@ -407,12 +407,12 @@ validateOne
     .  NFData t
     => InMemConfig t
     -> HashMap TransactionHash a
-    -> CurrentTxs
+    -> DuplicateCheck
     -> Time Micros
     -> t
     -> TransactionHash
     -> Either InsertError t
-validateOne cfg badmap curTxIdx now t h =
+validateOne cfg badmap dupCheck now t h =
     sizeOK
     >> gasPriceRoundingCheck
     >> gasPriceMinCheck
@@ -461,9 +461,20 @@ validateOne cfg badmap curTxIdx now t h =
     notInBadMap = maybe (Right ()) (const $ Left InsertErrorBadlisted) $ HashMap.lookup h badmap
 
     notDuplicate :: Either InsertError ()
-    notDuplicate
-        | currentTxsMember curTxIdx expiry h = Left InsertErrorDuplicate
-        | otherwise = Right ()
+    notDuplicate = case dupCheck of
+        CheckDuplicate curTxIdx
+            | currentTxsMember curTxIdx expiry h -> Left InsertErrorDuplicate
+        _ -> Right ()
+
+-- | Whether 'validateOne' rejects a transaction that is recorded as included
+-- in a block ('_inmemCurrentTxs').
+--
+data DuplicateCheck
+    = CheckDuplicate !CurrentTxs
+        -- ^ Reject it. For a transaction that is new to the mempool.
+    | SkipDuplicateCheck
+        -- ^ Do not. For a transaction put back into the mempool because its
+        -- block left the best chain; see 'reintroInsertCheckInMem'.
 
 -- | Check the TTL of a transaction.
 --
@@ -513,7 +524,7 @@ insertCheckInMem' logger cfg lock txs
     withHashes :: Vector (T2 TransactionHash t) <- do
       flip V.mapMaybeM txs $ \tx -> do
         let !h = hasher tx
-        case validateOne cfg badmap curTxIdx now tx h of
+        case validateOne cfg badmap (CheckDuplicate curTxIdx) now tx h of
           Right t -> pure (Just (T2 h t))
           Left insertErr -> do
             logValidateOneFailure logger "insertCheckInMem'" h insertErr
@@ -523,6 +534,53 @@ insertCheckInMem' logger cfg lock txs
   where
     txcfg = _inmemTxCfg cfg
     hasher = txHasher txcfg
+
+-- | The checks of 'PureCheckedInsert', for transactions put back into the
+-- mempool because the block that contained them left the best chain
+-- ("Chainweb.Mempool.Consensus"). The transactions that pass are kept, the
+-- others are dropped and logged.
+--
+-- These are the checks of 'insertCheckInMem'', except two:
+--
+-- * The pre-insert batch check ('_inmemPreInsertBatchChecks') is not run. It
+--   calls into the Pact service, and reintroduction runs inside the Pact
+--   service, so the call would block.
+--
+-- * The duplicate check is not run. It rejects a transaction that is recorded
+--   as included in a block ('_inmemCurrentTxs'), and that record is not undone
+--   when the block leaves the best chain: every reintroduced transaction is
+--   still in it, so the check would reject them all. The reintroduced set
+--   already leaves out every transaction of the new best chain's blocks, and
+--   block creation checks each transaction against the chain state again.
+--
+-- Everything else applies just as to a transaction that is new to this node:
+-- the gas limit, the rounding and the minimum of the gas price, the time to
+-- live, the badlist, and '_inmemPreInsertPureChecks' (chain id, number of
+-- signatures, network id).
+--
+reintroInsertCheckInMem
+    :: forall t logger. (NFData t, Logger logger)
+    => logger
+    -> InMemConfig t    -- ^ in-memory config
+    -> MVar (InMemoryMempoolData t)  -- ^ in-memory state
+    -> Vector t  -- ^ reintroduced transactions
+    -> IO (Vector (T2 TransactionHash t))
+reintroInsertCheckInMem logger cfg lock txs
+  | V.null txs = pure V.empty
+  | otherwise = do
+    now <- getCurrentTimeIntegral
+    badmap <- withMVarMasked lock $ readIORef . _inmemBadMap
+    flip V.mapMaybeM txs $ \tx -> do
+        let !h = hasher tx
+        case validateOne cfg badmap SkipDuplicateCheck now tx h of
+          Right t -> pure (Just (T2 h t))
+          Left insertErr -> do
+            logFunctionText logger Info $ "reintroInsertCheckInMem: "
+                <> sshow h <> " is not reintroduced, it fails a mempool check: "
+                <> sshow insertErr
+            pure Nothing
+  where
+    hasher = txHasher (_inmemTxCfg cfg)
 
 insertInMem
     :: forall t logger. (NFData t, Logger logger)
@@ -550,6 +608,7 @@ insertInMem logger cfg lock runCheck txs0 = do
     insertCheck :: IO (Vector (T2 TransactionHash t))
     insertCheck = case runCheck of
       CheckedInsert -> insertCheckInMem' logger cfg lock txs0
+      PureCheckedInsert -> reintroInsertCheckInMem logger cfg lock txs0
       UncheckedInsert -> return $! V.map (\tx -> T2 (hasher tx) tx) txs0
 
     txcfg = _inmemTxCfg cfg

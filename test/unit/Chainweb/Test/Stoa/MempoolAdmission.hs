@@ -1,0 +1,240 @@
+{-# LANGUAGE ImportQualifiedPost #-}
+{-# LANGUAGE NumericUnderscores #-}
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TypeApplications #-}
+
+-- |
+-- Module: Chainweb.Test.Stoa.MempoolAdmission
+-- License: MIT
+-- Stability: experimental
+--
+-- What the mempool admits, and what it answers when it refuses.
+--
+-- * Transactions put back into the mempool after a fork, because the block
+--   that contained them left the best chain, go through the mempool's own
+--   checks ('PureCheckedInsert'), and @--disable-tx-reintro@ turns the
+--   reintroduction off.
+--
+-- None of this is consensus: the mempool decides what this node accepts and
+-- puts into its own blocks, never whether a block is valid.
+--
+module Chainweb.Test.Stoa.MempoolAdmission
+( tests
+) where
+
+import Chainweb.BlockHeader (genesisBlockHeader)
+import Chainweb.Chainweb (validatingMempoolConfig)
+import Chainweb.Graph (petersenChainGraph, singletonChainGraph)
+import Chainweb.Logger (GenericLogger, genericLogger)
+import Chainweb.Mempool.Consensus (MempoolConsensus(..))
+import Chainweb.Mempool.InMem (startInMemoryMempoolTest, withInMemoryMempool)
+import Chainweb.Mempool.InMemTypes (InMemConfig(..))
+import Chainweb.Mempool.Mempool
+import Chainweb.Pact.Service.PactInProcApi (pactMemPoolAccess)
+import Chainweb.Pact.Types (MemPoolAccess(..))
+import Chainweb.Pact5.Transaction qualified as Pact5
+import Chainweb.Storage.Table.RocksDB (RocksDb)
+import Chainweb.Test.Pact5.CmdBuilder
+import Chainweb.Test.TestVersions (pact5InstantCpmTestVersion)
+import Chainweb.Time
+import Chainweb.Utils (codecEncode)
+import Chainweb.Version
+import Chainweb.WebPactExecutionService (PactExecutionService(..), emptyPactExecutionService)
+
+import Control.Concurrent.MVar (newMVar)
+import Control.Exception (evaluate)
+import Control.Lens (set)
+import Control.Monad (void)
+
+import Data.IORef
+import Data.Text qualified as T
+import Data.Vector qualified as V
+
+import Pact.Core.Gas.Types qualified as Pact5Gas
+
+import System.LogLevel (LogLevel(..))
+
+import Test.Tasty
+import Test.Tasty.HUnit
+
+tests :: RocksDb -> TestTree
+tests _rdb = testGroup "Chainweb.Test.Stoa.MempoolAdmission"
+    [ testGroup "transactions reintroduced after a fork"
+        [ reintroChecksTest
+        , uncheckedInsertControl
+        , checkedInsertControl
+        , reintroSwitchTest True
+        , reintroSwitchTest False
+        ]
+    ]
+
+-- -------------------------------------------------------------------------- --
+-- Fixtures
+
+v :: ChainwebVersion
+v = pact5InstantCpmTestVersion singletonChainGraph
+
+-- | Another version, for a transaction whose network id is not this one's.
+otherV :: ChainwebVersion
+otherV = pact5InstantCpmTestVersion petersenChainGraph
+
+chain0 :: ChainId
+chain0 = unsafeChainId 0
+
+-- | A logger at the node's default level that renders every message it
+-- accepts, as the node's own logger does.
+infoLogger :: GenericLogger
+infoLogger = genericLogger Info (void . evaluate . T.length)
+
+isPending :: MempoolBackend t -> [t] -> IO [Bool]
+isPending mp txs =
+    V.toList <$> mempoolMember mp (V.fromList (txHasher (mempoolTxConfig mp) <$> txs))
+
+-- | Mock transactions, in an in-memory mempool whose minimum gas price is
+-- 0.001. A transaction with nonce 13 fails the pure pre-insert check (which
+-- stands in for the node's chain id, network id and signature count checks),
+-- and the pre-insert batch check counts how often it is called.
+withMockMempool :: (IORef Int -> MempoolBackend MockTx -> IO a) -> IO a
+withMockMempool f = do
+    batchCalls <- newIORef (0 :: Int)
+    mp <- startInMemoryMempoolTest InMemConfig
+        { _inmemTxCfg = mockTxConfig
+        , _inmemTxBlockSizeLimit = mockBlockGasLimit
+        , _inmemTxMinGasPrice = 0.001
+        , _inmemMaxRecentItems = 2048
+        , _inmemPreInsertPureChecks = \tx ->
+            if mockNonce tx == 13 then Left (InsertErrorOther "pure check") else Right tx
+        , _inmemPreInsertBatchChecks = \txs -> do
+            modifyIORef' batchCalls (+ 1)
+            pure (V.map Right txs)
+        , _inmemCurrentTxsSize = 1024 * 10
+        }
+    f batchCalls mp
+
+mockTxConfig :: TransactionConfig MockTx
+mockTxConfig = TransactionConfig
+    mockCodec
+    (chainwebTestHasher . codecEncode mockCodec)
+    chainwebTestHashMeta
+    mockGasPrice
+    mockGasLimit
+    mockMeta
+
+-- | One of each: a clean transaction, one recorded as included in a block
+-- (as every transaction of a block that left the best chain still is), and
+-- one failing each of the mempool's other checks.
+data MockSet = MockSet
+    { _msClean :: !MockTx
+    , _msIncluded :: !MockTx
+    , _msFailing :: ![MockTx]
+    }
+
+mockSet :: MempoolBackend MockTx -> IO MockSet
+mockSet mp = do
+    now <- getCurrentTimeIntegral
+    let tx nonce price = MockTx nonce price 100 (TransactionMetadata now (add tenMinutes now))
+        tenMinutes = secondsToTimeSpan (Seconds 600)
+        included = tx 2 0.01
+        badlisted = tx 7 0.01
+    mempoolMarkValidated mp (V.singleton included)
+    mempoolAddToBadList mp (V.singleton (txHasher mockTxConfig badlisted))
+    return MockSet
+        { _msClean = tx 1 0.01
+        , _msIncluded = included
+        , _msFailing =
+            [ tx 3 0.0001 -- below the minimum gas price
+            , tx 4 0.0010000000001 -- more than 12 decimal places
+            , (tx 5 0.01) { mockGasLimit = mockBlockGasLimit + 1 }
+            , (tx 6 0.01) { mockMeta = TransactionMetadata epoch (add tenMinutes epoch) } -- expired
+            , badlisted
+            , tx 13 0.01 -- fails the pure pre-insert check
+            ]
+        }
+
+-- | A chain's mempool as the node configures it ('validatingMempoolConfig',
+-- minimum gas price 0.00001), logging at the node's default level. Its
+-- pre-insert batch check fails the test if it is ever called.
+withPactMempool :: (MempoolBackend Pact5.UnparsedTransaction -> IO a) -> IO a
+withPactMempool f = do
+    pex <- newMVar emptyPactExecutionService
+        { _pactPreInsertCheck = \_ _ -> assertFailure "the pre-insert batch check was called"
+        }
+    let cfg = validatingMempoolConfig chain0 v 150_000 0.00001 pex
+    withInMemoryMempool infoLogger cfg v f
+
+-- -------------------------------------------------------------------------- --
+-- Reintroduction after a fork
+
+-- | 'PureCheckedInsert' runs every check of the mempool except the duplicate
+-- check, and not the pre-insert batch check (which would call back into the
+-- Pact service that is doing the reintroduction).
+reintroChecksTest :: TestTree
+reintroChecksTest = testCase "PureCheckedInsert: every mempool check except the duplicate check, no batch check" $
+    withMockMempool $ \batchCalls mp -> do
+        MockSet clean included failing <- mockSet mp
+        mempoolInsert mp PureCheckedInsert (V.fromList (clean : included : failing))
+        isPending mp [clean, included] >>= assertEqual "kept" [True, True]
+        isPending mp failing >>= assertEqual "dropped" (False <$ failing)
+        readIORef batchCalls >>= assertEqual "batch check calls" 0
+
+-- | Control: the same transactions through 'UncheckedInsert', which is how
+-- they were reintroduced before, are all admitted.
+uncheckedInsertControl :: TestTree
+uncheckedInsertControl = testCase "control: UncheckedInsert admits all of them" $
+    withMockMempool $ \_ mp -> do
+        MockSet clean included failing <- mockSet mp
+        mempoolInsert mp UncheckedInsert (V.fromList (clean : included : failing))
+        isPending mp (clean : included : failing) >>= assertEqual "kept" (True <$ (clean : included : failing))
+
+-- | Control: 'CheckedInsert' does refuse the included transaction, and does
+-- call the batch check.
+checkedInsertControl :: TestTree
+checkedInsertControl = testCase "control: CheckedInsert refuses the included transaction and calls the batch check" $
+    withMockMempool $ \batchCalls mp -> do
+        MockSet clean included _ <- mockSet mp
+        mempoolInsert mp CheckedInsert (V.fromList [clean, included])
+        isPending mp [clean, included] >>= assertEqual "kept" [True, False]
+        readIORef batchCalls >>= assertEqual "batch check calls" 1
+
+-- | The fork step of the Pact service's mempool access ('pactMemPoolAccess')
+-- on the node's mempool configuration, with reintroduction on or off
+-- ('mpcReintroTxs', set from @--tx-reintro@ / @--disable-tx-reintro@).
+--
+-- With it on, the clean transaction of the block that left the best chain is
+-- back in the mempool, and the ones failing a check of the node's mempool are
+-- not: below the minimum gas price, another network's, more than 100
+-- signatures. With it off, none is. Either way, the transaction included by
+-- the new best chain leaves the pending set.
+--
+reintroSwitchTest :: Bool -> TestTree
+reintroSwitchTest reintro = testCase name $ withPactMempool $ \mp -> do
+    let build nonce = buildCwCmdNoParse v . set cbNonce (Just nonce)
+    clean <- build "clean" (defaultCmd chain0)
+    cheap <- build "cheap" $ set cbGasPrice (Pact5Gas.GasPrice 0.000_000_01) (defaultCmd chain0)
+    foreignNet <- buildCwCmdNoParse otherV $ set cbNonce (Just "foreign") (defaultCmd chain0)
+    manySigs <- build "many-sigs"
+        $ set cbSigners (replicate 101 (mkEd25519Signer' sender00 [])) (defaultCmd chain0)
+    included <- build "included" (defaultCmd chain0)
+
+    -- pending before the fork; the new best chain includes it
+    mempoolInsert mp UncheckedInsert (V.singleton included)
+
+    lastParent <- newIORef Nothing
+    let mpc = MempoolConsensus
+            { mpcMempool = mp
+            , mpcLastNewBlockParent = lastParent
+            , mpcProcessFork = \_ _ ->
+                pure (V.fromList [clean, cheap, foreignNet, manySigs], V.singleton included)
+            , mpcReintroTxs = reintro
+            }
+    mpaProcessFork (pactMemPoolAccess mpc infoLogger) (genesisBlockHeader v chain0)
+
+    isPending mp [clean] >>= assertEqual "the clean transaction" [reintro]
+    isPending mp [cheap, foreignNet, manySigs]
+        >>= assertEqual "the transactions failing a check" [False, False, False]
+    isPending mp [included] >>= assertEqual "the transaction the new best chain includes" [False]
+  where
+    name
+        | reintro = "--tx-reintro: the clean transaction is reintroduced, the failing ones are not"
+        | otherwise = "--disable-tx-reintro: nothing is reintroduced"

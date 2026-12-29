@@ -108,7 +108,7 @@ mkFixtureWith pactServiceConfig v' baseRdb = do
         logLevel <- liftIO getTestLogLevel
         let logger = genericLogger logLevel Text.putStrLn
         mempool <- liftIO $ startInMemoryMempoolTest mempoolCfg
-        mempoolConsensus <- liftIO $ mkMempoolConsensus mempool bhdb (Just (_bdbPayloadDb tdb))
+        mempoolConsensus <- liftIO $ mkMempoolConsensus True mempool bhdb (Just (_bdbPayloadDb tdb))
         let mempoolAccess = pactMemPoolAccess mempoolConsensus logger
         _ <- Resource.allocate
             (forkIO $ runPactService v' chain logger Nothing pactQueue mempoolAccess bhdb (_bdbPayloadDb tdb) sqlite pactServiceConfig)
