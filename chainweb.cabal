@@ -714,11 +714,14 @@ test-suite chainweb-tests
         Chainweb.Test.SPV.EventProof
         Chainweb.Test.Stoa.AuditFixFork
         Chainweb.Test.Stoa.AuditFixTransition
+        Chainweb.Test.Stoa.BlockTxsDistinct
         Chainweb.Test.Stoa.GasFloor
         Chainweb.Test.Stoa.MempoolAdmission
         Chainweb.Test.Stoa.RetiredPactFlags
+        Chainweb.Test.Stoa.RowWriteGas
         Chainweb.Test.Stoa.VerifierGas
         Chainweb.Test.Stoa.VerifierVectors
+        Chainweb.Test.Stoa.WriteGasOnStoa
         Chainweb.Test.Stoa.YinTransition
         Chainweb.Test.Sync.WebBlockHeaderStore
         Chainweb.Test.TreeDB
