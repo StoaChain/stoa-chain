@@ -507,6 +507,18 @@ cmd_build() {
 print(" ".join(k + "=" + str(v["to"]) for k, v in sorted(d["fork_overrides"].items())))' "$record")"
     latest="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["latest_behavior_height"])' "$record")"
 
+    # An optional test-only patch of the staged tree (HOM_BUILD_HOOK=<executable>,
+    # called with the build dir). Its sha256 goes on the image, so an image built
+    # with a hook can never pass for one built without -- give it its own HOM_IMAGE.
+    local hook_sha=""
+    if [[ -n "${HOM_BUILD_HOOK:-}" ]]; then
+        [[ -x "$HOM_BUILD_HOOK" ]] || die "HOM_BUILD_HOOK=$HOM_BUILD_HOOK is not executable"
+        hdr "build hook"
+        "$HOM_BUILD_HOOK" "$BUILD_DIR" || die "the build hook failed"
+        hook_sha="$(sha256sum < "$HOM_BUILD_HOOK" | cut -c1-16)"
+        warn "staged tree changed by a build hook (sha256 $hook_sha): a TEST image, not the mock"
+    fi
+
     hdr "docker build (this is the long part)"
     say "${c_dim}target stoa-node; the dependency layers come from the buildx cache${c_off}"
     docker build "$BUILD_DIR" \
@@ -519,7 +531,8 @@ print(" ".join(k + "=" + str(v["to"]) for k, v in sorted(d["fork_overrides"].ite
         --label "com.stoachain.homunculus.source=${tree_sha}" \
         --label "com.stoachain.homunculus.forks=${forks_label}" \
         --label "com.stoachain.homunculus.clone_height=${hc}" \
-        --label "com.stoachain.homunculus.latest_behavior=${latest}"
+        --label "com.stoachain.homunculus.latest_behavior=${latest}" \
+        --label "com.stoachain.homunculus.build_hook=${hook_sha}"
     ok "built $HOM_IMAGE"
     if [[ -n "$forks_label" ]]; then
         # The mock's one deliberate consensus deviation is written down next to
