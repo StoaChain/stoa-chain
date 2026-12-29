@@ -479,6 +479,12 @@ ssh ancientintel 'sudo tar -C /Homunculus -cf - snapshot/0 manifest.txt' \
 # then, on the second box:  HOM_ROOT=... homunculus.sh clone --from ~/hom-b2/import
 ```
 
+**Test-only image variants.** `HOM_BUILD_HOOK=<executable>` runs on the staged,
+already transformed tree right before the docker build (it is given the build
+dir). The image then carries the hook's sha256 in
+`com.stoachain.homunculus.build_hook`, so a variant can never pass for the plain
+mock; give it its own `HOM_IMAGE`.
+
 **Without docker.** `netns-node.sh` runs a mock BINARY on a database copy inside
 its own loopback-only network namespace (the R2 replay runner's construction):
 nothing outside can reach it, it can reach nothing, and two nodes started with
