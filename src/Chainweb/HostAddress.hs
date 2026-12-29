@@ -132,6 +132,7 @@ import Servant.Client (BaseUrl(..), Scheme(..))
 
 -- internal modules
 import Chainweb.Utils
+import Chainweb.Utils.JsonNumbers (parseGuardedJSON)
 
 -- -------------------------------------------------------------------------- --
 -- Internal Parsers
@@ -241,7 +242,14 @@ instance Exception InvalidPortException
 newtype Port = Port Word16
     deriving (Eq, Ord, Generic)
     deriving anyclass (Hashable, NFData)
-    deriving newtype (Show, Real, Integral, Num, Bounded, Enum, ToJSON, FromJSON)
+    deriving newtype (Show, Real, Integral, Num, Bounded, Enum, ToJSON)
+
+-- | Ports are read from requests and from the replies of other nodes; see
+-- "Chainweb.Utils.JsonNumbers".
+--
+instance FromJSON Port where
+    parseJSON = fmap Port . parseGuardedJSON "Word16"
+    {-# INLINE parseJSON #-}
 
 portFromInt :: MonadThrow m => Integral a => a -> m Port
 portFromInt n

@@ -21,6 +21,7 @@ module Chainweb.Pact.RestAPI.SPV
 ) where
 
 import Data.Aeson
+import Data.Aeson.Types (explicitParseField, explicitParseFieldMaybe)
 import qualified Data.Text as T
 
 import GHC.Generics
@@ -32,6 +33,7 @@ import Pact.JSON.Legacy.Value
 -- internal modules
 
 import Chainweb.ChainId
+import Chainweb.Utils.JsonNumbers (parseGuardedJSON)
 import Chainweb.Pact.RestAPI.Command (RequestKey)
 
 -- -------------------------------------------------------------------------- --
@@ -110,7 +112,7 @@ instance ToJSON SpvSubjectIdentifier where
 instance FromJSON SpvSubjectIdentifier where
     parseJSON = withObject "SpvSubjectIdentifier" $ \o -> SpvSubjectIdentifier
         <$> o .: "type"
-        <*> o .: "chain"
+        <*> explicitParseField (parseGuardedJSON "Word32") o "chain"
         <*> o .: "requestKey"
 
 -- -------------------------------------------------------------------------- --
@@ -140,6 +142,6 @@ instance ToJSON Spv2Request where
 instance FromJSON Spv2Request where
     parseJSON = withObject "Spv2Request" $ \o -> Spv2Request
         <$> o .: "subjectIdentifier"
-        <*> o .:? "minimalProofDepth" .!= Nothing
+        <*> explicitParseFieldMaybe (parseGuardedJSON "Natural") o "minimalProofDepth" .!= Nothing
         <*> o .: "algorithm"
 

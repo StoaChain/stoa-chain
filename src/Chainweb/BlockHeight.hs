@@ -48,6 +48,7 @@ import GHC.Generics (Generic)
 
 import Chainweb.Crypto.MerkleLog
 import Chainweb.MerkleUniverse
+import Chainweb.Utils.JsonNumbers (parseGuardedJSON)
 import Chainweb.Utils.Serialization
 
 import Numeric.Additive
@@ -59,11 +60,18 @@ newtype BlockHeight = BlockHeight { getBlockHeight :: Word64 }
     deriving (Eq, Ord, Generic)
     deriving anyclass (NFData)
     deriving newtype
-        ( Hashable, ToJSON, FromJSON
+        ( Hashable, ToJSON
         , AdditiveSemigroup, AdditiveAbelianSemigroup, AdditiveMonoid
         , Num, Integral, Real, Enum, Bounded
         )
 instance Show BlockHeight where show (BlockHeight b) = show b
+
+-- | Heights are read from requests and from the replies of other nodes; see
+-- "Chainweb.Utils.JsonNumbers".
+--
+instance FromJSON BlockHeight where
+    parseJSON = fmap BlockHeight . parseGuardedJSON "Word64"
+    {-# INLINE parseJSON #-}
 
 instance MerkleHashAlgorithm a => IsMerkleLogEntry a ChainwebHashTag BlockHeight where
     type Tag BlockHeight = 'BlockHeightTag
@@ -105,12 +113,18 @@ newtype CutHeight = CutHeight { getCutHeight :: Word64 }
     deriving (Eq, Ord, Generic)
     deriving anyclass (NFData)
     deriving newtype
-        ( Hashable, ToJSON, FromJSON
+        ( Hashable, ToJSON
         , AdditiveSemigroup, AdditiveAbelianSemigroup, AdditiveMonoid
         , Num, Integral, Real, Enum, Bounded
         )
 
 instance Show CutHeight where show (CutHeight b) = show b
+
+-- | See "Chainweb.Utils.JsonNumbers".
+--
+instance FromJSON CutHeight where
+    parseJSON = fmap CutHeight . parseGuardedJSON "Word64"
+    {-# INLINE parseJSON #-}
 
 -- | Little endian encoding of block height. This the default encoding for
 -- exchanging chainweb data.

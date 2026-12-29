@@ -34,6 +34,7 @@ module Chainweb.Mempool.RestAPI
 
 ------------------------------------------------------------------------------
 import Data.Aeson
+import Data.Aeson.Types (explicitParseField)
 import Data.Kind (Type)
 import Data.Text (Text)
 
@@ -45,6 +46,7 @@ import Servant
 import Chainweb.ChainId
 import Chainweb.Mempool.Mempool
 import Chainweb.RestAPI.Utils
+import Chainweb.Utils.JsonNumbers (guardJsonNumbers)
 import Chainweb.Version
 
 ------------------------------------------------------------------------------
@@ -88,7 +90,7 @@ instance ToJSON PendingTransactions where
 instance FromJSON PendingTransactions where
     parseJSON = withObject "PendingTransactions" $ \o -> PendingTransactions
         <$> o .: "hashes"
-        <*> o .: "highwaterMark"
+        <*> explicitParseField (guardJsonNumbers "(a, b)" parseJSON) o "highwaterMark"
 
 ------------------------------------------------------------------------------
 -- servant sub-api
