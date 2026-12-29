@@ -167,7 +167,6 @@ import Chainweb.Utils
 import Chainweb.Utils.Rule
 import Chainweb.Utils.Serialization
 import Chainweb.Version
-import Chainweb.Version.Guards
 import Chainweb.Version.Registry (lookupVersionByName, lookupVersionByCode)
 import Control.DeepSeq
 import Control.Exception
@@ -440,30 +439,13 @@ isLastInEpoch h = case effectiveWindow h of
     Nothing -> False
     Just (WindowWidth w) -> (int (_blockHeight h) + 1) `mod` w == 0
 
--- | If it is discovered that the last DA occured significantly in the past, we
--- assume that a large amount of hash power has suddenly dropped out of the
--- network. Thus we must perform Emergency Difficulty Adjustment to avoid
--- stalling the chain.
---
--- NOTE: emergency DAs are now regarded a misfeature and have been disabled in
--- all chainweb version. Emergency DAs are enabled (and have occured) only on
--- mainnet01 for cut heights smaller than 80,000.
---
-slowEpoch :: ParentHeader -> BlockCreationTime -> Bool
-slowEpoch (ParentHeader p) (BlockCreationTime ct) = actual > (expected * 5)
-  where
-    EpochStartTime es = _blockEpochStart p
-    v = _chainwebVersion p
-    BlockDelay bd = _versionBlockDelay v
-    WindowWidth ww = _versionWindow v
-
-    expected :: Micros
-    expected = bd * int ww
-
-    actual :: Micros
-    actual = timeSpanToMicros $ ct .-. es
-
 -- | Compute the POW target for a new BlockHeader.
+--
+-- The target changes only for the first block of an epoch: it is then the
+-- average of the targets that 'adjust' computes for the last epoch of the
+-- parent and of each adjacent parent. Within an epoch a block keeps the
+-- target of its parent. The new block's own creation time plays no part, and
+-- there is no emergency adjustment after a slow epoch.
 --
 -- Alternatively, the new chains can use a higher target and the target of the
 -- old chains arent' adjusted. That includes the risk of larger orphan rates. In
@@ -477,32 +459,17 @@ powTarget
         -- ^ parent header
     -> HM.HashMap ChainId ParentHeader
         -- ^ adjacent Parents
-    -> BlockCreationTime
-        -- ^ block creation time of new block
-        --
-        -- This parameter is used only when @oldTargetGuard@ is @True@.
-        --
     -> HashTarget
         -- ^ POW target of new block
-powTarget p@(ParentHeader ph) as bct = case effectiveWindow ph of
+powTarget p@(ParentHeader ph) as = case effectiveWindow ph of
     Nothing -> maxTarget
     Just w
-        -- Emergency DA, legacy
-        | slowEpochGuard ver (_chainId ph) (_blockHeight ph) && slowEpoch p bct ->
-            activeAdjust w
         | isLastInEpoch ph -> activeAdjust w
         | otherwise -> _blockTarget ph
   where
     ver = _chainwebVersion ph
-    t = EpochStartTime $ if oldTargetGuard ver (_chainId ph) (_blockHeight ph)
-        then _bct bct
-        else _bct (_blockCreationTime ph)
 
-    activeAdjust w
-        | oldDaGuard ver (_chainId ph) (_blockHeight ph + 1)
-            = legacyAdjust (_versionBlockDelay ver) w (t .-. _blockEpochStart ph) (_blockTarget ph)
-        | otherwise
-            = avgTarget $ adjustForParent w <$> (p : HM.elems as)
+    activeAdjust w = avgTarget $ adjustForParent w <$> (p : HM.elems as)
 
     adjustForParent w (ParentHeader a)
         = adjust (_versionBlockDelay ver) w (toEpochStart a .-. _blockEpochStart a) (_blockTarget a)
@@ -516,20 +483,19 @@ powTarget p@(ParentHeader ph) as bct = case effectiveWindow ph of
 
 -- | Compute the epoch start value for a new BlockHeader
 --
+-- The first block of an epoch starts it at the creation time of its parent;
+-- every other block keeps the epoch start of its parent. The new block's own
+-- creation time plays no part.
+--
 epochStart
     :: ParentHeader
         -- ^ parent header
     -> HM.HashMap ChainId ParentHeader
         -- ^ Adjacent parents of the block. It is not checked whether the
         -- set of adjacent parents conforms with the current graph.
-    -> BlockCreationTime
-        -- ^ block creation time of new block
-        --
-        -- This parameter is used only when @oldTargetGuard@ is @True@.
-        --
     -> EpochStartTime
         -- ^ epoch start time of new block
-epochStart ph@(ParentHeader p) adj (BlockCreationTime bt)
+epochStart ph@(ParentHeader p) adj
     | Nothing <- effectiveWindow p = _blockEpochStart p
 
     -- A special case for starting a new devnet, to compensate the inaccurate
@@ -544,16 +510,10 @@ epochStart ph@(ParentHeader p) adj (BlockCreationTime bt)
     -- chains are expected to start with a low difficulty.
     | parentIsFirstOnNewChain = EpochStartTime (_bct $ _blockCreationTime p)
 
-    -- End of epoch, DA adjustment (legacy version)
-    | isLastInEpoch p && oldTargetGuard ver (_chainId p) (_blockHeight p) = EpochStartTime bt
-
     -- End of epoch, DA adjustment
     | isLastInEpoch p = EpochStartTime (_bct $ _blockCreationTime p)
 
-    -- Within epoch with old legacy DA
-    | oldDaGuard ver (_chainId p) (_blockHeight p + 1) = _blockEpochStart p
-
-    -- Within an epoch with new DA
+    -- Within an epoch
     | otherwise = _blockEpochStart p
 
     -- Experimental, allow DA to support multiple hash functions
@@ -1214,13 +1174,13 @@ newBlockHeader targetFork adj pay nonce t p@(ParentHeader b) =
         :+: _blockWeight b + BlockWeight (targetToDifficulty target)
         :+: _blockHeight b + 1
         :+: _versionCode v
-        :+: epochStart p adj t
+        :+: epochStart p adj
         :+: nonce
         :+: MerkleLogBody (blockHashRecordToVector adjHashes)
   where
     cid = _chainId p
     v = _chainwebVersion p
-    target = powTarget p adj t
+    target = powTarget p adj
     adjHashes = BlockHashRecord $ _blockHash . _parentHeader <$> adj
 
 -- -------------------------------------------------------------------------- --

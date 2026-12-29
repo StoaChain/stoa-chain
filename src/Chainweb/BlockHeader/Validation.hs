@@ -119,7 +119,6 @@ import Chainweb.Difficulty
 import Chainweb.Time
 import Chainweb.Utils
 import Chainweb.Version
-import Chainweb.Version.Guards
 import Chainweb.ForkState
 
 -- -------------------------------------------------------------------------- --
@@ -732,15 +731,6 @@ prop_block_genesis_target b = isGenesisBlockHeader b
 prop_block_current :: Time Micros -> BlockHeader -> Bool
 prop_block_current t b = BlockCreationTime t >= view blockCreationTime b
 
--- prop_block_featureFlags :: BlockHeader -> Bool
--- prop_block_featureFlags b
---     | skipFeatureFlagValidationGuard v cid h = True
---     | otherwise = view blockFlags b == mkFeatureFlags
---   where
---     v = _chainwebVersion b
---     h = view blockHeight b
---     cid = _chainId b
-
 -- | Verify that the adjacent hashes of the block are for the correct set of
 -- chain ids.
 --
@@ -756,7 +746,6 @@ prop_block_adjacent_chainIds b
 --
 prop_block_forkVotesReset :: BlockHeader -> Bool
 prop_block_forkVotesReset b
-    | skipFeatureFlagValidationGuard v cid h = True
     | isForkEpochStart v h =
         votes == resetVotes || votes == addVote resetVotes
     | otherwise = True
@@ -764,7 +753,6 @@ prop_block_forkVotesReset b
     votes = view blockForkVotes b
     v = _chainwebVersion b
     h = view blockHeight b
-    cid = _chainId b
 
 -- -------------------------------------------------------------------------- --
 -- Inductive BlockHeader Properties
@@ -797,7 +785,6 @@ prop_block_chainId (ChainStep (ParentHeader p) b)
 --
 prop_block_forkVote :: ChainStep -> Bool
 prop_block_forkVote (ChainStep (ParentHeader p) b)
-    | skipFeatureFlagValidationGuard v cid h = True
     | isForkEpochStart v h =
         votes == resetVotes || votes == addVote resetVotes
     | isForkVoteBlock v h =
@@ -808,13 +795,11 @@ prop_block_forkVote (ChainStep (ParentHeader p) b)
     parentVotes = view blockForkVotes p
     v = _chainwebVersion b
     h = view blockHeight b
-    cid = _chainId b
 
 -- | Validate that fork number is incremented correctly at fork epoch start.
 --
 prop_block_forkNumber :: ChainStep -> Bool
 prop_block_forkNumber (ChainStep (ParentHeader p) b)
-    | skipFeatureFlagValidationGuard v cid h = True
     | isForkEpochStart v h && decideVotes v parentVotes = fnum == pfnum + 1
     | otherwise = fnum == pfnum
   where
@@ -823,26 +808,21 @@ prop_block_forkNumber (ChainStep (ParentHeader p) b)
     parentVotes = view blockForkVotes p
     v = _chainwebVersion b
     h = view blockHeight b
-    cid = _chainId b
 
 -- | Validate that fork number does not exceed the version fork number.
 prop_block_forkKnown :: BlockHeader -> Bool
 prop_block_forkKnown b
-    | skipFeatureFlagValidationGuard v cid h = True
     | fnum > _versionForkNumber v = False
     | otherwise = True
   where
     fnum = view blockForkNumber b
     v = _chainwebVersion b
-    h = view blockHeight b
-    cid = _chainId b
 
 -- -------------------------------------------------------------------------- --
 -- Multi chain inductive properties
 
 prop_block_forkVoteCount :: WebStep -> Bool
 prop_block_forkVoteCount (WebStep as (ChainStep p b))
-    | skipFeatureFlagValidationGuard v cid h = True
     | isForkEpochStart v h =
         votes == resetVotes || votes == addVote resetVotes
     | isForkVoteBlock v h =
@@ -855,28 +835,20 @@ prop_block_forkVoteCount (WebStep as (ChainStep p b))
     allParentVotes = view (parentHeader . blockForkVotes) <$> (p : toList as)
     v = _chainwebVersion b
     h = view blockHeight b
-    cid = _chainId b
 
 prop_block_target :: WebStep -> Bool
 prop_block_target (WebStep as (ChainStep p b))
-    = view blockTarget b == powTarget p as (view blockCreationTime b)
+    = view blockTarget b == powTarget p as
 
 prop_block_epoch :: WebStep -> Bool
 prop_block_epoch (WebStep as (ChainStep p b))
-    | oldDaGuard (_chainwebVersion b) (_chainId b) (view blockHeight b)
-        = view blockEpochStart b <= EpochStartTime (_bct $ view blockCreationTime b)
-        && view blockEpochStart (_parentHeader p) <= view blockEpochStart b
-        && view blockEpochStart b == epochStart p as (view blockCreationTime b)
-    | otherwise
-        = view blockEpochStart b <= EpochStartTime (_bct $ view blockCreationTime b)
-        && view blockEpochStart b == epochStart p as (view blockCreationTime b)
+    = view blockEpochStart b <= EpochStartTime (_bct $ view blockCreationTime b)
+    && view blockEpochStart b == epochStart p as
 
 prop_block_creationTime :: WebStep -> Bool
 prop_block_creationTime (WebStep as (ChainStep (ParentHeader p) b))
     | isGenesisBlockHeader b
         = view blockCreationTime b == view blockCreationTime p
-    | oldDaGuard (_chainwebVersion b) (_chainId b) (view blockHeight b)
-        = view blockCreationTime b > view blockCreationTime p
     | otherwise
         = view blockCreationTime b > view blockCreationTime p
         && all (\x -> view blockCreationTime b > view blockCreationTime (_parentHeader x)) as

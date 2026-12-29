@@ -58,7 +58,9 @@ import Data.ByteString.Lazy qualified as BL
 import Data.CaseInsensitive qualified as CI
 import Data.Foldable
 import Data.Functor.Of
+import Data.HashMap.Strict qualified as HM
 import Data.HashSet qualified as HS
+import Data.List (sortOn)
 import Data.LogMessage
 import Data.Maybe
 import Data.Semigroup
@@ -336,7 +338,7 @@ withBlockHeaders logger config inner = do
         initializePayloadDb v pdb
         liftIO $ logg Info "start traversing block headers"
         liftIO $ logg Info $ "header validation: " <> sshow (_configValidate config)
-        withChainDbs rdb v cids (_configValidate config) start end $ inner pdb . void
+        withChainDbs logg rdb v cids (_configValidate config) start end $ inner pdb . void
   where
     logg :: LogFunctionText
     logg = logFunction logger
@@ -421,46 +423,75 @@ run config logger = withBlockHeaders logger config $ \pdb x -> x
         | _configPretty config = T.decodeUtf8 . BL.toStrict . encodePretty
         | otherwise = encodeToText
 
--- | TODO include braiding validation
-validate :: S.Stream (Of BlockHeader) IO () -> S.Stream (Of BlockHeader) IO ()
-validate s = do
+-- | The state of 'validate'.
+data ValidationState = ValidationState
+    { _vsHeight :: !BlockHeight
+        -- ^ the height of the headers the stream is at
+    , _vsParents :: ![BlockHeader]
+        -- ^ the headers one height below: the parents of the current ones
+    , _vsCurrents :: ![BlockHeader]
+        -- ^ the headers at the current height so far
+    , _vsFirstHeight :: !Bool
+        -- ^ whether the stream is still at its first height
+    , _vsCounts :: !(HM.HashMap ChainId ValidationCount)
+        -- ^ per chain, what has been validated so far
+    }
+
+-- | Per chain: the number of headers validated against their parents
+-- (genesis headers included), the number validated alone, and the lowest and
+-- highest height seen.
+data ValidationCount = ValidationCount !Int !Int !BlockHeight !BlockHeight
+
+-- | Validate every header of the stream against its parent and its adjacent
+-- parents: the headers one height below it on its own chain and on the
+-- adjacent chains. The stream must therefore carry the headers of ALL chains,
+-- ordered by height, which is how 'withChainDbs' merges them.
+--
+-- The headers at the first height of the stream have no parents in it, so
+-- they are validated alone ('validateIntrinsicM'), except genesis headers,
+-- whose parents the version fixes. Every later header is validated in full
+-- ('validateBlockHeaderM'), which includes its target, epoch start, creation
+-- time and fork state. The first failure stops the run. At the end the
+-- number of validated headers is logged per chain.
+--
+-- TODO include braiding validation
+validate :: LogFunctionText -> S.Stream (Of BlockHeader) IO () -> S.Stream (Of BlockHeader) IO ()
+validate logg s = do
     now <- liftIO getCurrentTimeIntegral
     s
         & S.copy
-        & S.foldM_ (step now) (return initial) (\_ -> return ())
+        & S.foldM_ (step now) (return initial) reportCounts
   where
-    -- state: (height, parents, currents, initial)
-    initial :: (BlockHeight, [BlockHeader], [BlockHeader], Bool)
-    initial = (0, [], [], True)
+    initial :: ValidationState
+    initial = ValidationState 0 [] [] True HM.empty
 
     step
         :: MonadIO m
         => Time Micros
-        -> (BlockHeight, [BlockHeader], [BlockHeader], Bool)
+        -> ValidationState
         -> BlockHeader
-        -> m (BlockHeight, [BlockHeader], [BlockHeader], Bool)
+        -> m ValidationState
     step now state c = liftIO $ do
         let state' = update state c
-        val now state' c
-        return state'
+        withParents <- val now state' c
+        return $! countHeader withParents c state'
 
-    update
-        :: (BlockHeight, [BlockHeader], [BlockHeader], Bool)
-        -> BlockHeader
-        -> (BlockHeight, [BlockHeader], [BlockHeader], Bool)
-    update (h, parents, currents, i) c
-        -- initially set the block height to the current header
-        | i = (view blockHeight c, parents, c : currents, i)
-        | view blockHeight c == h = (h, parents, c : currents, i)
-        | view blockHeight c == (h + 1) = (h + 1, currents, [c], False)
-        | view blockHeight c < h = error "height invariant violation in enumeration of headers. Height of current header smaller than previous headers"
+    update :: ValidationState -> BlockHeader -> ValidationState
+    update (ValidationState h parents currents firstHeight counts) c
+        -- the first header of the stream sets its first height
+        | firstHeight && null currents = ValidationState ch parents [c] True counts
+        | ch == h = ValidationState h parents (c : currents) firstHeight counts
+        | ch == (h + 1) = ValidationState ch currents [c] False counts
+        | ch < h = error "height invariant violation in enumeration of headers. Height of current header smaller than previous headers"
         | otherwise = error
             $ "height invariant violation in enumeration of headers."
             <> " Height of current header skips block height."
             <> "\ncurrent block: " <> sshow c
-            <> "\ninitial: " <> sshow i
+            <> "\nfirst height: " <> sshow firstHeight
             <> "\nheight: " <> sshow h
             <> "\nparents: " <> sshow parents
+      where
+        ch = view blockHeight c
 
     lookupHdr
         :: Applicative m
@@ -469,15 +500,37 @@ validate s = do
         -> m (Maybe BlockHeader)
     lookupHdr hdrs h = pure $ find ((== _chainValueValue h) . view blockHash) hdrs
 
+    -- True if the header was validated against its parents.
     val
         :: Time Micros
-        -> (BlockHeight, [BlockHeader], [BlockHeader], Bool)
+        -> ValidationState
         -> BlockHeader
-        -> IO ()
-    val now (_, parents, _, isInitial) c
-        | isGenesisBlockHeader c = void $ validateBlockHeaderM now (lookupHdr parents) c
-        | isInitial = validateIntrinsicM now c
-        | otherwise = void $ validateBlockHeaderM now (lookupHdr parents) c
+        -> IO Bool
+    val now (ValidationState _ parents _ firstHeight _) c
+        | isGenesisBlockHeader c = True <$ validateBlockHeaderM now (lookupHdr parents) c
+        | firstHeight = False <$ validateIntrinsicM now c
+        | otherwise = True <$ validateBlockHeaderM now (lookupHdr parents) c
+
+    countHeader :: Bool -> BlockHeader -> ValidationState -> ValidationState
+    countHeader withParents c (ValidationState h parents currents firstHeight counts) =
+        ValidationState h parents currents firstHeight
+            $ HM.insertWith addCounts (_chainId c) firstCount counts
+      where
+        ch = view blockHeight c
+        firstCount = ValidationCount (fromEnum withParents) (fromEnum (not withParents)) ch ch
+        addCounts (ValidationCount a b lo hi) (ValidationCount a' b' lo' hi') =
+            ValidationCount (a + a') (b + b') (min lo lo') (max hi hi')
+
+    reportCounts :: ValidationState -> S.Stream (Of BlockHeader) IO ()
+    reportCounts (ValidationState _ _ _ _ counts) = liftIO $ do
+        forM_ (sortOn fst $ HM.toList counts) $ \(cid, ValidationCount a b lo hi) ->
+            logg Info $ "validated chain " <> toText cid
+                <> ": " <> sshow (a + b) <> " headers"
+                <> ", heights " <> sshow (getBlockHeight lo) <> " to " <> sshow (getBlockHeight hi)
+                <> "; " <> sshow a <> " against their parents"
+                <> ", " <> sshow b <> " alone (the first height of the range)"
+        logg Info $ "validated " <> sshow (sum [ a + b | ValidationCount a b _ _ <- HM.elems counts ])
+            <> " headers on " <> sshow (HM.size counts) <> " chains"
 
 -- -------------------------------------------------------------------------- --
 -- Tools
@@ -588,8 +641,13 @@ commandWithOutputsValue (c, o) = object
 -- -------------------------------------------------------------------------- --
 -- Streaming Tools
 
+-- | The headers of the given chains, merged into one stream ordered by height.
+--
+-- Validation runs on that merged stream, not on each chain's own: the
+-- adjacent parents of a header are on the other chains.
 withChainDbs
-    :: RocksDb
+    :: LogFunctionText
+    -> RocksDb
     -> ChainwebVersion
     -> [ChainId]
     -> Bool
@@ -598,14 +656,14 @@ withChainDbs
     -> Maybe MaxRank
     -> (S.Stream (Of BlockHeader) IO () -> IO a)
     -> IO a
-withChainDbs rdb v cids doValidation start end f = go cids mempty
+withChainDbs logg rdb v cids doValidation start end f = go cids mempty
   where
-    go [] !s = f s
+    go [] !s = f (val s)
     go (cid:t) !s = withBlockHeaderDb rdb v cid $ \cdb ->
         entries cdb Nothing Nothing start end $ \x ->
-            go t (() <$ S.mergeOn (view blockHeight) s (val $ () <$ x))
+            go t (() <$ S.mergeOn (view blockHeight) s (() <$ x))
 
-    val = if doValidation then validate else id
+    val = if doValidation then validate logg else id
 
 #if REMOTE_DB
 -- -------------------------------------------------------------------------- --

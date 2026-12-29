@@ -507,12 +507,12 @@ header p = do
             :+: BlockWeight (targetToDifficulty target) + view blockWeight p
             :+: succ (view blockHeight p)
             :+: _versionCode v
-            :+: epochStart (ParentHeader p) mempty t'
+            :+: epochStart (ParentHeader p) mempty
             :+: nonce
             :+: MerkleLogBody mempty
    where
     BlockCreationTime t = view blockCreationTime p
-    target = powTarget (ParentHeader p) mempty t'
+    target = powTarget (ParentHeader p) mempty
     v = _chainwebVersion p
     t' = BlockCreationTime (scaleTimeSpan (10 :: Int) second `add` t)
 

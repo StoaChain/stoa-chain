@@ -54,7 +54,7 @@ import Chainweb.Miner.Pact (noMiner)
 import Chainweb.Pact5.TransactionExec (ExecSite(..), execSiteFlags)
 import Chainweb.Pact5.Types (TxContext(..), guardCtx')
 import Chainweb.Version
-import Chainweb.Version.Guards (chainweb32, skipFeatureFlagValidationGuard)
+import Chainweb.Version.Guards (chainweb32)
 import Chainweb.Version.Stoa (stoa)
 
 import Pact.Core.Environment (ExecutionFlag(..))
@@ -192,8 +192,6 @@ tests = testGroup "Stoa activation proof (every fork-switched fix is ON above ev
         [ testCase "a stoa header can only carry fork number 0" $ do
             assertEqual "_versionForkNumber stoa" 0 (_versionForkNumber stoa)
             forM_ stoaChains $ \cid -> forM_ (BlockHeight 0 : allHeights) $ \h -> do
-                assertBool (show (cid, h) <> ": fork-number validation is not skipped")
-                    (not (skipFeatureFlagValidationGuard stoa cid h))
                 assertBool (show (cid, h) <> ": fork number 0 is valid")
                     (prop_block_forkKnown (headerAt cid 0 h))
                 forM_ [1, 2] $ \fn ->
