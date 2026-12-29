@@ -27,8 +27,6 @@ cabal build chainweb-node                # just the node binary
 cabal list-bin chainweb-node             # print the built binary path
 ```
 
-Nix is also supported via [flake.nix](flake.nix) (`nix build`, `nix develop`). Binary caches are configured in `nixConfig`.
-
 Run the Stoa node locally with the flags used in production ([run-stoa.sh](run-stoa.sh)):
 
 ```bash
@@ -95,7 +93,7 @@ When touching any of 1/4/5/6/7, expect all of them to need review together — m
 ### Other architectural pointers
 
 - **Pact integration** straddles two major versions: [src/Chainweb/Pact4/](src/Chainweb/Pact4/) and [src/Chainweb/Pact5/](src/Chainweb/Pact5/). Tests are correspondingly split (`Chainweb.Test.Pact4.*`, `Chainweb.Test.Pact5.*`). Both Pact libraries are pulled via `source-repository-package` pins in [cabal.project](cabal.project).
-- **Upstream dependency pins** — `cabal.project` pins pact, pact-5, pact-json, rocksdb-haskell-kadena, kadena-ethereum-bridge, wai-middleware-validation, ixset-typed, and base64-bytestring-kadena to specific commits. Bumping any of these is a coordinated change; update the `--sha256` lines accordingly (see the comment in `cabal.project` for `nix-prefetch-git` usage).
+- **Upstream dependency pins** — `cabal.project` pins pact, pact-5, pact-json, rocksdb-haskell-kadena, kadena-ethereum-bridge, wai-middleware-validation, ixset-typed, and base64-bytestring-kadena to specific commits. Bumping any of these is a coordinated change; update the `--sha256` lines accordingly.
 - **P2P bootstrap** — bootstrap peers are baked into each `ChainwebVersion`. Stoa has only `node1.stoachain.com:1789`; runtime overrides available via `--known-peer-info` / `--enable-ignore-bootstrap-nodes`.
 - **TLS** — `_disablePeerValidation = True` on the Stoa version allows self-signed certificates between peers (intentional for the small network; see commit 962d44e).
 
