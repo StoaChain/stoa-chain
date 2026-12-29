@@ -62,7 +62,9 @@ import qualified Chainweb.Test.Stoa.LegacyVerifiers (tests)
 import qualified Chainweb.Test.Stoa.ReadPathApi (tests)
 import qualified Chainweb.Test.Stoa.RetiredHeaderGuards (tests)
 import qualified Chainweb.Test.Stoa.RetiredPactFlags (tests)
+import qualified Chainweb.Test.Stoa.RetiredPayloadGuards (tests)
 import qualified Chainweb.Test.Stoa.RowWriteGas (tests)
+import qualified Chainweb.Test.Stoa.SpvOutOfBounds (tests)
 import qualified Chainweb.Test.Stoa.VerifierGas (tests)
 import qualified Chainweb.Test.Stoa.WriteGasOnStoa (tests)
 import qualified Chainweb.Test.Stoa.VerifierTransition (tests)
@@ -152,6 +154,7 @@ suite rdb =
         , Chainweb.Test.Stoa.VerifierTransition.tests rdb
         , Chainweb.Test.Stoa.ReadPathApi.tests rdb
         , Chainweb.Test.Stoa.MempoolApi.tests rdb
+        , Chainweb.Test.Stoa.SpvOutOfBounds.tests rdb
         , Chainweb.Test.Pact5.TransactionTests.tests
         , Chainweb.Test.Pact4Reference.Wire.tests
         , Chainweb.Test.Pact4Reference.Gas.tests
@@ -172,6 +175,7 @@ suite rdb =
         , Chainweb.Test.Stoa.MempoolAdmission.tests rdb
         , Chainweb.Test.Stoa.RetiredHeaderGuards.tests
         , Chainweb.Test.Stoa.RetiredPactFlags.tests
+        , Chainweb.Test.Stoa.RetiredPayloadGuards.tests
         , Chainweb.Test.Stoa.VerifierGas.tests
         , Chainweb.Test.Stoa.LegacyVerifiers.tests
         , Chainweb.Test.Misc.tests
