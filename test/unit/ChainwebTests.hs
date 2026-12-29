@@ -54,6 +54,8 @@ import qualified Chainweb.Test.Stoa.VerifierGas (tests)
 import qualified Chainweb.Test.Stoa.YinTransition (tests)
 import qualified Chainweb.Test.Mining (tests)
 import qualified Chainweb.Test.Misc (tests)
+import qualified Chainweb.Test.Pact4Reference.Gas (tests)
+import qualified Chainweb.Test.Pact4Reference.Wire (tests)
 import qualified Chainweb.Test.Pact5.CheckpointerTest
 import qualified Chainweb.Test.Pact5.HyperlanePluginTests
 import qualified Chainweb.Test.Pact5.SignedListPluginTests
@@ -121,6 +123,8 @@ suite rdb =
         , Chainweb.Test.Pact5.SignedListPluginTests.tests rdb
         , Chainweb.Test.Stoa.YinTransition.tests rdb
         , Chainweb.Test.Pact5.TransactionTests.tests
+        , Chainweb.Test.Pact4Reference.Wire.tests
+        , Chainweb.Test.Pact4Reference.Gas.tests
         , Chainweb.Test.Roundtrips.tests
         , Chainweb.Test.RestAPI.tests rdb
         , testGroup "SPV"

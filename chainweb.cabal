@@ -697,6 +697,9 @@ test-suite chainweb-tests
         Chainweb.Test.MinerReward
         Chainweb.Test.Mining
         Chainweb.Test.Misc
+        Chainweb.Test.Pact4Reference.Gas
+        Chainweb.Test.Pact4Reference.Render
+        Chainweb.Test.Pact4Reference.Wire
         Chainweb.Test.Pact5.CheckpointerTest
         Chainweb.Test.Pact5.CutFixture
         Chainweb.Test.Pact5.HyperlanePluginTests

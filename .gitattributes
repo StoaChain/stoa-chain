@@ -24,3 +24,8 @@ rewards/miner_rewards.csv text eol=lf
 # Pact-5 regeneration is byte-identical to the committed Pact-4-generated
 # modules; with CRLF inputs all 9 upgrade transactions differ in hash alone.)
 pact/** text eol=lf
+
+# The Pact 4 reference files of Chainweb.Test.Pact4Reference.* record what
+# Pact 4 did, byte for byte, and are never regenerated; keep them exactly as
+# written (LF, no line ending conversion on any platform).
+test/golden/pact4-reference/** -text
