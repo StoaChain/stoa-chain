@@ -91,8 +91,6 @@ import qualified Data.Aeson.Types as Aeson
 import qualified Data.ByteString.Lazy.Char8 as BL8
 import Data.Decimal (DecimalRaw(..))
 import Data.Foldable
-import qualified Data.HashMap.Strict as HM
-import qualified Data.HashSet as HS
 import Data.Maybe
 import Data.Scientific (Scientific, isInteger, scientific)
 import qualified Data.Text as T
@@ -113,7 +111,6 @@ import System.Directory
 -- internal modules
 
 import Chainweb.BlockHeight
-import Chainweb.Difficulty
 import Chainweb.HostAddress
 import qualified Chainweb.Mempool.Mempool as Mempool
 import Chainweb.Mempool.P2pConfig
@@ -436,16 +433,19 @@ validateChainwebConfiguration c = do
         validateP2pConfiguration (_configP2p c)
     validateChainwebVersion (_configChainwebVersion c)
 
+-- | The node runs its chainweb version as it was compiled. The one command
+-- line switch that changes the version, @--disable-pow@, has to agree with
+-- it: a version compiled with proof of work off (the homunculus mock) needs
+-- the switch, and every other version refuses it.
 validateChainwebVersion :: ConfigValidation ChainwebVersion []
-validateChainwebVersion v = do
-    unless (isDevelopment || elem v knownVersions) $
+validateChainwebVersion v =
+    unless (elem v knownVersions) $
         throwError $ T.unwords
-            [ "Specifying version properties is only legal with chainweb-version"
-            , "set to recap-development or development, but version is set to"
-            , sshow (_versionName v)
+            [ "--disable-pow does not match the chainweb version"
+            , toText (_versionName v) <> ":"
+            , "a version compiled with proof of work off needs it,"
+            , "and every other version refuses it"
             ]
-    where
-    isDevelopment = _versionCode v `elem` [_versionCode dv | dv <- [stoa]]
 
 validateReadLaneConfig :: ConfigValidation ReadLaneConfig []
 validateReadLaneConfig c = do
@@ -694,26 +694,9 @@ parseVersion = constructVersion
             <> short 'v'
             <> help "the chainweb version that this node is using"
         )
-    <*> optional (textOption @Fork (long "fork-upper-bound" <> help "(development mode only) the latest fork the node will enable"))
-    <*> optional (BlockDelay <$> textOption (long "block-delay" <> help "(development mode only) the block delay in seconds per block"))
-    <*> switch (long "disable-pow" <> help "(development mode only) disable proof of work check")
+    <*> switch (long "disable-pow" <> help "disable the proof of work check; only a version compiled with proof of work off (the homunculus mock) accepts it")
     where
-    constructVersion cliVersion fub bd disablePow' oldVersion = winningVersion
-        & versionBlockDelay .~ fromMaybe (_versionBlockDelay winningVersion) bd
-        & versionForks %~ HM.filterWithKey (\fork _ -> fork <= fromMaybe maxBound fub)
-        & versionUpgrades .~
-            maybe (_versionUpgrades winningVersion) (\fub' ->
-                OnChains $ HM.mapWithKey
-                    (\cid _ ->
-                        let currentUpgrades =  winningVersion ^?! versionUpgrades . atChain cid
-                        in case winningVersion ^?! versionForks . at fub' . _Just . atChain cid of
-                            ForkNever -> error "Chainweb.Chainweb.Configuration.parseVersion: the fork upper bound never occurs in this version."
-                            ForkAtBlockHeight fubHeight -> HM.filterWithKey (\bh _ -> bh <= fubHeight) currentUpgrades
-                            ForkAtGenesis -> winningVersion ^?! versionUpgrades . atChain cid
-                            ForkAtForkNumber _ -> currentUpgrades -- For now, version upgrades were only allowed at block heights
-                    )
-                    (HS.toMap (chainIds winningVersion))
-            ) fub
+    constructVersion cliVersion disablePow' oldVersion = winningVersion
         & versionCheats . disablePow .~ disablePow'
         where
         winningVersion = fromMaybe oldVersion cliVersion
