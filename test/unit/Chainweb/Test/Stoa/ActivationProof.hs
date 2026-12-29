@@ -188,10 +188,10 @@ tests = testGroup "Stoa activation proof (every fork-switched fix is ON above ev
                 forM_ [1, 2] $ \fn ->
                     assertBool (show (cid, h, fn) <> ": a higher fork number is invalid")
                         (not (prop_block_forkKnown (headerAt cid fn h)))
-        , testCase "chainweb32 is False for fork number 0, on every chain" $
+        , testCase "chainweb32 is False for fork number 0 on every chain" $
             forM_ stoaChains $ \cid ->
                 assertBool (show cid) (not (chainweb32 stoa cid 0))
-        , testCase "the clause (guardCtx' chainweb32) is False for every block, on every chain" $
+        , testCase "the fork-number clause on Chainweb32 is False for every block on every chain" $
             forM_ stoaChains $ \cid -> forM_ allHeights $ \h ->
                 assertBool (show (cid, h)) (not (guardCtx' chainweb32 (ctxAt cid 0 h)))
         ]

@@ -57,6 +57,7 @@ import Data.Void
 import Pact.Core.ChainData hiding (ChainId)
 import Chainweb.Pact.Gas (GasLimit, GasPrice(..), ParsedDecimal(..))
 import Pact.Core.Command.Types qualified as Pact5
+import Pact.Core.Command.RPC qualified as PactRPC
 import Pact.Core.Persistence qualified as Pact5
 import Pact.Core.Hash
 import Control.Exception.Safe
@@ -310,6 +311,7 @@ validateParsedChainwebTx _logger v cid db _blockHandle txValidationTime bh isGen
       checkTxSigs tx
       checkTimes tx
       checkGasPrice tx
+      checkEmptyCode tx
       return ()
   where
 
@@ -366,6 +368,20 @@ validateParsedChainwebTx _logger v cid db _blockHandle txValidationTime bh isGen
       where
         pay = view Pact5.payloadObj <$> t
         P.GasPrice gasPriceDec = view (Pact5.cmdPayload . Pact5.pMeta . pmGasPrice) pay
+
+    -- | StoaChain, from 'StoaAuditFix' on: a transaction whose code holds no
+    -- Pact expression at all (empty, blank, or only comments) is refused.
+    -- This function is both the mempool's admission check and block
+    -- validation, so such a transaction is neither admitted nor accepted in
+    -- a block. Below the fork it is a no-op, so every block before it
+    -- validates exactly as before.
+    checkEmptyCode :: Pact5.Transaction -> ExceptT InsertError IO ()
+    checkEmptyCode t =
+        when (stoaAuditFix v cid bh) $
+            case view (Pact5.cmdPayload . Pact5.payloadObj . Pact5.pPayload) t of
+                PactRPC.Exec (PactRPC.ExecMsg code _)
+                    | null (Pact5._pcExps code) -> throwError InsertErrorEmptyCode
+                _ -> pure ()
 
     checkTxHash :: Pact5.Transaction -> ExceptT InsertError IO ()
     checkTxHash t = do

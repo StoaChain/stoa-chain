@@ -196,7 +196,7 @@ stoaFlagTests =
             assertBool (show (site, cid, h))
                 (Set.disjoint disableFlags (execSiteFlags site (ctxAt stoa cid h)))
 
-    , testCase "FlagDisablePact54Fix: on /local and transactions below the height, at every height so far" $
+    , testCase "FlagDisablePact54Fix: on /local and transactions at every height below the fork" $
         forM_ stoaChains $ \cid -> forM_ preForkHeights $ \h -> forM_ pact54FixSites $ \site ->
             assertBool (show (site, cid, h))
                 (FlagDisablePact54Fix `Set.member` execSiteFlags site (ctxAt stoa cid h))
@@ -292,7 +292,7 @@ testVersionTests =
                 (Just (AllChains (ForkAtBlockHeight transitionHeight)))
                 (v ^. versionForks . at StoaAuditFix)
 
-    , testCase "the transition version: the switched flags below the height, none at and after it" $
+    , testCase "the transition version: the switched flags below the height and none at and after it" $
         forM_ (filter isTransitionVersion testVersionSample) $ \v -> forM_ (toList (chainIds v)) $ \cid ->
             forM_ allSites $ \site -> do
                 forM_ [BlockHeight 1, BlockHeight 2, transitionHeight - 1] $ \h ->

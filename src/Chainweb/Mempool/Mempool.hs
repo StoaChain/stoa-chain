@@ -239,6 +239,7 @@ data InsertError
   | InsertErrorPactParseError Text
   | InsertErrorWrongChain Text Text
   | InsertErrorDefPactComplete Text
+  | InsertErrorEmptyCode
   deriving (Generic, Eq, NFData)
 
 instance Show InsertError where
@@ -261,6 +262,7 @@ instance Show InsertError where
       InsertErrorWrongChain expected actual -> "Wrong chain, expected: " <> T.unpack expected <> ", actual: " <> T.unpack actual
       InsertErrorDefPactComplete i ->
         "This transaction is attempting to complete an already-completed defpact ID: " <> T.unpack i
+      InsertErrorEmptyCode -> "Transaction code is empty: it contains no Pact expression"
 
 instance Exception InsertError
 

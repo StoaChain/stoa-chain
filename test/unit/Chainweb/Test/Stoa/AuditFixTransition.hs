@@ -1,6 +1,8 @@
 {-# LANGUAGE ImportQualifiedPost #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE TypeApplications #-}
 
 -- |
@@ -35,45 +37,67 @@
 --   and are refused in the block at 20; the honest forms of the same things
 --   keep working, and pay what they paid before.
 --
+-- * Code without a Pact expression (empty, blank, comments only): admitted
+--   below the height; from it refused at admission, left out by the block
+--   producer, and a block that carries it fails validation. And an evaluation
+--   that produced no output has no result below the height (as before) and
+--   the unit result from it.
+--
 module Chainweb.Test.Stoa.AuditFixTransition
 ( tests
 ) where
 
-import Chainweb.BlockHeader (BlockHeader, ParentHeader(..), blockHeight)
+import Chainweb.BlockHeader (BlockHeader, ParentHeader(..), blockHeight, blockPayloadHash, genesisBlockHeader)
+import Chainweb.BlockHeader.Internal qualified as BH
 import Chainweb.BlockHeight
 import Chainweb.Cut (Cut, _cutMap, _cutMaxHeight)
 import Chainweb.CutDB (cut)
 import Chainweb.Graph (petersenChainGraph)
-import Chainweb.Mempool.Mempool (InsertType(..), MempoolBackend(..))
+import Chainweb.Logger (genericLogger)
+import Chainweb.Mempool.Mempool (InsertError(..), InsertType(..), MempoolBackend(..))
 import Chainweb.Miner.Pact (noMiner)
+import Chainweb.Pact.PactService (initialPayloadState, withPactService)
+import Chainweb.Pact.PactService.Checkpointer (readFrom, SomeBlockM(..))
+import Chainweb.Pact.Service.BlockValidation (pactPreInsertCheck, validateBlock)
+import Chainweb.Pact.Types (testPactServiceConfig, throwIfNoHistory)
 import Chainweb.Pact5.Transaction qualified as Pact5
-import Chainweb.Pact5.TransactionExec (ExecSite(..), execSiteFlags)
-import Chainweb.Pact5.Types (TxContext(..))
+import Chainweb.Pact5.TransactionExec (ExecSite(..), applyCmd, execSiteFlags)
+import Chainweb.Pact5.Types (TxContext(..), pactTransaction)
+import Chainweb.Payload
+    ( CheckablePayload(..), PayloadWithOutputs_(..), Transaction(..), TransactionOutput(..)
+    , newPayloadWithOutputs, payloadWithOutputsToPayloadData
+    )
+import Chainweb.Payload.PayloadStore (lookupPayloadWithHeight)
 import Chainweb.Storage.Table.RocksDB (RocksDb)
+import Chainweb.Test.Cut.TestBlockDb (TestBlockDb(..), mkTestBlockDb)
 import Chainweb.Test.Pact5.CmdBuilder
 import Chainweb.Test.Pact5.CutFixture qualified as CutFixture
 import Chainweb.Test.Pact5.RemotePactTest hiding (tests)
-import Chainweb.Test.Pact5.Utils (successfulTx)
+import Chainweb.Test.Pact5.Utils (getTestLogLevel, successfulTx)
 import Chainweb.Test.TestVersions (auditFixTransitionCpmTestVersion)
-import Chainweb.Test.Utils (TestPact5CommandResult)
+import Chainweb.Test.Utils (TestPact5CommandResult, withTempSQLiteResource)
 import Chainweb.Time
-import Chainweb.Utils (int, sshow)
+import Chainweb.Utils (T2(..), int, sshow)
 import Chainweb.Version
+import Chainweb.WebBlockHeaderDB (getWebBlockHeaderDb)
 
+import Control.Exception (ErrorCall, SomeException, evaluate, try)
 import Control.Lens
-import Control.Monad (forM_, replicateM_, when)
+import Control.Monad (forM_, replicateM_, void, when)
 import Control.Monad.IO.Class
 import Control.Monad.Trans.Resource (runResourceT)
 
 import Data.Aeson.Lens qualified as A
 import Data.Decimal (Decimal)
+import Data.Either (isLeft)
 import Data.HashMap.Strict qualified as HM
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isNothing)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
+import Data.Text.IO qualified as T
 import Data.Vector qualified as V
 
 import Pact.Core.ChainData qualified as PCD
@@ -84,10 +108,13 @@ import Pact.Core.Errors (_boundedText, _peMsg)
 import Pact.Core.Gas.Types (Gas(..), GasLimit(..))
 import Pact.Core.Names (ModuleName(..))
 import Pact.Core.PactValue
+import Pact.Core.SPV (noSPVSupport)
 import Pact.JSON.Encode qualified as J
 
 import PropertyMatchers ((?))
 import PropertyMatchers qualified as P
+
+import Servant.Client (responseBody)
 
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -163,6 +190,34 @@ sendMineAndPoll fx cmds = do
     send fx v chain0 cmds
     mineAndPoll fx cmds
 
+-- | The admission check chain 0 runs on these commands now (the pact half of
+-- the mempool's pre-insert check: the same validation as a block's, plus
+-- buying gas), without inserting them. It validates for the block on top of
+-- the newest one.
+admission :: Fixture -> [Command Text] -> IO [Maybe InsertError]
+admission fx cmds = do
+    cf <- CutFixture.cutFixture fx
+    let pactQueue = cf ^?! CutFixture.fixturePactQueues . atChain chain0
+    txs <- traverse (either (assertFailure . ("unparsedCommand: " <>)) pure . Pact5.unparsedCommand) cmds
+    V.toList <$> pactPreInsertCheck (V.fromList txs) pactQueue
+
+-- | Validate the newest block of chain 0 again, but with these commands as
+-- its transactions: the verdict of block validation on a block that carries
+-- them, at that block's height. A refused block throws; the test logger
+-- fails on the error log that follows, which stops the pact service of chain
+-- 0 in this fixture, so this has to be the LAST step of a test.
+validateAsNewestBlock :: Fixture -> [Command Text] -> IO (Either SomeException ())
+validateAsNewestBlock fx cmds = do
+    cf <- CutFixture.cutFixture fx
+    c <- latestCut fx
+    let hdr = _cutMap c HM.! chain0
+        pactQueue = cf ^?! CutFixture.fixturePactQueues . atChain chain0
+    pwo <- lookupPayloadWithHeight (cf ^. CutFixture.fixturePayloadDb) (Just (view blockHeight hdr)) (view blockPayloadHash hdr)
+        >>= maybe (assertFailure "the newest payload is not in the payload db") pure
+    let crafted = newPayloadWithOutputs (_payloadWithOutputsMiner pwo) (_payloadWithOutputsCoinbase pwo)
+            (V.fromList [ (Transaction (J.encodeStrict cmd), TransactionOutput mempty) | cmd <- cmds ])
+    try (void (validateBlock hdr (CheckablePayload (payloadWithOutputsToPayloadData crafted)) pactQueue))
+
 -- | Like 'buildTextCmd', but the payload keeps every signer's '_siAddress'
 -- ('buildTextCmd' goes through 'mkCommandWithDynKeys', which always writes
 -- 'Nothing' there), carries the given network id, and the nonce defaults to
@@ -204,6 +259,17 @@ minedAt h = P.fun _crMetaData
 okAt :: BlockHeight -> P.Prop (Maybe TestPact5CommandResult)
 okAt h = P.match _Just ? P.checkAll [successfulTx, minedAt h]
 
+-- | Not in any block: @/poll@ has no result for it, or only the note that
+-- the node left it out (badlisted), which carries no block metadata.
+notMined :: P.Prop (Maybe TestPact5CommandResult)
+notMined = \case
+    Nothing -> pure ()
+    Just cr -> assertBool ("in a block: " <> show cr) (isNothing (_crMetaData cr))
+
+-- | The request keys of the transactions in the block just mined on chain 0.
+blockRequestKeys :: (Cut, ChainMap (V.Vector TestPact5CommandResult)) -> [RequestKey]
+blockRequestKeys (_, results) = V.toList (_crReqKey <$> (results ^?! atChain chain0))
+
 -- | Mined in the block at height @h@, and failed with a message containing
 -- @msg@.
 failedAt :: BlockHeight -> Text -> P.Prop (Maybe TestPact5CommandResult)
@@ -225,6 +291,8 @@ tests :: RocksDb -> TestTree
 tests baseRdb = testGroup "StoaAuditFix transition (test version)"
     [ smokeTest baseRdb
     , pact54FixTest baseRdb
+    , emptyCodeTest baseRdb
+    , emptyOutputTest baseRdb
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -393,7 +461,7 @@ deployVaultCode = T.unlines
     ]
 
 pact54FixTest :: RocksDb -> TestTree
-pact54FixTest baseRdb = testCaseSteps "the Pact 5.4.1 fixes: as before in the block at 19, applied from the block at 20" $ \step ->
+pact54FixTest baseRdb = testCaseSteps "the Pact 5.4.1 fixes: as before in the block at 19 and applied from the block at 20" $ \step ->
     runResourceT $ do
         fx <- mkFixture v baseRdb
         liftIO $ do
@@ -530,3 +598,109 @@ pact54FixTest baseRdb = testCaseSteps "the Pact 5.4.1 fixes: as before in the bl
             assertEqual ("rise of the key holder's transaction vs. the control's; " <> gasNumbers)
                 (gasInt controlPost - gasInt controlPre)
                 (gasInt ownerPost - gasInt ownerPre)
+
+-- -------------------------------------------------------------------------- --
+-- Code without a Pact expression
+
+-- | Code that parses to no Pact expression at all.
+emptyCodes :: [Text]
+emptyCodes = ["", "   ", ";; a comment and nothing else"]
+
+-- | The text of 'InsertErrorEmptyCode'.
+emptyCodeError :: Text
+emptyCodeError = "Transaction code is empty"
+
+emptyCodeTx :: Text -> Text -> IO (Command Text)
+emptyCodeTx nonce code = buildTextCmd v
+    $ set cbNonce (Just nonce)
+    $ set cbRPC (mkExec' code)
+    $ defaultCmd chain0
+
+-- | Below the height such a transaction is only shown to pass admission: if
+-- it were mined there, producing that block would not finish (that is the
+-- behaviour the fork removes, see 'emptyOutputTest'), and this fixture would
+-- stop with it.
+emptyCodeTest :: RocksDb -> TestTree
+emptyCodeTest baseRdb = testCaseSteps "code without a Pact expression: admitted below the height and refused from it" $ \step ->
+    runResourceT $ do
+        fx <- mkFixture v baseRdb
+        liftIO $ do
+            let batch prefix = sequence
+                    [ emptyCodeTx (prefix <> sshow i) code | (i, code) <- zip [0 :: Int ..] emptyCodes ]
+
+            step "the newest blocks at 18: a node admits them for the block at 19"
+            mineTo fx (forkHeight - 2)
+            preBatch <- batch "pre-empty-"
+            admission fx preBatch >>= P.list (Nothing <$ emptyCodes & map P.equals)
+
+            step "the newest blocks at 19: a node refuses them for the block at 20, the height"
+            mineTo fx (forkHeight - 1)
+            postBatch <- batch "pst-empty-"
+            admission fx postBatch >>= P.list (Just InsertErrorEmptyCode <$ emptyCodes & map P.equals)
+
+            step "/send refuses them"
+            forM_ postBatch $ \tx ->
+                send fx v chain0 [tx]
+                    & P.throws ? P.match _FailureResponse ? P.fun responseBody ? textContains emptyCodeError
+
+            step "an ordinary transaction is admitted and mined in the block at 20"
+            ordinary <- buildTextCmd v (defaultCmd chain0)
+            sendMineAndPoll fx [ordinary] >>= P.list [okAt forkHeight]
+
+            step "inserted without the admission checks, the block producer leaves them out of the block at 21"
+            unchecked <- batch "unc-empty-"
+            insertUnchecked fx unchecked
+            control <- buildTextCmd v (defaultCmd chain0)
+            send fx v chain0 [control]
+            mined <- CutFixture.advanceAllChains fx
+            assertEqual "the transactions of the block at 21 on chain 0"
+                [cmdToRequestKey control] (blockRequestKeys mined)
+            poll fx v chain0 (cmdToRequestKey <$> (control : unchecked))
+                >>= P.list (okAt (forkHeight + 1) : (notMined <$ emptyCodes))
+
+            -- Last: this stops the pact service of chain 0 in this fixture.
+            step "block validation refuses a block that carries one"
+            carried <- emptyCodeTx "blk-empty-0" ""
+            validateAsNewestBlock fx [carried] >>= \case
+                Right () -> assertFailure "a block carrying code without a Pact expression was accepted"
+                Left e -> sshow e & textContains emptyCodeError
+
+-- | 'applyCmd' on an evaluation that produced no output (the code above,
+-- reaching it directly): below the height its result never returns -- it is
+-- 'last' of no output, and forcing it fails, which is what stopped a block
+-- producer -- and from the height on it is unit.
+emptyOutputTest :: RocksDb -> TestTree
+emptyOutputTest baseRdb = testCase "an evaluation without output: no result below the height and unit from it" $
+    runResourceT $ do
+        sql <- withTempSQLiteResource
+        tdb <- mkTestBlockDb v baseRdb
+        liftIO $ do
+            bhdb <- getWebBlockHeaderDb (_bdbWebBlockHeaderDb tdb) chain0
+            logLevel <- getTestLogLevel
+            let logger = genericLogger logLevel T.putStrLn
+                -- The context of the block at height h on chain 0. Only its
+                -- version, chain and height are read by the decision.
+                ctxAt h = TxContext
+                    { _tcParentHeader = ParentHeader
+                        (genesisBlockHeader v chain0 & BH.blockHeight .~ h - 1)
+                    , _tcMiner = noMiner
+                    }
+                resultAt pactDb cmd h =
+                    applyCmd logger Nothing pactDb (ctxAt h) (TxBlockIdx 0) noSPVSupport (Gas 1)
+                        (view Pact5.payloadObj <$> cmd)
+                    >>= \case
+                        Left _ -> assertFailure "buying gas failed"
+                        Right cr -> case _crResult cr of
+                            PactResultOk value -> evaluate value
+                            PactResultErr err -> assertFailure ("the evaluation failed: " <> show err)
+            T2 () _ <- withPactService v chain0 logger Nothing bhdb (_bdbPayloadDb tdb) sql testPactServiceConfig $ do
+                initialPayloadState v chain0
+                throwIfNoHistory =<< readFrom (Just (ParentHeader (genesisBlockHeader v chain0)))
+                    (SomeBlockM $ pactTransaction Nothing $ \pactDb -> do
+                        belowCmd <- buildCwCmd v (set cbNonce (Just "below") $ set cbRPC (mkExec' "") $ defaultCmd chain0)
+                        atCmd <- buildCwCmd v (set cbNonce (Just "at-ht") $ set cbRPC (mkExec' "") $ defaultCmd chain0)
+                        r <- try @ErrorCall (resultAt pactDb belowCmd (forkHeight - 1))
+                        assertBool "below the height the result never returns" (isLeft r)
+                        resultAt pactDb atCmd forkHeight >>= assertEqual "at the height" PUnit
+                    )
+            return ()
