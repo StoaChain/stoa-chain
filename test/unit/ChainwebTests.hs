@@ -54,7 +54,9 @@ import qualified Chainweb.Test.Stoa.AuditFixTransition (tests)
 import qualified Chainweb.Test.Stoa.BlockTxsDistinct (tests)
 import qualified Chainweb.Test.Stoa.GasFloor (tests)
 import qualified Chainweb.Test.Stoa.RetiredPactFlags (tests)
+import qualified Chainweb.Test.Stoa.RowWriteGas (tests)
 import qualified Chainweb.Test.Stoa.VerifierGas (tests)
+import qualified Chainweb.Test.Stoa.WriteGasOnStoa (tests)
 import qualified Chainweb.Test.Stoa.YinTransition (tests)
 import qualified Chainweb.Test.Mining (tests)
 import qualified Chainweb.Test.Misc (tests)
@@ -128,6 +130,8 @@ suite rdb =
         , Chainweb.Test.Stoa.YinTransition.tests rdb
         , Chainweb.Test.Stoa.AuditFixTransition.tests rdb
         , Chainweb.Test.Stoa.BlockTxsDistinct.tests rdb
+        , Chainweb.Test.Stoa.RowWriteGas.tests rdb
+        , Chainweb.Test.Stoa.WriteGasOnStoa.tests rdb
         , Chainweb.Test.Pact5.TransactionTests.tests
         , Chainweb.Test.Pact4Reference.Wire.tests
         , Chainweb.Test.Pact4Reference.Gas.tests

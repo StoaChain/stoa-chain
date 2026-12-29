@@ -717,8 +717,10 @@ test-suite chainweb-tests
         Chainweb.Test.Stoa.BlockTxsDistinct
         Chainweb.Test.Stoa.GasFloor
         Chainweb.Test.Stoa.RetiredPactFlags
+        Chainweb.Test.Stoa.RowWriteGas
         Chainweb.Test.Stoa.VerifierGas
         Chainweb.Test.Stoa.VerifierVectors
+        Chainweb.Test.Stoa.WriteGasOnStoa
         Chainweb.Test.Stoa.YinTransition
         Chainweb.Test.Sync.WebBlockHeaderStore
         Chainweb.Test.TreeDB
