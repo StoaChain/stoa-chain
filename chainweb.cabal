@@ -246,6 +246,15 @@ library
         , Chainweb.VerifierPlugin.Hyperlane.Message.After225
         , Chainweb.VerifierPlugin.Hyperlane.Message.Before225
         , Chainweb.VerifierPlugin.Hyperlane.Utils
+        , Chainweb.VerifierPlugin.Legacy
+        , Chainweb.VerifierPlugin.Legacy.Allow
+        , Chainweb.VerifierPlugin.Legacy.Hyperlane.Announcement
+        , Chainweb.VerifierPlugin.Legacy.Hyperlane.Message
+        , Chainweb.VerifierPlugin.Legacy.Hyperlane.Message.After225
+        , Chainweb.VerifierPlugin.Legacy.Hyperlane.Message.Before225
+        , Chainweb.VerifierPlugin.Legacy.Plugin
+        , Chainweb.VerifierPlugin.Legacy.SignedList
+        , Chainweb.VerifierPlugin.Legacy.Values
         , Chainweb.VerifierPlugin.SignedList
         , Chainweb.Version
         , Chainweb.Version.Guards
@@ -393,8 +402,10 @@ library
         , optparse-applicative >= 0.14
         , pact >= 4.2.0.1
         , pact-json >= 0.1
+        , pact-time >=0.3.0.1
         , pact-time:numeric >=0.3.0.1
         , parallel >= 3.2.2.0
+        , parsers >= 0.12
         , patience >= 0.3
         , pact-tng
         , pact-tng:pact-request-api
@@ -715,10 +726,13 @@ test-suite chainweb-tests
         Chainweb.Test.Stoa.AuditFixTransition
         Chainweb.Test.Stoa.BlockTxsDistinct
         Chainweb.Test.Stoa.GasFloor
+        Chainweb.Test.Stoa.LegacyVerifierGoldens
+        Chainweb.Test.Stoa.LegacyVerifiers
         Chainweb.Test.Stoa.MempoolAdmission
         Chainweb.Test.Stoa.RetiredPactFlags
         Chainweb.Test.Stoa.RowWriteGas
         Chainweb.Test.Stoa.VerifierGas
+        Chainweb.Test.Stoa.VerifierTransition
         Chainweb.Test.Stoa.VerifierVectors
         Chainweb.Test.Stoa.WriteGasOnStoa
         Chainweb.Test.Stoa.YinTransition

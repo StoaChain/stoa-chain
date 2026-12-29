@@ -58,6 +58,7 @@ module Chainweb.Test.Stoa.VerifierVectors
 , slTestPubKey
 , signSignedListDigest
 , independentPreimageDigest
+, independentLegacyPreimageDigest
 ) where
 
 -- Resolves to the `ram` package, which is this suite's declared provider.
@@ -71,7 +72,7 @@ module Chainweb.Test.Stoa.VerifierVectors
 import Data.ByteArray (convert)
 import Data.ByteString qualified as B
 import Data.ByteString.Base16 qualified as B16
-import Data.Decimal (normalizeDecimal)
+import Data.Decimal (Decimal, DecimalRaw(..), normalizeDecimal)
 import Data.Map.Strict qualified as M
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -354,6 +355,49 @@ independentPreimageDigest = \case
     unhex t = case B16.decode (TE.encodeUtf8 t) of
         Right bs -> Right bs
         Left _ -> Left ("independent oracle: malformed hex: " <> t)
+
+    sha3 :: B.ByteString -> B.ByteString
+    sha3 = convert . hashWith SHA3_256
+
+-- | The same independent check for the preimage of v3.2.1-stoa.4, which the
+-- legacy pipeline keeps below 'StoaAuditFix'
+-- ("Chainweb.VerifierPlugin.Legacy.SignedList").
+--
+-- Implemented from the written description of that fold, not from the plugin:
+-- the parts are concatenated with no tag and no length; a string contributes
+-- its UTF-8 bytes, a @0x@ node its decoded bytes, a nested list the SHA3-256 of
+-- its own concatenation; a decimal contributes 'show' of the value the plugin
+-- received. Below the fork the plugin receives a decimal through the Pact 5 to
+-- Pact 4 JSON round trip, which normalises it exactly when its mantissa is a
+-- safe JavaScript integer (Pact 5 then encodes it as a bare JSON number, which
+-- Pact 4 reads back at minimal scale) and keeps its scale otherwise (it travels
+-- as @{"decimal": "..."}@). The input is the value as Pact 5 decoded it from the
+-- transaction.
+independentLegacyPreimageDigest :: PactValue -> Either Text B.ByteString
+independentLegacyPreimageDigest = \case
+    PList nodes -> sha3 . B.concat <$> traverse chunkOf (V.toList nodes)
+    _ -> Left "independent legacy oracle: top level must be a list"
+  where
+    chunkOf :: PactValue -> Either Text B.ByteString
+    chunkOf = \case
+        PLiteral (LString t) -> Right (TE.encodeUtf8 t)
+        PLiteral (LDecimal d) -> Right (TE.encodeUtf8 (T.pack (show (roundTripped d))))
+        PObject om -> case M.toList om of
+            [(k, PLiteral (LString hexTxt))]
+                | k == "0x" -> unhex hexTxt
+            _ -> Left "independent legacy oracle: malformed binary object"
+        PList ns -> sha3 . B.concat <$> traverse chunkOf (V.toList ns)
+        _ -> Left "independent legacy oracle: unhashable part"
+
+    roundTripped :: Decimal -> Decimal
+    roundTripped d@(Decimal _ mantissa)
+        | abs mantissa <= 9007199254740991 = normalizeDecimal d
+        | otherwise = d
+
+    unhex :: Text -> Either Text B.ByteString
+    unhex t = case B16.decode (TE.encodeUtf8 t) of
+        Right bs -> Right bs
+        Left _ -> Left ("independent legacy oracle: malformed hex: " <> t)
 
     sha3 :: B.ByteString -> B.ByteString
     sha3 = convert . hashWith SHA3_256

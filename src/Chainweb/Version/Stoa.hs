@@ -135,7 +135,8 @@ stoa = ChainwebVersion
         -- StoaAuditFix turns on a bundle of consensus fixes at a single
         -- height, so that there is one tested boundary instead of several.
         --
-        -- ACTIVATION HEIGHT: NOT SET YET. `_H_AUDIT` is a typed hole, so this
+        -- ACTIVATION HEIGHT: NOT SET YET. `_H_AUDIT` (in 'stoaAuditFixHeight',
+        -- at the end of this module) is a typed hole, so this
         -- module does not compile until the height is chosen, and no build of
         -- it can ship with a made-up height. The fork's unit test
         -- ("Chainweb.Test.Stoa.AuditFixFork") holds the same hole: set both
@@ -144,7 +145,7 @@ stoa = ChainwebVersion
         --
         -- The height MUST stay ahead of the live tip, and MUST NOT be at
         -- genesis -- see the note above the fork table.
-        StoaAuditFix -> AllChains (ForkAtBlockHeight $ BlockHeight _H_AUDIT)
+        StoaAuditFix -> AllChains (ForkAtBlockHeight stoaAuditFixHeight)
     , _versionUpgrades = AllChains mempty
     , _versionGraphs = Bottom (minBound, petersenChainGraph)
     , _versionBlockDelay = BlockDelay 30_000_000
@@ -190,8 +191,14 @@ stoa = ChainwebVersion
         { _disablePeerValidation = True
         , _disableMempoolSync = False
         }
-    , _versionVerifierPluginNames = AllChains $ Bottom
-        (minBound, Set.fromList $ map VerifierName ["hyperlane_v3_message", "allow", "signed_list"])
+    -- From StoaAuditFix on, hyperlane_v3_message is no longer an enabled
+    -- verifier: Stoa does not bridge to Ethereum. Below the fork the v3.2.1
+    -- set stays, so every block below it validates as before; the plugin code
+    -- stays too, because it still runs for those blocks.
+    , _versionVerifierPluginNames = AllChains $
+        (ForkAtBlockHeight stoaAuditFixHeight, Set.fromList $ map VerifierName ["allow", "signed_list"])
+        `Above`
+        Bottom (minBound, Set.fromList $ map VerifierName ["hyperlane_v3_message", "allow", "signed_list"])
     , _versionQuirks = noQuirks
     , _versionForkNumber = 0
     -- Fork-vote epoch: 120 * 119 casting blocks + 120 counting = 14,400
@@ -200,3 +207,11 @@ stoa = ChainwebVersion
     -- forkEpochLength = 120 * 120 bit-for-bit.
     , _versionForkVoteCastingLength = 120 * 119
     }
+
+-- | The block height at which 'StoaAuditFix' activates, on every chain.
+--
+-- ACTIVATION HEIGHT: NOT SET YET (see the note at 'StoaAuditFix' in the fork
+-- table). It is one binding so that the fork and the verifier rule that
+-- changes with it cannot drift apart.
+stoaAuditFixHeight :: BlockHeight
+stoaAuditFixHeight = BlockHeight _H_AUDIT

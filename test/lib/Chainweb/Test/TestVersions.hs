@@ -329,8 +329,11 @@ auditFixTransitionCpmTestVersion g = buildTestVersion $ \v -> v
         , _genesisTime = AllChains $ BlockCreationTime epoch
         }
     & versionUpgrades .~ AllChains mempty
+    -- stoa's verifier rule: hyperlane_v3_message is not enabled from the fork on
     & versionVerifierPluginNames .~ AllChains
-        (Bottom
+        ( (ForkAtBlockHeight (BlockHeight 20), Set.fromList $ map VerifierName ["allow", "signed_list"])
+        `Above`
+        Bottom
             ( minBound
             , Set.fromList $ map VerifierName ["hyperlane_v3_message", "allow", "signed_list"]
             )
