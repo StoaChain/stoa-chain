@@ -56,6 +56,8 @@ module Chainweb.Pact5.TransactionExec
 
   -- * Utility
   , initialGasOf
+  , numberGasOf
+  , checkNumberRules
   , ctxToPublicData
 
 ) where
@@ -115,6 +117,7 @@ import Chainweb.Pact5.Templates
 import Chainweb.Pact5.Types
 import Chainweb.Pact5.InitialGasModel
 import Chainweb.Pact5.SPV (requireCrossChainYield)
+import Chainweb.Pact.NumberBounds (payloadNumberWork, chargedNumberGas, maxNumberWorkGas)
 
 import Chainweb.Time
 import Chainweb.Pact5.Transaction
@@ -943,6 +946,35 @@ initialGasOf v cid bh fn tx = Gas $ ceiling $ sizeCost + sizePenaltyCost + sigsC
 
     sigsCost = sum $ map ((model ^. signatureCost) . fromMaybe defPPKScheme . view siScheme)
                   $ tx ^. cmdPayload . payloadObj . pSigners
+
+-- | The gas charged for building the numbers of a transaction, from the
+-- 'StoaAuditFix' fork on: its number work beyond the free allowance (see
+-- "Chainweb.Pact.NumberBounds"). Below the fork, and for a transaction within
+-- the allowance, it is 0. The height is that of the block the transaction runs
+-- in.
+--
+numberGasOf :: ChainwebVersion -> V.ChainId -> BlockHeight -> Transaction -> Gas
+numberGasOf v cid bh tx
+    | stoaAuditFix v cid bh
+    , Just w <- payloadNumberWork (SB.fromShort (tx ^. cmdPayload . payloadBytes))
+    -- a transaction with more work is refused before it is decoded
+    = Gas (fromIntegral (min maxNumberWorkGas (chargedNumberGas w)))
+    | otherwise = Gas 0
+
+-- | The number rule of the 'StoaAuditFix' fork, for a transaction that runs in
+-- the block at the given height: its size gas and number gas together are
+-- within its gas limit. Below the fork, no rule.
+--
+checkNumberRules :: ChainwebVersion -> V.ChainId -> BlockHeight -> ForkNumber -> Transaction -> Maybe Text
+checkNumberRules v cid bh fn tx
+    | not (stoaAuditFix v cid bh) = Nothing
+    | needed > limit = Just $ "the transaction needs " <> sshow needed
+        <> " gas for its size and its numbers, beyond its gas limit of " <> sshow limit
+    | otherwise = Nothing
+  where
+    parentHeight = if bh > 0 then bh - 1 else 0
+    needed = toInteger (_gas (initialGasOf v cid parentHeight fn tx)) + toInteger (_gas (numberGasOf v cid bh tx))
+    limit = toInteger (_gas (tx ^. cmdPayload . payloadObj . pMeta . pmGasLimit . _GasLimit))
 
 -- | The gas environment a user command runs on: the table gas model, metering
 -- up to the command's gas limit, with gas logs when there is a gas logger.

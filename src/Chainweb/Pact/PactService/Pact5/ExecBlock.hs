@@ -36,6 +36,7 @@ import Chainweb.Pact5.TransactionExec
 import Chainweb.Pact5.Types
 import Chainweb.Payload
 import Chainweb.Payload.PayloadStore
+import Chainweb.ForkState (ForkNumber(..))
 import Chainweb.Utils
 import Chainweb.Version
 import Chainweb.Version.Guards
@@ -144,6 +145,9 @@ pact5BlockEngine = BlockEngine
   }
 
 
+addGas :: Pact5.Gas -> Pact5.Gas -> Pact5.Gas
+addGas (Pact5.Gas a) (Pact5.Gas b) = Pact5.Gas (a + b)
+
 -- Apply a Pact command in the current block.
 -- This function completely ignores timeouts!
 applyPactCmd
@@ -160,10 +164,14 @@ applyPactCmd env miner txIdxInBlock tx = StateT $ \(blockHandle, blockGasRemaini
   let alteredTx = (view payloadObj <$> tx) & Pact5.cmdPayload . Pact5.pMeta . pmGasLimit %~ maybe id min (blockGasRemaining ^? traversed)
   resultOrGasError <- liftIO $ runReaderT
     (unsafeApplyPactCmd blockHandle
-      (initialGasOf (_chainwebVersion env) (Chainweb.Version._chainId env)
-        (env ^. psParentHeader . parentHeader . blockHeight)
-        (env ^. psParentHeader . parentHeader . blockForkNumber)
-        tx)
+      (addGas
+        (initialGasOf (_chainwebVersion env) (Chainweb.Version._chainId env)
+          (env ^. psParentHeader . parentHeader . blockHeight)
+          (env ^. psParentHeader . parentHeader . blockForkNumber)
+          tx)
+        (numberGasOf (_chainwebVersion env) (Chainweb.Version._chainId env)
+          (env ^. psParentHeader . parentHeader . blockHeight + 1)
+          tx))
       alteredTx)
     env
   case resultOrGasError of
@@ -298,8 +306,15 @@ validateParsedChainwebTx _logger v cid db _blockHandle txValidationTime bh isGen
       checkGasPrice tx
       checkEmptyCode tx
       checkNetworkId tx
+      checkNumbers tx
       return ()
   where
+
+    -- | From the StoaAuditFix fork on, the work of building the numbers of a
+    -- transaction is gas, within its gas limit; see 'checkNumberRules'.
+    -- (Stoa's fork number is always 0.)
+    checkNumbers :: Pact5.Transaction -> ExceptT InsertError IO ()
+    checkNumbers t = forM_ (checkNumberRules v cid bh (ForkNumber 0) t) $ throwError . InsertErrorOther
 
     checkChain :: ExceptT InsertError IO ()
     checkChain = unless (Pact5.assertChainId cid txCid) $

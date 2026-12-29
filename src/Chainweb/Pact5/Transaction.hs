@@ -51,7 +51,9 @@ import "pact-tng" Pact.Core.Hash (Hash(..))
 import "pact-tng" Pact.Core.Info
 import "pact-tng" Pact.Core.Pretty qualified as Pact5
 import "text" Data.Text (Text)
+import "text" Data.Text qualified as T
 import "text" Data.Text.Encoding (decodeUtf8, encodeUtf8)
+import Chainweb.Pact.NumberBounds (checkAbsurdNumbers, checkAdmissionNumbers)
 import Chainweb.Utils
 import Chainweb.Utils.Serialization
 
@@ -123,6 +125,10 @@ rawCommandCodec = Codec enc dec
 unparsedCommand :: Command Text -> Either String UnparsedTransaction
 unparsedCommand cmd = do
     let p = encodeUtf8 $ _cmdPayload cmd
+    -- admission: the numbers of the payload are checked before it is decoded
+    -- (exponent notation within the free allowance, no absurd work); see
+    -- "Chainweb.Pact.NumberBounds"
+    checkAdmissionNumbers p
     payloadObject <- Aeson.eitherDecodeStrict' @(Payload (StableEncoding PublicMeta) Text) p
     let payloadWithText = UnsafePayloadWithText
             { _payloadBytes = SB.toShort p
@@ -179,6 +185,10 @@ parseCommand :: Command Text -> Either (PactError SpanInfo) Transaction
 parseCommand cmd = do
     let cmd' = fmap encodeUtf8 cmd
     let code = SB.toShort (_cmdPayload cmd')
+    -- the work of building the numbers of the payload is checked before it is
+    -- decoded; see "Chainweb.Pact.NumberBounds"
+    either (\e -> Left (PEParseError (ParsingError (T.pack e)) (SpanInfo 0 0 0 0))) return
+        $ checkAbsurdNumbers (_cmdPayload cmd')
     parsedCmd <- over (_Right . cmdPayload . pMeta) _stableEncoding $ unsafeParseCommand cmd'
     return (parsedCmd & cmdPayload %~ \obj -> UnsafePayloadWithText { _payloadBytes = code, _payloadObj = obj })
 
