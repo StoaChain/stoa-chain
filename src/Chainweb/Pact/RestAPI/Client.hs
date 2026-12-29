@@ -27,6 +27,8 @@ module Chainweb.Pact.RestAPI.Client
 , pactLocalWithQueryApiClient
 , pactPollWithQueryApiClient_
 , pactPollWithQueryApiClient
+, pactMempoolMemberApiClient_
+, pactMempoolMemberApiClient
 ) where
 
 
@@ -39,6 +41,7 @@ import Servant.Client
 import Chainweb.ChainId
 import Chainweb.Pact.RestAPI
 import Chainweb.Pact.RestAPI.Command
+import Chainweb.Pact.RestAPI.Mempool
 import Chainweb.Pact.RestAPI.SPV
 import Chainweb.Pact.Types
 import Chainweb.SPV.PayloadProof
@@ -211,3 +214,24 @@ pactPollWithQueryApiClient
     -> ClientM Pact5.PollResponse
 pactPollWithQueryApiClient (FromSingChainwebVersion (SChainwebVersion :: Sing v)) (FromSingChainId (SChainId :: Sing c)) confirmationDepth poll = do
     pactPollWithQueryApiClient_ @v @c confirmationDepth poll
+
+-- -------------------------------------------------------------------------- --
+-- Pact Mempool
+
+pactMempoolMemberApiClient_
+    :: forall (v :: ChainwebVersionT) (c :: ChainIdT)
+    . KnownChainwebVersionSymbol v
+    => KnownChainIdSymbol c
+    => MempoolMemberRequest
+    -> ClientM MempoolMemberResponse
+pactMempoolMemberApiClient_ = client (pactMempoolMemberApi @v @c)
+
+pactMempoolMemberApiClient
+    :: ChainwebVersion
+    -> ChainId
+    -> MempoolMemberRequest
+    -> ClientM MempoolMemberResponse
+pactMempoolMemberApiClient
+    (FromSingChainwebVersion (SChainwebVersion :: Sing v))
+    (FromSingChainId (SChainId :: Sing c))
+    = pactMempoolMemberApiClient_ @v @c

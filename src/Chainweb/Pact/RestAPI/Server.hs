@@ -26,6 +26,7 @@ module Chainweb.Pact.RestAPI.Server
 , listenHandler
 , localHandler
 , spvHandler
+, mempoolMemberHandler
 , somePactServer
 , somePactServers
 ) where
@@ -90,6 +91,7 @@ import Chainweb.Mempool.Mempool
     (InsertError(..), InsertType(..), MempoolBackend(..), TransactionHash(..), pact5RequestKeyToTransactionHash)
 import Chainweb.Pact.RestAPI
 import Chainweb.Pact.RestAPI.Command
+import Chainweb.Pact.RestAPI.Mempool
 import Chainweb.Pact.RestAPI.SPV
 import Chainweb.Pact.Types
 import Chainweb.Pact5.SPV qualified as Pact5SPV
@@ -167,6 +169,7 @@ pactServer d =
     pactApiHandlers
         :<|> pactSpvHandler
         :<|> pactSpv2Handler
+        :<|> pactMempoolHandlers
   where
     cid = FromSing (SChainId :: Sing c)
     mempool = _pactServerDataMempool d
@@ -182,6 +185,8 @@ pactServer d =
 
     pactSpvHandler = spvHandler logger cdb cid
     pactSpv2Handler = spv2Handler logger cdb cid
+
+    pactMempoolHandlers = mempoolMemberHandler logger mempool
 
 somePactServer :: SomePactServerData -> SomeServer
 somePactServer (SomePactServerData (db :: PactServerData_ v c logger tbl))
@@ -203,6 +208,7 @@ data PactCmdLog
     | PactCmdLogListen Text
     | PactCmdLogLocal (Command Text)
     | PactCmdLogSpv Text
+    | PactCmdLogMempoolMember (NonEmpty Text)
     deriving (Show, Generic, NFData)
 
 instance ToJSON PactCmdLog where
@@ -224,6 +230,10 @@ instance ToJSON PactCmdLog where
         ]
     toJSON (PactCmdLogSpv x) = object
         [ "tag" .= ("PactCmdLogSpv" :: T.Text)
+        , "contents" .= x
+        ]
+    toJSON (PactCmdLogMempoolMember x) = object
+        [ "tag" .= ("PactCmdLogMempoolMember" :: T.Text)
         , "contents" .= x
         ]
     {-# INLINEABLE toJSON #-}
@@ -529,6 +539,44 @@ spv2Handler l cdb cid r = case (_spvSubjectIdType sid, _spv2ReqAlgorithm r) of
       . PactCmdLogSpv
 
     toErr e = throwError $ err400 { errBody = e }
+
+-- -------------------------------------------------------------------------- --
+-- Mempool Handlers
+
+-- | @POST .../pact/api/v1/mempool/member@: for each request key, whether this
+-- chain's mempool holds the transaction ('MempoolPending'), has put it on its
+-- badlist ('MempoolBadlisted'), or neither ('MempoolUnknown'). The answer
+-- lists the keys in the order of the request, each once.
+--
+-- Two reads of the mempool, one after the other; a transaction that moves
+-- between them is reported as it was at one of them.
+--
+mempoolMemberHandler
+    :: Logger logger
+    => logger
+    -> MempoolBackend Pact5.UnparsedTransaction
+    -> MempoolMemberRequest
+    -> Handler MempoolMemberResponse
+mempoolMemberHandler logger mempool (MempoolMemberRequest rks) = do
+    liftIO $ logg Info $ PactCmdLogMempoolMember $ fmap Pact5.requestKeyToB64Text rks
+    let !reqKeys = V.fromList $ distinct HS.empty $ NEL.toList rks
+        !txHashes = V.map pact5RequestKeyToTransactionHash reqKeys
+    held <- liftIO $ mempoolMember mempool txHashes
+    onBadlist <- liftIO $ mempoolCheckBadList mempool txHashes
+    return $! MempoolMemberResponse $ V.toList $ V.zipWith3 membership reqKeys held onBadlist
+  where
+    logg = logFunctionJson (setComponent "mempool-member-handler" logger)
+
+    membership rk h b
+        | h = (rk, MempoolPending)
+        | b = (rk, MempoolBadlisted)
+        | otherwise = (rk, MempoolUnknown)
+
+    -- the keys in their order, each at its first place
+    distinct _ [] = []
+    distinct seen (k : ks)
+        | HS.member k seen = distinct seen ks
+        | otherwise = k : distinct (HS.insert k seen) ks
 
 -- --------------------------------------------------------------------------- --
 -- Poll Helper

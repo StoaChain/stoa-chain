@@ -315,6 +315,7 @@ library
         , Chainweb.Pact.RestAPI
         , Chainweb.Pact.RestAPI.Client
         , Chainweb.Pact.RestAPI.Command
+        , Chainweb.Pact.RestAPI.Mempool
         , Chainweb.Pact.RestAPI.SPV
         , Chainweb.Pact.RestAPI.Server
         , Chainweb.Pact5.SPV
