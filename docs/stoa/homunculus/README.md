@@ -32,8 +32,9 @@ ssh ancientintel
 | command | what it does |
 |---|---|
 | `doctor` | source node reachable, backup API on, disk, ports, image, snapshot |
-| `clone` | live backup → pristine snapshot. **The live node stays up.** |
-| `build` | patch the version module, build the mocknet image |
+| `clone` | live backup → pristine snapshot. **The live node stays up.** `--from DIR` copies another instance's snapshot |
+| `hclone` | the clone's tip height H_clone, read from the snapshot itself (`--margin M` prints H_test) |
+| `build` | patch the version module, build the mocknet image (`HOM_FORKS` = an optional test fork height, §3) |
 | `up` | working copy from the snapshot, start the node, wait for the API |
 | `restart` | recreate the container from current config, **keeping the chain** |
 | `status` | per-chain heights, one sample |
@@ -137,7 +138,67 @@ anything else would change:
 
 Every other field — fork heights, gas model, graph, block delay, genesis,
 verifier plugins — is asserted identical. The mocknet runs the **same consensus
-rules**; only the name, the miner and the peer list differ.
+rules**; only the name, the miner and the peer list differ. (Plus one optional,
+written-down exception: a test fork height, next section.)
+
+It works on both shapes of the fork table: the 3.2.1 line's `_ -> AllChains
+ForkAtGenesis` wildcard and the 3.3.0 line's exhaustive table (no wildcard,
+every constructor listed). The whole table is parsed before and after, and
+every entry must come out identical. `test_make_mock_version.py` (seconds, no
+toolchain) runs the transform against this tree's real `Stoa.hs`, an RC-shaped
+variant and a 3.2.1-shaped one, plus every refusal case:
+
+```bash
+python3 docs/stoa/homunculus/test_make_mock_version.py
+```
+
+### A test fork height — the mock's one deliberate deviation
+
+A fork that is still **in the future** cannot be exercised on a clone if the
+mock carries mainnet's height: the clone would have to mine tens of thousands
+of blocks to get there. So a mock may move ONE such future fork down to a test
+height just above the clone tip:
+
+```
+H_test = H_clone + M        # M ~ 100-200 blocks per chain, ~1-2 h at mainnet cadence
+```
+
+The whole cloned history stays below the fork (it replays unchanged), and blocks
+mined from `H_test` on run the new rules, so both sides of the fork are
+reachable in one session. Same binary, same state, only the height differs.
+
+```bash
+HOM_FORKS="StoaAuditFix=+150" homunculus.sh build      # after `clone`: M is relative to it
+```
+
+`make-mock-version.py --fork CTOR=HEIGHT --clone-height H_clone` refuses:
+
+- a height at or below the clone tip, and any fork whose CURRENT height is at
+  or below it — a fork already active in the cloned history can never move;
+- `ForkAtGenesis`, `ForkNever`, and a fork only defaulted by a `_ ->` wildcard;
+- a numeric height another fork shares (it could not tell which literal is whose).
+
+Every code occurrence of the fork's height token moves with it (the fork line,
+and e.g. a gas rule keyed to the same literal), so one height still drives the
+whole bundle; a typed-hole height (`_H_AUDIT`, the not-yet-chosen mainnet
+height) is filled the same way. `build` records the override in the clone
+manifest (`fork_override`, `latest_behavior`) and in the image labels, `up`
+refuses an image built for a different clone, and after start the node's
+`/info` `nodeLatestBehaviorHeight` must equal the recorded value — the compiled
+fork table read back from the running binary, not a health check.
+
+### H_clone is read from the snapshot, not from the sample
+
+`clone` samples the source node's cut BEFORE it asks for the backup, and the
+backup lands a few blocks later. A test fork height must clear the highest
+block that is really in the clone, on every chain, so `homunculus.sh hclone`
+reads each chain's highest `BlockHistory` row straight out of the snapshot's
+Pact SQLite (a clean `VACUUM INTO` copy) and cross-checks the manifest. `clone`
+records it (`h_clone`); `build` uses it.
+
+```bash
+homunculus.sh hclone --margin 150      # per-chain table, H_clone, H_test
+```
 
 ### Why in place, and not a new version module
 
@@ -377,3 +438,60 @@ through `resolveNetworkProfile`'s `?? BASE.stoa` fallback, and the production
 explorer reports the same ~43 %: it measures the chain's real cadence
 (~70 s/block against a nominal 30 s), not sync health. During a deploy watch
 `totalSyncPercent` reads 0.06 % and means nothing.
+
+---
+
+## 8. A second instance — scratch runs, A/B pairs, a second box
+
+The long-lived mock is the **primary** instance: `/Homunculus`, container
+`homunculus-node`, port 19848, and the explorer stack. Anything else is a
+**secondary** instance with its own `HOM_ROOT` and its own `homunculus.env`,
+and it must not share ONE resource with the primary: `up` does `docker rm -f
+$HOM_CONTAINER` and `build` retags `$HOM_IMAGE`, so a secondary that only
+changed `HOM_ROOT` would delete the primary's container on its first `up`.
+`homunculus.sh` therefore refuses, before anything runs, a secondary whose
+container, image, docker network or service port equals the primary's:
+
+```bash
+# /Homunculus33/homunculus.env -- every one of these must differ from the primary
+HOM_ROOT=/Homunculus33
+HOM_IMAGE=stoa-node-homunculus33:local
+HOM_CONTAINER=homunculus33-node
+HOM_DOCKER_NET=homunculus33-net
+HOM_SERVICE_PORT=19948
+SRC_TREE=/home/ancientbox/rc-export          # a git archive export, never ~/stoa-build
+HOM_FORKS="StoaAuditFix=+150"
+```
+
+The explorer is one compose project with fixed container names, so it belongs
+to the primary alone (`HOM_EXPLORER=auto`): a secondary's `up`, `reset` and
+`rollback` leave it untouched — re-indexing would run `down -v` on the
+primary's explorer database.
+
+**The same state twice.** `clone --from DIR` copies another instance's pristine
+snapshot and manifest instead of taking a new backup, so an A/B pair (or a
+disposable copy for a test that is expected to halt its node) starts from
+byte-identical state. Across boxes, stream it first:
+
+```bash
+ssh ancientintel 'sudo tar -C /Homunculus -cf - snapshot/0 manifest.txt' \
+  | ssh ancientone 'mkdir -p ~/hom-b2/import && tar -C ~/hom-b2/import -xf -'
+# then, on the second box:  HOM_ROOT=... homunculus.sh clone --from ~/hom-b2/import
+```
+
+**Without docker.** `netns-node.sh` runs a mock BINARY on a database copy inside
+its own loopback-only network namespace (the R2 replay runner's construction):
+nothing outside can reach it, it can reach nothing, and two nodes started with
+the same `--netns` peer over 127.0.0.1 only. `--mem 4G` puts it in a systemd
+scope with a hard memory cap, for boxes with little free RAM next to live nodes.
+On the build boxes every node run goes inside `~/r2lock.sh`.
+
+**A client.** `homtx.py` is a small Pact 5 client for the mock (stdlib plus
+`cryptography`): mock-only key generation, signing, `/send`, `/poll`, `/local`,
+`/spv`. It refuses networkId `stoa` and any non-loopback node, and caps TTLs:
+a transaction signed for the mock must never be usable anywhere else, so it
+signs only with mock-only keys for accounts that exist on the mock alone, and
+never trusts a single check to keep it there. `spv-selftest.py` uses it to prove the mock
+produces genuine cross-chain SPV between its own chains: an honest
+`transfer-crosschain`, the node's own `/spv` proof, the redeem mined on the
+target chain, the books checked, and the same proof refused a second time.

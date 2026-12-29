@@ -9,7 +9,10 @@
 #
 #   homunculus doctor     preflight: source node, disk, ports, image, snapshot
 #   homunculus clone      live backup -> pristine snapshot (node stays up)
-#   homunculus build      build the mocknet image (patched version module)
+#                         `clone --from DIR` copies another instance's snapshot
+#   homunculus hclone     the clone's tip height (H_clone), read from the snapshot
+#   homunculus build      build the mocknet image (patched version module;
+#                         HOM_FORKS="Ctor=+M" moves a future fork to H_clone + M)
 #   homunculus up         start the node on a working copy of the snapshot
 #   homunculus restart    recreate the container, KEEPING the chain
 #   homunculus status     per-chain heights, one sample
@@ -57,6 +60,29 @@ HOM_MINING_PUBKEY="${HOM_MINING_PUBKEY:-}"
 # --- build ------------------------------------------------------------------
 SRC_TREE="${SRC_TREE:-/home/ancientbox/stoa-build}"
 BUILD_DIR="${BUILD_DIR:-${HOM_ROOT}/build}"
+# The mock's ONE optional consensus deviation: move a FUTURE fork down to a test
+# height just above the clone tip, so both sides of it can be mined in one
+# session. Space-separated `Ctor=+MARGIN` (relative to H_clone, the usual form)
+# or `Ctor=HEIGHT`. Empty = the mock runs mainnet's fork table unchanged.
+#   HOM_FORKS="StoaAuditFix=+150"
+# make-mock-version.py refuses any fork already active in the cloned history.
+HOM_FORKS="${HOM_FORKS:-}"
+
+# --- the primary instance ---------------------------------------------------
+# One Homunculus is long-lived on AncientIntel (/Homunculus, port 19848, its
+# explorer stack). Any other HOM_ROOT is a SECONDARY instance (a scratch run, a
+# second box, an A/B node) and must not share a single resource with it:
+# `up` does `docker rm -f $HOM_CONTAINER` and `build` retags $HOM_IMAGE, so a
+# secondary that only changed HOM_ROOT would destroy the primary's container on
+# its first `up`. `guard_instance` refuses that before anything runs.
+PRIMARY_ROOT=/Homunculus
+PRIMARY_CONTAINER=homunculus-node
+PRIMARY_IMAGE=stoa-node-homunculus:local
+PRIMARY_DOCKER_NET=homunculus-net
+PRIMARY_SERVICE_PORT=19848
+# The explorer is ONE compose project with fixed container names, so only one
+# instance per host can drive it: the primary. on|off|auto (auto = primary only).
+HOM_EXPLORER="${HOM_EXPLORER:-auto}"
 
 SNAPSHOT="${HOM_ROOT}/snapshot"
 # Named CHECKPOINTS, distinct from the single pristine SNAPSHOT above.
@@ -112,6 +138,135 @@ for cid in sorted(h, key=lambda x: int(x)):
 require_up() {
     docker ps --format '{{.Names}}' | grep -qx "$HOM_CONTAINER" \
         || die "$HOM_CONTAINER is not running (homunculus up)"
+}
+
+# --- instances --------------------------------------------------------------
+
+is_primary() { [[ "$(readlink -f "$HOM_ROOT" 2>/dev/null || echo "$HOM_ROOT")" == "$PRIMARY_ROOT" ]]; }
+
+explorer_enabled() {
+    case "$HOM_EXPLORER" in
+        on)   return 0 ;;
+        off)  return 1 ;;
+        auto) is_primary ;;
+        *)    die "HOM_EXPLORER must be on, off or auto (got '$HOM_EXPLORER')" ;;
+    esac
+}
+
+# Refuse a secondary instance that shares anything with the primary. Runs
+# before every command that touches docker or the instance's directories.
+guard_instance() {
+    is_primary && return 0
+    local clash=()
+    [[ "$HOM_CONTAINER"    == "$PRIMARY_CONTAINER"    ]] && clash+=("HOM_CONTAINER=$HOM_CONTAINER")
+    [[ "$HOM_IMAGE"        == "$PRIMARY_IMAGE"        ]] && clash+=("HOM_IMAGE=$HOM_IMAGE")
+    [[ "$HOM_DOCKER_NET"   == "$PRIMARY_DOCKER_NET"   ]] && clash+=("HOM_DOCKER_NET=$HOM_DOCKER_NET")
+    [[ "$HOM_SERVICE_PORT" == "$PRIMARY_SERVICE_PORT" ]] && clash+=("HOM_SERVICE_PORT=$HOM_SERVICE_PORT")
+    [[ "$HOM_EXPLORER" == "on" ]] && clash+=("HOM_EXPLORER=on (the explorer belongs to the primary)")
+    (( ${#clash[@]} == 0 )) && return 0
+    bad "this is a SECONDARY instance (HOM_ROOT=$HOM_ROOT) but it shares with the"
+    bad "primary at $PRIMARY_ROOT: ${clash[*]}"
+    say "    give it its own HOM_CONTAINER, HOM_IMAGE, HOM_DOCKER_NET and HOM_SERVICE_PORT"
+    say "    in $HOM_ROOT/homunculus.env -- 'up' would otherwise remove the primary's container."
+    exit 1
+}
+
+image_label() {   # $1 = label suffix, e.g. forks -> com.stoachain.homunculus.forks
+    docker image inspect "$HOM_IMAGE" \
+        --format "{{index .Config.Labels \"com.stoachain.homunculus.$1\"}}" 2>/dev/null || true
+}
+
+# --- H_clone: the clone's tip, read from the snapshot ITSELF -----------------
+#
+# The manifest's `heights_at_clone` is the source node's cut sampled BEFORE the
+# backup was requested; the backup itself lands a few blocks later. A test fork
+# height must sit above the highest block that is really IN the clone, on every
+# chain, or the node re-executes cloned blocks under the new rules and rejects
+# its own history. So H_clone comes from the snapshot's Pact state: the highest
+# BlockHistory row of each chain's SQLite file (the backup writes a clean copy
+# with VACUUM INTO, so there is no WAL to miss), and the manifest is only a
+# cross-check.
+snapshot_heights() {   # $1 = snapshot dir -> "chain height" lines; non-zero if unreadable
+    local snap="${1:-$SNAPSHOT}" py=(python3)
+    # snapshots are root-owned (clone copies with sudo); read-only access suffices
+    sudo -n true 2>/dev/null && py=(sudo -n python3)
+    "${py[@]}" - "$snap" <<'PYEOF'
+import os, sqlite3, sys
+d = os.path.join(sys.argv[1], "0", "sqlite")
+rows, bad = [], []
+for c in range(10):
+    f = os.path.join(d, f"pact-v1-chain-{c}.sqlite")
+    try:
+        con = sqlite3.connect(f"file:{f}?mode=ro&immutable=1", uri=True)
+        h = con.execute("select max(blockheight) from BlockHistory").fetchone()[0]
+        con.close()
+    except Exception as e:
+        bad.append(f"chain {c}: {e}")
+        continue
+    if h is None:
+        bad.append(f"chain {c}: empty BlockHistory")
+        continue
+    rows.append((c, h))
+for c, h in rows:
+    print(c, h)
+if bad or len(rows) != 10:
+    print("unreadable: " + "; ".join(bad), file=sys.stderr)
+    sys.exit(1)
+PYEOF
+}
+
+h_clone_value() {   # the number only; non-zero exit when the snapshot is unreadable
+    local snap="${1:-$SNAPSHOT}" hs
+    hs="$(snapshot_heights "$snap")" || return 1
+    awk '{print $2}' <<<"$hs" | sort -n | tail -1
+}
+
+manifest_heights() {   # the pre-clone cut recorded by `clone`
+    [[ -f "$1" ]] || return 1
+    grep -oE 'chain [0-9]+ [0-9]+' "$1" | awk '{print $2, $3}'
+}
+
+cmd_hclone() {
+    local snap="$SNAPSHOT" margin="" record=false manifest="$MANIFEST"
+    while (( $# )); do
+        case "$1" in
+            --snapshot) snap="$2"; manifest="$(dirname "$2")/manifest.txt"; shift 2 ;;
+            --margin)   margin="$2"; shift 2 ;;
+            --record)   record=true; shift ;;
+            *) die "hclone: unknown argument '$1' (--snapshot DIR --margin M --record)" ;;
+        esac
+    done
+    [[ -d "$snap/0/sqlite" ]] || die "no snapshot at $snap (homunculus clone)"
+    [[ -z "$margin" || "$margin" =~ ^[0-9]{1,6}$ ]] || die "--margin must be a block count"
+
+    hdr "clone tip, read from the snapshot's Pact state"
+    local hs; hs="$(snapshot_heights "$snap")" || die "cannot read every chain's BlockHistory in $snap"
+    local mh; mh="$(manifest_heights "$manifest" || true)"
+    say "    chain  snapshot  pre-clone cut (manifest)"
+    while read -r c h; do
+        local m; m="$(awk -v c="$c" '$1==c{print $2}' <<<"$mh")"
+        printf '    %-5s  %-8s  %s\n' "$c" "$h" "${m:--}"
+    done <<<"$hs"
+    local hc hmin; hc="$(awk '{print $2}' <<<"$hs" | sort -n | tail -1)"
+    hmin="$(awk '{print $2}' <<<"$hs" | sort -n | head -1)"
+    say ""
+    ok "H_clone = $hc  (highest chain; lowest is $hmin)"
+    if [[ -n "$mh" ]]; then
+        local mmax; mmax="$(awk '{print $2}' <<<"$mh" | sort -n | tail -1)"
+        (( mmax <= hc )) && ok "manifest cut max $mmax <= H_clone (the backup lands after the sample)" \
+                         || warn "manifest cut max $mmax > snapshot $hc -- the snapshot is NOT the clone the manifest describes"
+    fi
+    if [[ -n "$margin" ]]; then
+        (( margin >= 20 )) || warn "margin $margin is thin: the node mines from the moment it starts"
+        ok "H_test = H_clone + $margin = $(( hc + margin ))   (HOM_FORKS=\"StoaAuditFix=+$margin\")"
+    fi
+    if $record; then
+        [[ -f "$manifest" ]] || die "no manifest at $manifest to record into"
+        sudo sed -i '/^h_clone /d' "$manifest"
+        echo "h_clone        : $hc   (max BlockHistory over the 10 chains, read $(date -Is))" \
+            | sudo tee -a "$manifest" >/dev/null
+        ok "recorded in $manifest"
+    fi
 }
 
 # =============================================================================
@@ -185,8 +340,43 @@ cmd_doctor() {
 # clone
 # =============================================================================
 
+# `clone --from DIR`: copy ANOTHER instance's pristine snapshot and manifest
+# instead of taking a new backup. That is how a second node gets the SAME
+# state as the first -- an A/B pair, or a disposable copy for a test that is
+# expected to halt its node -- without touching a live fleet node again.
+# DIR is that instance's HOM_ROOT (or any directory holding snapshot/0 and
+# manifest.txt, e.g. one unpacked from a tar stream sent from another box).
+clone_from() {
+    local from; from="$(readlink -f "$1")"
+    [[ -d "$from/snapshot/0/rocksDb" && -d "$from/snapshot/0/sqlite" ]] \
+        || die "no snapshot under $from (expected $from/snapshot/0/{rocksDb,sqlite})"
+    [[ "$from" != "$(readlink -f "$HOM_ROOT")" ]] || die "--from is this instance itself"
+    hdr "copying the snapshot of $from"
+    sudo rm -rf "${SNAPSHOT}.new"
+    sudo mkdir -p "${SNAPSHOT}.new"
+    sudo cp -a "$from/snapshot/0" "${SNAPSHOT}.new/0"
+    sudo rm -rf "$SNAPSHOT"
+    sudo mv "${SNAPSHOT}.new" "$SNAPSHOT"
+    ok "snapshot at $SNAPSHOT ($(sudo du -sh "$SNAPSHOT" | awk '{print $1}'))"
+    {
+        if [[ -f "$from/manifest.txt" ]]; then
+            grep -vE '^(h_clone|fork_override|latest_behavior|copied_from) ' "$from/manifest.txt"
+        else
+            echo "cloned_at      : unknown (no manifest at $from)"
+        fi
+        echo "copied_from    : $from ($(date -Is))"
+    } | sudo tee "$MANIFEST" >/dev/null
+    ok "manifest written to $MANIFEST"
+}
+
 cmd_clone() {
     local base="${SRC_SERVICE}/chainweb/0.0/${SRC_NETWORK}"
+    if [[ "${1:-}" == "--from" ]]; then
+        [[ -n "${2:-}" ]] || die "clone --from needs a directory"
+        clone_from "$2"
+        cmd_hclone --record
+        return 0
+    fi
 
     hdr "pre-clone height (recorded for the sign-off)"
     local before; before=$(cut_heights "$base") || die "source node not answering"
@@ -251,6 +441,9 @@ cmd_clone() {
         say "$before" | sed 's/^/    chain /'
     } | sudo tee "$MANIFEST" >/dev/null
     ok "manifest written to $MANIFEST"
+    # the sample above is taken BEFORE the backup; record what the snapshot
+    # really holds -- a test fork height (HOM_FORKS) is relative to this
+    cmd_hclone --record
 }
 
 # =============================================================================
@@ -265,21 +458,54 @@ cmd_build() {
 
     hdr "staging a build tree"
     sudo rm -rf "$BUILD_DIR"
-    mkdir -p "$BUILD_DIR"
-    # dist-newstyle is a local cabal cache and is not part of the build context
-    tar -C "$SRC_TREE" --exclude=dist-newstyle --exclude=.git -cf - . \
+    # HOM_ROOT may be root-owned (clone creates it with sudo), so create the
+    # build dir with sudo and hand it to the invoking user, who stages into it.
+    sudo mkdir -p "$BUILD_DIR"
+    sudo chown "$(id -un):$(id -gn)" "$BUILD_DIR"
+    # dist-newstyle is a local cabal cache and is not part of the build context.
+    # docs/stoa/_private is excluded because the repo's .dockerignore does not
+    # exclude it: a working-tree SRC_TREE (the Z: checkout is one) would copy
+    # the private audit material into the image's build-context layer.
+    tar -C "$SRC_TREE" --exclude=dist-newstyle --exclude=.git \
+        --exclude=docs/stoa/_private -cf - . \
         | tar -C "$BUILD_DIR" -xf -
+    [[ -e "$BUILD_DIR/docs/stoa/_private" ]] && die "docs/stoa/_private reached the build context"
     ok "staged $(du -sh --exclude=dist-newstyle "$BUILD_DIR" | awk '{print $1}') at $BUILD_DIR"
+    # A package outside the tree (a `../` path in cabal.project) is invisible to
+    # docker, which sees only the build context: the build would fail an hour in.
+    if grep -nE '^[[:space:]]*\.\./' "$BUILD_DIR/cabal.project" >/dev/null; then
+        bad "cabal.project links packages outside the tree, which docker cannot see:"
+        grep -nE '^[[:space:]]*\.\./' "$BUILD_DIR/cabal.project" | sed 's/^/    /'
+        die "build an export that is self-contained (the release candidate is)"
+    fi
     # Provenance: a sign-off has to be able to say exactly what was built.
     local tree_sha
     tree_sha=$(cd "$BUILD_DIR" && find src node cwtools libs -type f -name '*.hs' \
                  -exec sha256sum {} + | sort | sha256sum | cut -c1-16)
     ok "source digest (haskell sources): $tree_sha"
 
+    # The test fork height, if any, is relative to the clone it will run on --
+    # so the clone must exist before the image is built.
+    local fork_args=() hc=""
+    if [[ -n "$HOM_FORKS" ]]; then
+        hc="$(h_clone_value)" \
+            || die "HOM_FORKS needs the clone first (the test height is H_clone + M): homunculus clone"
+        fork_args+=(--clone-height "$hc")
+        local f
+        for f in $HOM_FORKS; do fork_args+=(--fork "$f"); done
+        ok "H_clone $hc (from the snapshot); fork overrides: $HOM_FORKS"
+    fi
+
     hdr "patching the version module"
+    local record="$BUILD_DIR/.mock-record.json"
     python3 "$patcher" --file "$BUILD_DIR/src/Chainweb/Version/Stoa.hs" \
                        --network "$HOM_NETWORK" \
-                       --miner-config "$BUILD_DIR/src/Chainweb/Miner/Config.hs"
+                       --miner-config "$BUILD_DIR/src/Chainweb/Miner/Config.hs" \
+                       --record "$record" "${fork_args[@]}"
+    local forks_label latest
+    forks_label="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))
+print(" ".join(k + "=" + str(v["to"]) for k, v in sorted(d["fork_overrides"].items())))' "$record")"
+    latest="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["latest_behavior_height"])' "$record")"
 
     hdr "docker build (this is the long part)"
     say "${c_dim}target stoa-node; the dependency layers come from the buildx cache${c_off}"
@@ -290,8 +516,27 @@ cmd_build() {
         --build-arg "STOA_REVISION=${tree_sha}" \
         --label "com.stoachain.homunculus.network=${HOM_NETWORK}" \
         --label "com.stoachain.homunculus.pow=disabled" \
-        --label "com.stoachain.homunculus.source=${tree_sha}"
+        --label "com.stoachain.homunculus.source=${tree_sha}" \
+        --label "com.stoachain.homunculus.forks=${forks_label}" \
+        --label "com.stoachain.homunculus.clone_height=${hc}" \
+        --label "com.stoachain.homunculus.latest_behavior=${latest}"
     ok "built $HOM_IMAGE"
+    if [[ -n "$forks_label" ]]; then
+        # The mock's one deliberate consensus deviation is written down next to
+        # the clone it belongs to, not remembered.
+        if [[ -f "$MANIFEST" ]]; then
+            sudo sed -i '/^fork_override /d; /^latest_behavior /d' "$MANIFEST"
+            {
+                local kv
+                for kv in $forks_label; do
+                    echo "fork_override  : ${kv%%=*} ${kv#*=}  (H_clone $hc + $(( ${kv#*=} - hc )); image $HOM_IMAGE, source $tree_sha)"
+                done
+                echo "latest_behavior: $latest  (/info nodeLatestBehaviorHeight must read this)"
+            } | sudo tee -a "$MANIFEST" >/dev/null
+            ok "fork override(s) recorded in $MANIFEST"
+        fi
+        warn "CONSENSUS DEVIATION, mock only: $forks_label (H_clone $hc)"
+    fi
     warn "this image CANNOT run the real network: no version is named 'stoa',"
     warn "so chainweb-node exits at startup. That is deliberate."
 }
@@ -300,9 +545,67 @@ cmd_build() {
 # up / down / reset
 # =============================================================================
 
+# What the image says about itself (labels written by `build`) must be what the
+# running node reports. A healthy node is not evidence of the right binary:
+# only the compiled fork table, read back through /info, is.
+post_start_checks() {
+    local fresh="${1:-}"
+    local want forks
+    want="$(image_label latest_behavior)"
+    forks="$(image_label forks)"
+    if [[ -n "$want" ]]; then
+        local got
+        got="$(curl -sS --max-time 10 "${HOM_URL}/info" 2>/dev/null | python3 -c \
+            'import json,sys; print(json.load(sys.stdin)["nodeLatestBehaviorHeight"])' 2>/dev/null || true)"
+        if [[ "$got" == "$want" ]]; then
+            ok "nodeLatestBehaviorHeight $got -- the image's compiled fork table${forks:+ ($forks)}"
+        else
+            bad "nodeLatestBehaviorHeight is ${got:-unreadable}, the image says $want: this is NOT the binary that was built"
+            return 1
+        fi
+    fi
+    if [[ -n "$forks" && "$fresh" == "fresh" ]]; then
+        # P8: the whole cloned history must be BELOW the test fork, on every chain
+        local low="" hi kv
+        for kv in $forks; do
+            if [[ -z "$low" ]] || (( ${kv#*=} < low )); then low="${kv#*=}"; fi
+        done
+        hi="$(cut_heights "$HOM_BASE" | awk '{print $2}' | sort -n | tail -1)"
+        if [[ -n "$hi" ]] && (( hi < low )); then
+            ok "every chain is below the test fork height $low ($(( low - hi )) block(s) to go on the highest chain)"
+        else
+            bad "a chain is at ${hi:-?}, at or above the test fork height $low: the clone crosses the fork"
+            return 1
+        fi
+    fi
+    mining_check
+}
+
+# The only proof that the PoW-off path is live is a block. A node that silently
+# grinds localPOW at mainnet difficulty (PoW off in only ONE of its two places)
+# serves its API perfectly and never mines.
+mining_check() {
+    [[ "${HOM_SKIP_MINING_CHECK:-false}" == "true" ]] && return 0
+    local limit="${HOM_MINING_CHECK_SECS:-180}" waited=0 a b
+    a="$(cut_heights "$HOM_BASE" | awk '{s+=$2} END {print s+0}')"
+    while (( waited < limit )); do
+        sleep 10; waited=$(( waited + 10 ))
+        b="$(cut_heights "$HOM_BASE" | awk '{s+=$2} END {print s+0}')"
+        if (( b > a )); then
+            ok "mining: $(( b - a )) block(s) in the first ${waited}s"
+            return 0
+        fi
+    done
+    warn "no block mined in ${limit}s. PoW must be off in BOTH places -- the compiled"
+    warn "cheat AND --disable-pow; a node grinding localPOW looks exactly like this."
+    return 0
+}
+
 # Create the container and wait for it to answer. Shared by `up` (which has
-# just laid down a fresh working copy) and `restart` (which must not touch it).
+# just laid down a fresh working copy: pass `fresh`) and `restart` (which must
+# not touch it).
 start_container() {
+    local fresh="${1:-}"
     docker network inspect "$HOM_DOCKER_NET" >/dev/null 2>&1 \
         || docker network create "$HOM_DOCKER_NET" >/dev/null
 
@@ -399,7 +702,8 @@ start_container() {
             say "  pact base: ${HOM_BASE}/chain/<c>/pact"
             [[ "$HOM_SERVICE_BIND" == "127.0.0.1" ]] && \
               say "  ${c_dim}reach it from your workstation:  ssh -N -L ${HOM_SERVICE_PORT}:127.0.0.1:${HOM_SERVICE_PORT} ancientintel${c_off}"
-            return 0
+            post_start_checks "$fresh"
+            return $?
         fi
         printf '\r    %ss ' "$waited"; sleep 5; waited=$(( waited + 5 ))
     done
@@ -415,6 +719,16 @@ cmd_up() {
     [[ -d "$SNAPSHOT/0" ]] || die "no snapshot — run: homunculus clone"
     docker image inspect "$HOM_IMAGE" >/dev/null 2>&1 || die "no image — run: homunculus build"
     [[ -n "$HOM_MINING_PUBKEY" ]] || die "HOM_MINING_PUBKEY is unset"
+
+    # An image with a test fork height was built for ONE clone: its height is
+    # H_clone + M of that clone. On a newer, higher clone the same height could
+    # sit inside the cloned history, so refuse rather than start it.
+    local img_hc; img_hc="$(image_label clone_height)"
+    if [[ -n "$img_hc" ]]; then
+        local hc; hc="$(h_clone_value)" || die "cannot read the snapshot's tip height"
+        [[ "$hc" == "$img_hc" ]] \
+            || die "$HOM_IMAGE was built for a clone at $img_hc, this snapshot is at $hc: rebuild (homunculus build)"
+    fi
 
     # `up` means "start from the pristine snapshot", and the copy below DELETES
     # the working copy first — every block mined and every contract deployed
@@ -445,7 +759,7 @@ cmd_up() {
     sudo cp -a "${SNAPSHOT}/0" "${RUN}/0"
     ok "$RUN ($(sudo du -sh "$RUN" | awk '{print $1}'))"
 
-    start_container
+    start_container fresh
     # THE CHAIN JUST CHANGED UNDERNEATH THE EXPLORER — see `explorer_follow_chain`.
     explorer_follow_chain "$(clone_height || ckpt_height || echo '')"
 }
@@ -617,6 +931,8 @@ cmd_rollback() {
     # DEFAULT and skipping it has to be asked for.
     if $keep_explorer; then
         warn "explorer left as it is — it is now AHEAD of the chain (--keep-explorer)"
+    elif ! explorer_enabled; then
+        say "    explorer: not this instance's (HOM_EXPLORER=$HOM_EXPLORER) — left alone"
     elif docker ps --format '{{.Names}}' | grep -q explorer_backend_homunculus; then
         hdr "re-indexing the explorer from $h"
         cmd_explorer reset "$h"
@@ -769,6 +1085,9 @@ cmd_reset() {
 # now re-pointed by the SAME call in all three places.
 explorer_follow_chain() {
     local h="$1"
+    # A secondary instance must never re-index: the running explorer belongs to
+    # the PRIMARY chain, and `explorer reset` does `down -v` on its database.
+    explorer_enabled || { say "    explorer: not this instance's (HOM_EXPLORER=$HOM_EXPLORER) — left alone"; return 0; }
     docker ps --format '{{.Names}}' | grep -q explorer_backend_homunculus || {
         say "    explorer is not running — nothing to re-index"; return 0; }
     hdr "re-indexing the explorer from $h"
@@ -880,6 +1199,9 @@ explorer_start_height() {
 
 cmd_explorer() {
     local sub="${1:-status}"; shift || true
+    if ! explorer_enabled && [[ "$sub" != "status" ]]; then
+        die "the explorer belongs to the primary instance at $PRIMARY_ROOT (HOM_EXPLORER=$HOM_EXPLORER here)"
+    fi
     case "$sub" in
       up)
         local h; h="$(explorer_start_height "${1:-}")"
@@ -981,8 +1303,14 @@ cmd_logs() {
 
 cmd_all() {
     cmd_doctor || die "preflight failed"
-    docker image inspect "$HOM_IMAGE" >/dev/null 2>&1 || cmd_build
-    cmd_clone
+    if [[ -n "$HOM_FORKS" ]]; then
+        # the test fork height is H_clone + M, so the image follows the clone
+        cmd_clone
+        cmd_build
+    else
+        docker image inspect "$HOM_IMAGE" >/dev/null 2>&1 || cmd_build
+        cmd_clone
+    fi
     cmd_up
     hdr "proving the node mines BEFORE anything is deployed"
     say "A chain that was already stuck tells you nothing about your round."
@@ -998,8 +1326,14 @@ cmd_all() {
 # =============================================================================
 
 case "${1:-}" in
+    doctor|status|watch|logs|checkpoints|env|hclone|diffenv|""|-h|--help|help) ;;
+    *) guard_instance ;;   # everything that touches docker or this instance's dirs
+esac
+
+case "${1:-}" in
     doctor)  shift; cmd_doctor "$@" ;;
     clone)   shift; cmd_clone  "$@" ;;
+    hclone)  shift; cmd_hclone "$@" ;;
     build)   shift; cmd_build  "$@" ;;
     up)      shift; cmd_up     "$@" ;;
     restart) shift; cmd_restart "$@" ;;
@@ -1018,6 +1352,6 @@ case "${1:-}" in
     all)     shift; cmd_all    "$@" ;;
     env)     set | grep -E '^(HOM_|SRC_|BUILD_DIR|SNAPSHOT|CHECKPOINTS|RUN)' | sort ;;
     ""|-h|--help|help)
-        sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+        sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown command: $1  (try: homunculus help)" ;;
 esac
