@@ -90,7 +90,6 @@ import Pact.Core.Scheme (defPPKScheme)
 import Pact.Core.PactValue
 import Pact.Core.Persistence.Types hiding (GasM(..))
 import Pact.Core.SPV
-import Pact.Core.Serialise.LegacyPact ()
 import Pact.Core.Signer
 import Pact.Core.StableEncoding
 import Pact.Core.Syntax.ParseTree qualified as Lisp
