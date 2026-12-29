@@ -159,7 +159,6 @@ import qualified Chainweb.Mempool.InMemTypes as Mempool
 import qualified Chainweb.Mempool.Mempool as Mempool
 import Chainweb.Mempool.P2pConfig
 import Chainweb.Miner.Config
-import qualified Chainweb.OpenAPIValidation as OpenAPIValidation
 import Chainweb.Pact.Backend.Types(IntraBlockPersistence(..))
 import Chainweb.Pact.RestAPI.Server (PactServerData(..))
 import Chainweb.Pact.Types (PactServiceConfig(..))
@@ -753,20 +752,6 @@ runChainweb
     -> IO ()
 runChainweb cw nowServing = do
     logg Debug "start chainweb node"
-    mkValidationMiddleware <- interleaveIO $
-        OpenAPIValidation.mkValidationMiddleware (_chainwebLogger cw) (_chainwebVersion cw) (_chainwebManager cw)
-    p2pValidationMiddleware <-
-        if _p2pConfigValidateSpec (_configP2p $ _chainwebConfig cw)
-        then do
-            logg Warn $ "OpenAPI spec validation enabled on P2P API, make sure this is what you want"
-            mkValidationMiddleware
-        else return id
-    serviceApiValidationMiddleware <-
-        if _serviceApiConfigValidateSpec (_configServiceApi $ _chainwebConfig cw)
-        then do
-            logg Warn $ "OpenAPI spec validation enabled on service API, make sure this is what you want"
-            mkValidationMiddleware
-        else return id
 
     concurrentlies_
 
@@ -777,7 +762,6 @@ runChainweb cw nowServing = do
             . throttle (_chainwebMempoolThrottler cw)
             . throttle (_chainwebThrottler cw)
             . p2pRequestSizeLimiter
-            . p2pValidationMiddleware
 
         -- 2. Start Clients (with a delay of 500ms)
         , threadDelay 500000 >> clients
@@ -790,7 +774,6 @@ runChainweb cw nowServing = do
                 $ serviceHttpLog
                 . serviceReadThrottleMiddleware serviceReadThrottle
                 . serviceRequestSizeLimiter
-                . serviceApiValidationMiddleware
         ]
 
   where
