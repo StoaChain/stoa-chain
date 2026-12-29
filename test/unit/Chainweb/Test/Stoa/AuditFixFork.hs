@@ -47,10 +47,10 @@ import Chainweb.BlockHeight
 import Chainweb.Graph (singletonChainGraph, petersenChainGraph)
 import Chainweb.Miner.Pact (noMiner)
 import Chainweb.Pact5.TransactionExec (ExecSite(..), execSiteFlags)
-import Chainweb.Pact5.Types (TxContext(..))
+import Chainweb.Pact5.Types (TxContext(..), guardCtx')
 import Chainweb.Test.TestVersions
 import Chainweb.Version
-import Chainweb.Version.Guards (stoaAuditFix)
+import Chainweb.Version.Guards (chainweb32, stoaAuditFix)
 import Chainweb.Version.Stoa (stoa)
 
 import Pact.Core.Environment (ExecutionFlag(..))
@@ -264,4 +264,15 @@ testVersionTests =
                 forM_ [transitionHeight, transitionHeight + 1, BlockHeight 1_000, BlockHeight 10_000_000] $ \h ->
                     assertBool (show (_versionName v, cid, h, site) <> ": at or after the height")
                         (Set.disjoint disableFlags (execSiteFlags site (ctxAt v cid h)))
+
+    -- What a fork-number guard on 'Chainweb32' gives on the test versions:
+    -- every one of them except the transition version has 'Chainweb32' at
+    -- genesis, where any fork number is at or after it. (On stoa it is a
+    -- block height, and the same guard is False: see
+    -- "Chainweb.Test.Stoa.ActivationProof".)
+    , testCase "record: the Chainweb32 fork-number clause is True on every test version except the transition version" $
+        forM_ testVersionSample $ \v -> forM_ (toList (chainIds v)) $ \cid ->
+            assertEqual (show (_versionName v, cid))
+                (not (isTransitionVersion v))
+                (guardCtx' chainweb32 (ctxAt v cid (BlockHeight 1)))
     ]
