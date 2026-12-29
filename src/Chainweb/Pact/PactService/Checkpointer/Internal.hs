@@ -65,7 +65,6 @@ import System.LogLevel
 
 -- pact
 
-import Pact.Types.Persistence
 import Chainweb.Pact.Backend.SQLite.Types
 
 import qualified Pact.Core.Persistence as Pact5
@@ -252,8 +251,8 @@ restoreAndSave res rewindParent blocks = do
   where
 
     extend
-      :: Pact5.TxId -> DbCache PersistModuleData
-      -> IO (Of (q, Maybe ParentHeader, Pact5.TxId, DbCache PersistModuleData) r)
+      :: Pact5.TxId -> DbCache (Pact5.ModuleData Pact5.CoreBuiltin Pact5.Info)
+      -> IO (Of (q, Maybe ParentHeader, Pact5.TxId, DbCache (Pact5.ModuleData Pact5.CoreBuiltin Pact5.Info)) r)
     extend startTxId startModuleCache = Streaming.foldM
       (\(m, maybeParent, txid, moduleCache) block -> do
         let

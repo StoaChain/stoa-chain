@@ -53,7 +53,8 @@ import GHC.Generics
 
 import qualified Chainweb.Pact.Backend.InMemDb as InMemDb
 
-import qualified Pact.Types.Persistence as Pact4
+import qualified Pact.Core.Builtin as Pact5
+import qualified Pact.Core.Evaluate as Pact5
 import qualified Pact.Core.Persistence as Pact5
 
 -- | Whether we write rows to the database that were already overwritten
@@ -68,7 +69,11 @@ data Checkpointer logger
     , cpChainId :: ChainId
     , cpSql :: SQLiteEnv
     , cpIntraBlockPersistence :: IntraBlockPersistence
-    , cpModuleCacheVar :: MVar (DbCache Pact4.PersistModuleData)
+    , cpModuleCacheVar :: MVar (DbCache (Pact5.ModuleData Pact5.CoreBuiltin Pact5.Info))
+      -- ^ Retained as the checkpointer's concurrency lock (and for module-cache
+      -- telemetry). The Pact 5 path never populates this cache, so its element
+      -- type is phantom in practice; it is typed at the Pact 5 'ModuleData'
+      -- purely to avoid a dependency on the Pact 4 package.
     }
 
 type SQLiteEnv = Database

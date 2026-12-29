@@ -128,6 +128,7 @@ import Chainweb.MerkleLogHash
 import Chainweb.MerkleUniverse
 import Chainweb.Miner.Config
 import Chainweb.Miner.Pact
+import Chainweb.Pact.KeySet (KeySet, PublicKeyText(..), mkKeySet)
 import Chainweb.NodeVersion
 import Chainweb.Pact.RestAPI.SPV
 import Chainweb.Pact.Types
@@ -940,6 +941,17 @@ instance Eq SomePayloadProof where
 
 instance Arbitrary MinerId where
     arbitrary = MinerId <$> arbitrary
+
+instance Arbitrary PublicKeyText where
+    arbitrary = PublicKeyText . T.pack
+        <$> ((:) <$> genHex <*> listOf genHex)
+      where
+        genHex = elements (['0'..'9'] ++ ['a'..'f'])
+
+instance Arbitrary KeySet where
+    arbitrary = mkKeySet
+        <$> ((:) <$> arbitrary <*> listOf arbitrary)
+        <*> elements ["keys-all", "keys-any", "keys-2"]
 
 instance Arbitrary MinerKeys where
     arbitrary = MinerKeys <$> arbitrary

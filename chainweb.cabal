@@ -299,6 +299,7 @@ library
         , Chainweb.Pact.Backend.Utils
         , Chainweb.Pact.BlockM
         , Chainweb.Pact.Conversion
+        , Chainweb.Pact.KeySet
         , Chainweb.Pact.PactService
         , Chainweb.Pact.PactService.Checkpointer
         , Chainweb.Pact.PactService.Checkpointer.Internal

@@ -21,7 +21,7 @@ import Pact.Core.Repl
 import Pact.Core.Repl.Utils
 import Control.Monad (when)
 import Data.Text qualified as Text
-import Pact.Types.KeySet qualified as Pact4
+import Chainweb.Pact.KeySet qualified as Pact4
 import Test.Tasty
 import Test.Tasty.HUnit
 import Data.Map.Strict qualified as Map

@@ -35,9 +35,7 @@ import Control.Monad.Catch
 
 import Pact.Parse
 import qualified Pact.Types.ChainId as P
-import qualified Pact.Types.Term as P
 import Pact.Types.ChainMeta
-import Pact.Types.KeySet (ed25519HexFormat)
 
 import qualified Pact.JSON.Encode as J
 
@@ -45,6 +43,7 @@ import qualified Pact.JSON.Encode as J
 
 import Chainweb.ChainId
 import Chainweb.Miner.Pact
+import Chainweb.Pact.KeySet (KeySet, PublicKeyText(..), ed25519HexFormat, mkKeySet)
 import Chainweb.Payload
 import Chainweb.Time
 
@@ -68,20 +67,20 @@ validateKAccount :: T.Text -> Bool
 validateKAccount acctName =
   case T.take 2 acctName of
     "k:" ->
-      let pubKey = P.PublicKeyText $ T.drop 2 acctName
+      let pubKey = PublicKeyText $ T.drop 2 acctName
       in ed25519HexFormat pubKey
     _ -> False
 
-extractPubKeyFromKAccount :: T.Text -> Maybe P.PublicKeyText
+extractPubKeyFromKAccount :: T.Text -> Maybe PublicKeyText
 extractPubKeyFromKAccount kacct
   | validateKAccount kacct =
-    Just $ P.PublicKeyText $ T.drop 2 kacct
+    Just $ PublicKeyText $ T.drop 2 kacct
   | otherwise = Nothing
 
-generateKAccountFromPubKey :: P.PublicKeyText -> Maybe T.Text
+generateKAccountFromPubKey :: PublicKeyText -> Maybe T.Text
 generateKAccountFromPubKey pubKey
   | ed25519HexFormat pubKey =
-    let pubKeyText = P._pubKey pubKey
+    let pubKeyText = _pubKey pubKey
     in Just $ "k:" <> pubKeyText
   | otherwise = Nothing
 
@@ -89,15 +88,15 @@ generateKAccountFromPubKey pubKey
 -- Warning: Only use if already certain that PublicKeyText
 -- is valid.
 -- Note: We are assuming the k: account is ED25519.
-pubKeyToKAccountKeySet :: P.PublicKeyText -> P.KeySet
-pubKeyToKAccountKeySet pubKey = P.mkKeySet [pubKey] "keys-all"
+pubKeyToKAccountKeySet :: PublicKeyText -> KeySet
+pubKeyToKAccountKeySet pubKey = mkKeySet [pubKey] "keys-all"
 
-generateKeySetFromKAccount :: T.Text -> Maybe P.KeySet
+generateKeySetFromKAccount :: T.Text -> Maybe KeySet
 generateKeySetFromKAccount kacct = do
   pubKey <- extractPubKeyFromKAccount kacct
   pure $ pubKeyToKAccountKeySet pubKey
 
-validateKAccountKeySet :: T.Text -> P.KeySet -> Bool
+validateKAccountKeySet :: T.Text -> KeySet -> Bool
 validateKAccountKeySet kacct actualKeySet =
   case generateKeySetFromKAccount kacct of
     Nothing -> False

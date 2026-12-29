@@ -60,8 +60,6 @@ module Chainweb.Version.Guards
     , maxBlockGasLimit
     , minimumBlockHeaderHistory
     , activeInitialGasModel
-    , validPPKSchemes
-    , validKeyFormats
     , pact5Serialiser
     , pactVersionAt
 
@@ -84,8 +82,6 @@ import Numeric.Natural
 import Pact.Core.Builtin qualified as Pact5
 import Pact.Core.Info qualified as Pact5
 import Pact.Core.Serialise qualified as Pact5
-import Pact.Types.KeySet (PublicKeyText, ed25519HexFormat, webAuthnFormat)
-import Pact.Types.Scheme (PPKScheme(ED25519, WebAuthn))
 
 -- Gets the height which the fork is associated with.
 -- This may not be the first height at which the associated guard is `True`
@@ -391,17 +387,3 @@ activeInitialGasModel v cid fn bh = snd $ ruleZipperHere $ snd
     $ ruleSeek (\h _ -> searchKey >= h) $ v ^?! versionInitialGasModel . atChain cid
     where
         searchKey = ForkAtBlockHeight bh `max` ForkAtForkNumber fn
-
--- | Different versions of Chainweb allow different PPKSchemes.
---
-validPPKSchemes :: ChainwebVersion -> ChainId -> BlockHeight -> [PPKScheme]
-validPPKSchemes v cid bh =
-  if chainweb221Pact v cid bh
-  then [ED25519, WebAuthn]
-  else [ED25519]
-
-validKeyFormats :: ChainwebVersion -> ChainId -> BlockHeight -> [PublicKeyText -> Bool]
-validKeyFormats v cid bh =
-  if chainweb222Pact v cid bh
-  then [ed25519HexFormat, webAuthnFormat]
-  else [ed25519HexFormat]

@@ -54,7 +54,7 @@ import GHC.Stack
 
 import Numeric.Natural
 
-import Pact.Types.Persistence
+import Pact.Core.Persistence (TxId)
 
 -- internal modules
 

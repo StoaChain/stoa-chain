@@ -63,7 +63,7 @@ import Pact.Core.PactValue
 import Pact.Core.Persistence hiding (pactDb)
 import Pact.Core.SPV (noSPVSupport)
 import Pact.Core.Verifiers
-import Pact.Types.KeySet qualified as Pact4
+import Chainweb.Pact.KeySet qualified as Pact4
 import Pact.JSON.Encode qualified as J
 import PropertyMatchers ((?), pattern (:=>))
 import PropertyMatchers qualified as P

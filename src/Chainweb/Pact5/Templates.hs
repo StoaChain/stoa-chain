@@ -38,7 +38,7 @@ import qualified Data.Map as Map
 import Chainweb.Utils (decodeOrThrow)
 import Pact.Core.StableEncoding (StableEncoding(_stableEncoding))
 import Control.Exception.Safe (impureThrow)
-import qualified Pact.Types.KeySet as Pact4
+import Chainweb.Pact.KeySet (KeySet)
 import Chainweb.Pact5.Types
 
 fundTxTemplate :: Text -> Text -> Expr ()
@@ -93,9 +93,11 @@ mkFundTxTerm (MinerId mid) (MinerKeys ks) sender total =
       ]
   in (term, buyGasData)
 
--- we configure the miner keyset as a Pact4 keyset
--- TODO: change this?
-convertKeySet :: Pact4.KeySet -> PactValue
+-- We serialise the (chainweb-vendored) miner keyset to its JSON form and
+-- decode it as a Pact 5 'PactValue'. The vendored 'KeySet' encodes
+-- byte-identically to the former Pact-4 keyset ({"pred":..,"keys":..}), so the
+-- resulting coinbase 'PactValue' is unchanged.
+convertKeySet :: KeySet -> PactValue
 convertKeySet =
   either impureThrow _stableEncoding . decodeOrThrow . J.encode
 {-# INLINABLE mkFundTxTerm #-}

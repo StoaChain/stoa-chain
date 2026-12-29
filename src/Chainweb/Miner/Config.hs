@@ -56,11 +56,11 @@ import Numeric.Natural (Natural)
 import Options.Applicative
 
 import qualified Pact.JSON.Encode as J
-import Pact.Types.Term (mkKeySet, PublicKeyText(..))
 
 -- internal modules
 
 import Chainweb.Miner.Pact (Miner(..), MinerKeys(..), MinerId(..), minerId)
+import Chainweb.Pact.KeySet (mkKeySet, PublicKeyText(..))
 import Chainweb.Time
 import Chainweb.Utils (hostArch, sshow)
 import Chainweb.Version
