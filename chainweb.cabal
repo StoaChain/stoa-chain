@@ -298,7 +298,7 @@ library
         , Chainweb.Pact.Backend.Types
         , Chainweb.Pact.Backend.Utils
         , Chainweb.Pact.BlockM
-        , Chainweb.Pact.Conversion
+        , Chainweb.Pact.Gas
         , Chainweb.Pact.KeySet
         , Chainweb.Pact.PactService
         , Chainweb.Pact.PactService.Checkpointer
@@ -409,6 +409,7 @@ library
         , rocksdb-haskell-kadena >= 1.1.0
         , safe-exceptions >= 0.1
         , scheduler >= 1.4
+        , scientific >= 0.3
         , semialign >= 1.3.1
         , semigroupoids >= 5.3.7
         , servant >= 0.20.1

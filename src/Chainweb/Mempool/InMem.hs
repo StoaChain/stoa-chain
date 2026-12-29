@@ -39,6 +39,7 @@ import Chainweb.Logger
 import Chainweb.Mempool.CurrentTxs
 import Chainweb.Mempool.InMemTypes
 import Chainweb.Mempool.Mempool
+import Chainweb.Pact.Gas (ParsedDecimal(..))
 import Chainweb.Pact5.Validations (defaultMaxTTLSeconds, defaultMaxCoinDecimalPlaces)
 import Chainweb.Time
 import Chainweb.Utils
@@ -72,7 +73,6 @@ import Data.Vector (Vector)
 import Data.Vector qualified as V
 import Data.Vector.Algorithms.Tim qualified as TimSort
 import Numeric.AffineSpace
-import Pact.Parse
 import Prelude hiding (init, lookup, pred)
 import System.LogLevel
 import System.Random

@@ -55,7 +55,7 @@ import Data.Text qualified as T
 import Data.Vector qualified as V
 import Data.Void
 import Pact.Core.ChainData hiding (ChainId)
-import Pact.Parse (ParsedDecimal(..))
+import Chainweb.Pact.Gas (GasLimit, GasPrice(..), ParsedDecimal(..))
 import Pact.Core.Command.Types qualified as Pact5
 import Pact.Core.Persistence qualified as Pact5
 import Pact.Core.Hash
@@ -63,7 +63,6 @@ import Control.Exception.Safe
 import qualified Pact.Core.Gas as Pact5
 import qualified Pact.JSON.Encode as J
 import Utils.Logging.Trace
-import qualified Pact.Types.Gas as Pact4
 import qualified Pact.Core.Gas as P
 import qualified Data.Text.Encoding as T
 import qualified Data.HashMap.Strict as HashMap
@@ -151,7 +150,7 @@ pact5BlockEngine = BlockEngine
   , beResultRequestKeyHash = pact5RequestKeyToTransactionHash . view Pact5.crReqKey
   , beResultGas = Pact5._crGas
   , beToEngineGasLimit = Pact5.GasLimit . Pact5.Gas . fromIntegral
-  , beFromEngineGasLimit = \gl -> fromIntegral @Pact5.SatWord @Pact4.GasLimit (gl ^. Pact5._GasLimit . to Pact5._gas)
+  , beFromEngineGasLimit = \gl -> fromIntegral @Pact5.SatWord @GasLimit (gl ^. Pact5._GasLimit . to Pact5._gas)
   , beCoinbaseException = CoinbaseFailure . Pact5CoinbaseFailure
   , beBuyGasFailure = Pact5BuyGasFailure
   , bePrettyGasPurchaseFailure = prettyPact5GasPurchaseFailure
@@ -362,8 +361,8 @@ validateParsedChainwebTx _logger v cid db _blockHandle txValidationTime bh isGen
     checkGasPrice t =
         unless (Pact5.assertMinGasPrice v cid bh pay) $
             throwError $ InsertErrorUndersized
-                (Pact4.GasPrice (ParsedDecimal gasPriceDec))
-                (Pact4.GasPrice (ParsedDecimal (Decimal 12 (Pact5.txMinGasPriceAnu pay))))
+                (GasPrice (ParsedDecimal gasPriceDec))
+                (GasPrice (ParsedDecimal (Decimal 12 (Pact5.txMinGasPriceAnu pay))))
       where
         pay = view Pact5.payloadObj <$> t
         P.GasPrice gasPriceDec = view (Pact5.cmdPayload . Pact5.pMeta . pmGasPrice) pay

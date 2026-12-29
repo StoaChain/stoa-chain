@@ -51,6 +51,7 @@ import Control.Monad
 import Control.Monad.Reader
 
 import Data.Either
+import Data.Int (Int64)
 import Data.IORef
 import qualified Data.HashMap.Strict as HM
 import Data.LogMessage
@@ -72,7 +73,6 @@ import qualified Streaming as Stream
 import qualified Streaming.Prelude as Stream
 
 import qualified Pact.JSON.Encode as J
-import qualified Pact.Types.Runtime as Pact4 hiding (catchesPactError)
 
 import qualified Pact.Core.Builtin as Pact5
 import qualified Pact.Core.Persistence as Pact5
@@ -92,6 +92,7 @@ import Chainweb.ChainId
 import Chainweb.Logger
 import Chainweb.Mempool.Mempool as Mempool
 import Chainweb.Miner.Pact
+import Chainweb.Pact.Gas (ParsedInteger(..))
 
 import Chainweb.Pact.Service.PactQueue (PactQueue, getNextRequest)
 import Chainweb.Pact.Types
@@ -119,7 +120,6 @@ import qualified Chainweb.Pact5.TransactionExec as Pact5
 import qualified Chainweb.Pact5.Transaction as Pact5
 import Control.Monad.Except
 import qualified Chainweb.Pact5.NoCoinbase as Pact5
-import qualified Pact.Parse as Pact4
 import qualified Control.Parallel.Strategies as Strategies
 import qualified Chainweb.Pact5.Validations as Pact5
 import qualified Pact.Core.Errors as Pact5
@@ -551,7 +551,7 @@ execNewGenesisBlock miner newTrans = pactLabel "execNewGenesisBlock" $ do
                     , _blockInProgressChainwebVersion = v
                     , _blockInProgressChainId = cid
                     -- fake gas limit, gas is free for genesis
-                    , _blockInProgressRemainingGasLimit = GasLimit (Pact4.ParsedInteger 999_999_999)
+                    , _blockInProgressRemainingGasLimit = GasLimit (ParsedInteger 999_999_999)
                     , _blockInProgressTransactions = Transactions
                         { _transactionCoinbase = absurd <$> Pact5.noCoinbase
                         , _transactionPairs = mempty
@@ -849,7 +849,8 @@ execValidateBlock
     => MemPoolAccess
     -> BlockHeader
     -> CheckablePayload
-    -> PactServiceM logger tbl (PayloadWithOutputs, Pact4.Gas)
+    -> PactServiceM logger tbl (PayloadWithOutputs, Int64)
+        -- ^ the payload and the total gas used by the block
 execValidateBlock memPoolAccess headerToValidate payloadToValidate = pactLabel "execValidateBlock" $ do
     bhdb <- view psBlockHeaderDb
     payloadDb <- view psPdb

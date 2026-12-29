@@ -246,7 +246,8 @@ import qualified Pact.Core.Names as Pact5
 import GHC.Stack
 import Streaming
 import qualified Pact.Core.Command.Types as Pact5
-import qualified Pact.Types.Runtime as Pact4
+import Chainweb.Pact.Gas (GasLimit)
+import Data.Int (Int64)
 import qualified Pact.JSON.Encode as J
 import Numeric.Natural
 import Chainweb.Pact.RestAPI.Command (RequestKey)
@@ -367,7 +368,8 @@ data PactException
   | BlockHeaderLookupFailure !Text
   | Pact5BuyGasFailure !Pact5GasPurchaseFailure
   | MempoolFillFailure !Text
-  | BlockGasLimitExceeded !Pact4.Gas
+  | BlockGasLimitExceeded !Int64
+    -- ^ the transaction's gas limit (encoded as a bare JSON number)
   | FullHistoryRequired
     { _earliestBlockHeight :: !BlockHeight
     , _genesisHeight :: !BlockHeight
@@ -396,7 +398,7 @@ instance J.Encode PactException where
   build (MempoolFillFailure msg) = tagged "MempoolFillFailure" msg
   build (Pact5GenesisCommandFailed hash text) = tagged "BlockGasLimitExceeded" (J.Array $ [sshow @_ @Text hash, text])
   build (Pact5GenesisCommandsInvalid errs) = tagged "BlockGasLimitExceeded" (J.Array $ sshow @_ @Text <$> errs)
-  build (BlockGasLimitExceeded gas) = tagged "BlockGasLimitExceeded" gas
+  build (BlockGasLimitExceeded gas) = tagged "BlockGasLimitExceeded" (J.Aeson gas)
   build o@(FullHistoryRequired{}) = tagged "FullHistoryRequired" $ J.object
     [ "_fullHistoryRequiredEarliestBlockHeight" J..= J.Aeson @Int (fromIntegral $ _earliestBlockHeight o)
     , "_fullHistoryRequiredGenesisHeight" J..= J.Aeson @Int (fromIntegral $ _genesisHeight o)
@@ -477,7 +479,7 @@ data PactServiceEnv logger tbl = PactServiceEnv
     , _psLogger :: !logger
     , _psGasLogger :: !(Maybe logger)
 
-    , _psBlockGasLimit :: !Pact4.GasLimit
+    , _psBlockGasLimit :: !GasLimit
 
     , _psEnableLocalTimeout :: !Bool
     , _psTxFailuresCounter :: !(Maybe (Counter "txFailures"))
@@ -522,7 +524,7 @@ data PactServiceConfig = PactServiceConfig
     -- ^ blow away pact dbs
   , _pactUnlimitedInitialRewind :: !Bool
     -- ^ disable initial rewind limit
-  , _pactNewBlockGasLimit :: !Pact4.GasLimit
+  , _pactNewBlockGasLimit :: !GasLimit
     -- ^ the gas limit for new block creation, not for validation
   , _pactLogGas :: !Bool
     -- ^ whether to write transaction gas logs at INFO
@@ -564,7 +566,7 @@ testPactServiceConfig = PactServiceConfig
 -- | This default value is only relevant for testing. In a chainweb-node the @GasLimit@
 -- is initialized from the @_configBlockGasLimit@ value of @ChainwebConfiguration@.
 --
-testBlockGasLimit :: Pact4.GasLimit
+testBlockGasLimit :: GasLimit
 testBlockGasLimit = 100000
 
 newtype ReorgLimitExceeded = ReorgLimitExceeded Text
@@ -1080,7 +1082,7 @@ data BlockInProgress pv = BlockInProgress
   , _blockInProgressParentHeader :: !(Maybe ParentHeader)
   , _blockInProgressChainwebVersion :: !ChainwebVersion
   , _blockInProgressChainId :: !ChainId
-  , _blockInProgressRemainingGasLimit :: !Pact4.GasLimit
+  , _blockInProgressRemainingGasLimit :: !GasLimit
   , _blockInProgressMiner :: !Miner
   , _blockInProgressTransactions :: !(Transactions pv (CommandResultFor pv))
   , _blockInProgressPactVersion :: !(PactVersionT pv)

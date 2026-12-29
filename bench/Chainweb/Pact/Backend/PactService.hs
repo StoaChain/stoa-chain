@@ -30,6 +30,7 @@ import Chainweb.Graph (singletonChainGraph)
 import Chainweb.Mempool.Consensus
 import Chainweb.Mempool.InMem
 import Chainweb.Mempool.Mempool (InsertType (..), MempoolBackend (..))
+import Chainweb.Mempool.Mempool qualified as Mempool
 import Chainweb.Miner.Pact
 import Chainweb.Pact.Backend.Types (SQLiteEnv)
 import Chainweb.Pact.Backend.Utils (openSQLiteConnection, closeSQLiteConnection, chainwebPragmas)
@@ -72,7 +73,6 @@ import Pact.Core.Capabilities
 import Pact.Core.Gas.Types
 import Pact.Core.Names
 import Pact.Core.PactValue
-import Pact.Types.Gas qualified as Pact4
 import PropertyMatchers qualified as P
 import Test.Tasty.HUnit (assertEqual)
 import Text.Printf (printf)
@@ -131,7 +131,7 @@ createFixture v rdb pactServiceConfig = do
         bhdb <- liftIO $ getWebBlockHeaderDb (_bdbWebBlockHeaderDb tdb) chain
         pactQueue <- liftIO $ newPactQueue 2_000
         pactExecutionServiceVar <- liftIO $ newMVar (mkPactExecutionService pactQueue)
-        let mempoolCfg = validatingMempoolConfig chain v (Pact4.GasLimit 150_000) (Pact4.GasPrice 1e-8) pactExecutionServiceVar
+        let mempoolCfg = validatingMempoolConfig chain v (Mempool.GasLimit 150_000) (Mempool.GasPrice 1e-8) pactExecutionServiceVar
         mempool <- liftIO $ startInMemoryMempoolTest mempoolCfg
         mempoolConsensus <- liftIO $ mkMempoolConsensus mempool bhdb (Just (_bdbPayloadDb tdb))
         let mempoolAccess = pactMemPoolAccess mempoolConsensus logger

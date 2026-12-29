@@ -87,7 +87,7 @@ import Data.Vector (Vector)
 import Data.Vector qualified as V
 import Data.Word (Word64)
 import Pact.Core.Gas qualified as P
-import Pact.Types.Gas qualified as Pact4
+import Chainweb.Pact.Gas (GasLimit)
 import Pact.JSON.Encode qualified as J
 -- Pact 6 engine (Pact6.Core.* via the chainweb.cabal mixins rename); only the
 -- stubbed-arm type-family instances and 'pact6BlockEngine' reference these.
@@ -161,7 +161,7 @@ data BlockEngine (pv :: PactVersion) logger tbl = BlockEngine
     -- ^ the request key of a completed command, as a transaction hash
   , beResultGas :: CommandResultFor pv -> GasFor pv
   , beToEngineGasLimit :: Word64 -> GasLimitFor pv
-  , beFromEngineGasLimit :: GasLimitFor pv -> Pact4.GasLimit
+  , beFromEngineGasLimit :: GasLimitFor pv -> GasLimit
   , beCoinbaseException :: CoinbaseErrorFor pv -> PactException
   , beBuyGasFailure :: GasPurchaseFailureFor pv -> PactException
   , bePrettyGasPurchaseFailure :: GasPurchaseFailureFor pv -> Text
@@ -316,10 +316,10 @@ continueBlock be mpAccess blockInProgress = do
 
       execNewTransactions
         :: Miner
-        -> Pact4.GasLimit
+        -> GasLimit
         -> Micros
         -> Vector (TransactionFor pv)
-        -> PactBlockM pv logger tbl (CompletedTransactions pv, InvalidTransactions, Pact4.GasLimit, Bool)
+        -> PactBlockM pv logger tbl (CompletedTransactions pv, InvalidTransactions, GasLimit, Bool)
       execNewTransactions miner remainingGas timeLimit txs = do
         env <- ask
         startBlockHandle <- use pbBlockHandle

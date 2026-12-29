@@ -47,7 +47,7 @@ import Test.Tasty.QuickCheck hiding ((.&.))
 
 -- internal modules
 
-import Pact.Parse (ParsedDecimal(..))
+import Chainweb.Pact.Gas (ParsedDecimal(..))
 
 import Chainweb.BlockHash
 import Chainweb.Mempool.Mempool

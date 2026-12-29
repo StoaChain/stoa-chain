@@ -63,8 +63,7 @@ import qualified Pact.Core.ChainData as P
 import qualified Pact.Core.Gas.Types as P
 import qualified Pact.Core.Hash as P
 import qualified Chainweb.Pact5.Transaction as P
-import qualified Pact.Types.Gas as Pact4
-import qualified Pact.Parse as Pact4
+import Chainweb.Pact.Gas (GasLimit(..), ParsedInteger(..))
 import Chainweb.Pact5.Types
 import qualified Chainweb.Pact5.Transaction as Pact5
 import Chainweb.Utils (ebool_)
@@ -80,7 +79,7 @@ assertPreflightMetadata
 assertPreflightMetadata cmd@(P.Command pay sigs hsh) txCtx sigVerify = do
     v <- view psVersion
     cid <- view chainId
-    Pact4.GasLimit (Pact4.ParsedInteger bgl) <- view psBlockGasLimit
+    GasLimit (ParsedInteger bgl) <- view psBlockGasLimit
 
     let P.PublicMeta pcid _ gl gp _ _ = P._pMeta pay
         nid = P._pNetworkId pay

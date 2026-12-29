@@ -42,6 +42,7 @@ import Chainweb.Logger
 import Chainweb.Mempool.Consensus
 import Chainweb.Mempool.InMem
 import Chainweb.Mempool.Mempool (InsertType (..), LookupResult(..), MempoolBackend (..), TransactionHash(..))
+import Chainweb.Mempool.Mempool qualified as Mempool
 --import Chainweb.Pact.Backend.RelationalCheckpointer
 import Chainweb.Pact.PactService.Checkpointer.Internal (initCheckpointerResources)
 import Chainweb.Pact.Backend.Types (Checkpointer, IntraBlockPersistence(..), SQLiteEnv)
@@ -73,7 +74,6 @@ import Data.Vector (Vector)
 import Data.Vector qualified as Vector
 import Pact.Core.Command.Types qualified as Pact5
 import Pact.Core.Hash qualified as Pact5
-import Pact.Types.Gas qualified as Pact4
 import System.Environment (lookupEnv)
 import System.LogLevel
 import PropertyMatchers ((?))
@@ -116,7 +116,7 @@ withMempool :: ()
     -> ResourceT IO (MempoolBackend Pact5.UnparsedTransaction)
 withMempool v cid pactQueue = do
     pactExecutionServiceVar <- liftIO $ newMVar (mkPactExecutionService pactQueue)
-    let mempoolCfg = validatingMempoolConfig cid v (Pact4.GasLimit 150_000) (Pact4.GasPrice 1e-8) pactExecutionServiceVar
+    let mempoolCfg = validatingMempoolConfig cid v (Mempool.GasLimit 150_000) (Mempool.GasPrice 1e-8) pactExecutionServiceVar
     liftIO $ startInMemoryMempoolTest mempoolCfg
 
 withRunPactService :: (Logger logger)

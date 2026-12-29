@@ -13,8 +13,6 @@
 module Chainweb.Pact.Utils
     ( -- * combinators
       aeson
-    , fromPactChainId
-    , toTxCreationTime
 
     -- * k:account helper functions
     , validateKAccount
@@ -31,24 +29,13 @@ module Chainweb.Pact.Utils
 import Data.Aeson
 import qualified Data.Text as T
 
-import Control.Monad.Catch
-
-import Pact.Parse
-import qualified Pact.Types.ChainId as P
-import Pact.Types.ChainMeta
-
 import qualified Pact.JSON.Encode as J
 
 -- Internal modules
 
-import Chainweb.ChainId
 import Chainweb.Miner.Pact
 import Chainweb.Pact.KeySet (KeySet, PublicKeyText(..), ed25519HexFormat, mkKeySet)
 import Chainweb.Payload
-import Chainweb.Time
-
-fromPactChainId :: MonadThrow m => P.ChainId -> m ChainId
-fromPactChainId (P.ChainId t) = chainIdFromText t
 
 -- | This is the recursion principle of an 'Aeson' 'Result' of type 'a'.
 -- Similar to 'either', 'maybe', or 'bool' combinators
@@ -56,12 +43,6 @@ fromPactChainId (P.ChainId t) = chainIdFromText t
 aeson :: (String -> b) -> (a -> b) -> Result a -> b
 aeson f _ (Error a) = f a
 aeson _ g (Success a) = g a
-
-toTxCreationTime :: Time Micros -> TxCreationTime
-toTxCreationTime (Time timespan) =
-  TxCreationTime $ ParsedInteger $ fromIntegral $ timeSpanToSeconds timespan
-
-
 
 validateKAccount :: T.Text -> Bool
 validateKAccount acctName =

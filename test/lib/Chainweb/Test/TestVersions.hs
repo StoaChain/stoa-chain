@@ -60,7 +60,7 @@ import Chainweb.Version
 import Chainweb.Version.Registry
 import P2P.Peer
 
-import qualified Pact.Types.Gas as P
+import qualified Pact.Core.Gas.Types as P
 
 import Pact.Core.Names (VerifierName(..))
 

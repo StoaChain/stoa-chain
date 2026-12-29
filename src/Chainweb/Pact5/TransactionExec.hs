@@ -650,9 +650,8 @@ runPayload execMode execFlags db spv specialCaps namespacePolicy gasEnv txCtx tx
   case maybeQuirkGasFee of
     Nothing -> return result
     Just quirkGasFee -> do
-      let convertedQuirkGasFee = Gas $ fromIntegral quirkGasFee
-      liftIO $ writeIORef (_geGasRef gasEnv) $ gasToMilliGas convertedQuirkGasFee
-      return result { _erGas = convertedQuirkGasFee }
+      liftIO $ writeIORef (_geGasRef gasEnv) $ gasToMilliGas quirkGasFee
+      return result { _erGas = quirkGasFee }
 
   where
     payload = cmd ^. cmdPayload

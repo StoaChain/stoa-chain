@@ -36,7 +36,6 @@ import Chainweb.Pact.PactService
 import Chainweb.Pact.Service.BlockValidation
 import Chainweb.Pact.Service.PactQueue
 import Chainweb.Pact.Types
-import Chainweb.Pact.Utils (toTxCreationTime)
 import Chainweb.Pact5.Transaction qualified as Pact5Tx
 import Chainweb.Payload
 import Chainweb.Payload.PayloadStore
@@ -518,6 +517,11 @@ createTransfer v meta ks request =
 makeMetaWithSender :: String -> ChainId -> IO PublicMeta
 makeMetaWithSender sender c =
     set pmSender (T.pack sender) <$> makeMeta c
+
+-- | The creation time of a (Pact 4) benchmark command, in whole seconds.
+toTxCreationTime :: Time Micros -> TxCreationTime
+toTxCreationTime (Time timespan) =
+    TxCreationTime $ fromIntegral $ timeSpanToSeconds timespan
 
 -- hardcoded sender (sender00)
 makeMeta :: ChainId -> IO PublicMeta

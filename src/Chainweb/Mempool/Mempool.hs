@@ -129,13 +129,12 @@ import System.LogLevel
 -- internal modules
 
 import qualified Pact.JSON.Encode as J
-import Pact.Parse (ParsedDecimal(..), ParsedInteger(..))
-import Pact.Types.Gas (GasLimit(..), GasPrice(..))
 
 import Chainweb.BlockHash
 import Chainweb.BlockHeight
 import Chainweb.Time (Micros(..), Time(..), TimeSpan(..))
 import qualified Chainweb.Time as Time
+import Chainweb.Pact.Gas (GasLimit(..), GasPrice(..), ParsedDecimal(..), ParsedInteger(..))
 import qualified Chainweb.Pact5.Transaction as Pact5Tx
 import Chainweb.Utils
 import Chainweb.Utils.Serialization

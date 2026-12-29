@@ -150,7 +150,6 @@ import Pact.Core.SPV (noSPVSupport)
 import Pact.Core.Serialise
 import Pact.Core.StableEncoding (encodeStable)
 import Pact.Core.Verifiers
-import Pact.Types.Gas qualified as Pact4
 import PropertyMatchers ((?))
 import PropertyMatchers qualified as P
 import Streaming.Prelude qualified as Stream

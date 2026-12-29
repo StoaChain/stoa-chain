@@ -31,7 +31,6 @@ import Data.Int
 import qualified Data.Text as T
 
 import qualified Pact.JSON.Encode as J
-import Pact.Parse
 
 import Test.QuickCheck
 import Test.QuickCheck.Instances ()
@@ -59,6 +58,7 @@ import Chainweb.MerkleUniverse
 import Chainweb.Miner.Config
 import Chainweb.Miner.Pact
 import Chainweb.NodeVersion
+import Chainweb.Pact.Gas (ParsedDecimal, ParsedInteger)
 import Chainweb.Pact.Types
 import Chainweb.Payload
 import Chainweb.PowHash

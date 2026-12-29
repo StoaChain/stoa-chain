@@ -171,7 +171,7 @@ import Data.Word
 import GHC.Generics(Generic)
 import GHC.TypeLits
 import GHC.Stack
-import Pact.Types.Runtime (Gas)
+import Pact.Core.Gas.Types (Gas)
 import Chainweb.BlockCreationTime
 import Chainweb.BlockHeight
 import Chainweb.ChainId

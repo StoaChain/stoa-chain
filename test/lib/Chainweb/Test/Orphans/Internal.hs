@@ -69,6 +69,7 @@ import Crypto.Hash.Algorithms
 import Data.Aeson hiding (Error)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Short as BS
+import qualified Data.Decimal as Decimal
 import Data.Foldable
 import Data.Function
 import qualified Data.HashMap.Strict as HM
@@ -130,6 +131,7 @@ import Chainweb.MerkleUniverse
 import Chainweb.Miner.Config
 import Chainweb.Miner.Pact
 import Chainweb.Pact.KeySet (KeySet, PublicKeyText(..), mkKeySet)
+import Chainweb.Pact.Gas (ParsedDecimal(..), ParsedInteger(..))
 import Chainweb.NodeVersion
 import qualified Chainweb.Pact.RestAPI.Command as Wire
 import Chainweb.Pact.RestAPI.SPV
@@ -987,6 +989,20 @@ instance Arbitrary TransactionMetadata where
 
 instance Arbitrary t => Arbitrary (ValidatedTransaction t) where
     arbitrary = ValidatedTransaction <$> arbitrary <*> arbitrary <*> arbitrary
+
+-- The generators of the Pact 4 types these were vendored from.
+
+instance Arbitrary ParsedInteger where
+    arbitrary = ParsedInteger <$> arbitrary
+
+instance Arbitrary ParsedDecimal where
+    arbitrary = ParsedDecimal <$> (Decimal.Decimal <$> arbitrary <*> arbitrary)
+
+instance Arbitrary GasLimit where
+    arbitrary = GasLimit <$> (getPositive <$> arbitrary)
+
+instance Arbitrary GasPrice where
+    arbitrary = GasPrice <$> (getPositive <$> arbitrary)
 
 -- -------------------------------------------------------------------------- --
 -- Utils.Logging

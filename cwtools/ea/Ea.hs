@@ -187,8 +187,7 @@ mkChainwebTxs' cid rawTxs =
     setTTL = set (cmdPayload . pMeta . pmTTL)
     setChainId = set (cmdPayload . pMeta . pmChainId)
 
--- | 'Chainweb.Pact.Utils.toTxCreationTime' still returns Pact 4's
--- 'TxCreationTime'; this is the same conversion against Pact 5's.
+-- | The Pact 5 'TxCreationTime' of a chainweb 'Time', in whole seconds.
 toPact5TxCreationTime :: Time Micros -> TxCreationTime
 toPact5TxCreationTime (Time timespan) =
     TxCreationTime $ fromIntegral $ timeSpanToSeconds timespan

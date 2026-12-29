@@ -31,6 +31,7 @@ import Chainweb.Logger
 import Chainweb.Mempool.Consensus
 import Chainweb.Mempool.InMem
 import Chainweb.Mempool.Mempool (InsertType (..), MempoolBackend (..))
+import Chainweb.Mempool.Mempool qualified as Mempool
 import Chainweb.Miner.Pact
 import Chainweb.Pact.PactService
 import Chainweb.Pact.Service.BlockValidation
@@ -81,7 +82,6 @@ import Pact.Core.Gas.Types
 import Pact.Core.Hash qualified as Pact5
 import Pact.Core.Names
 import Pact.Core.PactValue
-import Pact.Types.Gas qualified as Pact4
 import PropertyMatchers ((?))
 import PropertyMatchers qualified as P
 import Test.Tasty
@@ -104,7 +104,7 @@ mkFixtureWith pactServiceConfig v' baseRdb = do
         bhdb <- liftIO $ getWebBlockHeaderDb (_bdbWebBlockHeaderDb tdb) chain
         pactQueue <- liftIO $ newPactQueue 2_000
         pactExecutionServiceVar <- liftIO $ newMVar (mkPactExecutionService pactQueue)
-        let mempoolCfg = validatingMempoolConfig chain v' (Pact4.GasLimit 150_000) (Pact4.GasPrice 1e-8) pactExecutionServiceVar
+        let mempoolCfg = validatingMempoolConfig chain v' (Mempool.GasLimit 150_000) (Mempool.GasPrice 1e-8) pactExecutionServiceVar
         logLevel <- liftIO getTestLogLevel
         let logger = genericLogger logLevel Text.putStrLn
         mempool <- liftIO $ startInMemoryMempoolTest mempoolCfg

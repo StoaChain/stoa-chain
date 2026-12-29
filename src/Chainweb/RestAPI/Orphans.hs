@@ -53,12 +53,10 @@ import Chainweb.Utils
 import Chainweb.Utils.Paging
 import Chainweb.Utils.Serialization
 import Chainweb.Version
+import Chainweb.Pact.Gas (GasLimit(..), ParsedInteger(..))
 import Chainweb.Pact.Types
 
 import P2P.Peer
-
-import Pact.Parse (ParsedInteger(..))
-import Pact.Types.Gas (GasLimit(..))
 
 -- -------------------------------------------------------------------------- --
 -- HttpApiData
