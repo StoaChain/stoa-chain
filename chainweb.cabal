@@ -268,7 +268,6 @@ library
 
         , Numeric.Cast
 
-        , P2P.BootstrapNodes
         , P2P.Node
         , P2P.Node.Configuration
         , P2P.Node.PeerDB
