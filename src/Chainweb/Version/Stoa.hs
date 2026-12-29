@@ -191,12 +191,15 @@ stoa = ChainwebVersion
         { _disablePeerValidation = True
         , _disableMempoolSync = False
         }
-    -- From StoaAuditFix on, hyperlane_v3_message is no longer an enabled
-    -- verifier: Stoa does not bridge to Ethereum. Below the fork the v3.2.1
-    -- set stays, so every block below it validates as before; the plugin code
-    -- stays too, because it still runs for those blocks.
+    -- From StoaAuditFix on, signed_list is the only enabled verifier. Two of
+    -- the v3.2.1 set are no longer enabled there: hyperlane_v3_message,
+    -- because Stoa does not bridge to Ethereum, and allow, a verifier meant
+    -- for tests that Stoa has no use for. A transaction that names either is
+    -- refused as naming a verifier that does not exist. Below the fork the
+    -- v3.2.1 set stays, so every block below it validates as before; the
+    -- plugin code stays too, because it still runs for those blocks.
     , _versionVerifierPluginNames = AllChains $
-        (ForkAtBlockHeight stoaAuditFixHeight, Set.fromList $ map VerifierName ["allow", "signed_list"])
+        (ForkAtBlockHeight stoaAuditFixHeight, Set.fromList $ map VerifierName ["signed_list"])
         `Above`
         Bottom (minBound, Set.fromList $ map VerifierName ["hyperlane_v3_message", "allow", "signed_list"])
     , _versionQuirks = noQuirks

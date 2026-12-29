@@ -20,6 +20,13 @@
 -- renders differently, capability names Pact 4 parses differently, and the
 -- two signed_list preimages; and some where they agree.
 --
+-- From the fork on, stoa enables only @signed_list@: a case that names
+-- @allow@ or @hyperlane_v3_message@ is refused there as naming a verifier that
+-- does not exist, before any plugin runs, and the goldens record that refusal
+-- as measured. One test per plugin pins the rule itself on every chain: it is
+-- the proof that the plugin is switched off at the fork height and stays
+-- enabled below it.
+--
 -- The fork height is read from the version, so this holds for whatever height
 -- @stoa@ is given.
 --
@@ -116,16 +123,29 @@ goldenCase i = case filter ((== i) . goldenId) goldens of
     [g] -> g
     _ -> error ("LegacyVerifiers: case missing from the goldens: " <> T.unpack i)
 
--- | A case the two pipelines decide differently: an @allow@ capability with a
--- @null@ argument, which the v3.2.1 pipeline cannot decode and rejects, and
--- the current one grants.
+-- | A case the two pipelines decide differently, on the plugin stoa keeps
+-- enabled from the fork on: a @signed_list@ signature over the current
+-- (tagged) preimage, which the v3.2.1 pipeline rejects and the current one
+-- accepts.
 probe :: Golden
-probe = goldenCase "AL-arg-null"
+probe = goldenCase "SL-tagged-a"
 
 -- | A valid @hyperlane_v3_message@ transaction: accepted below the fork, and
 -- from the fork on rejected, because the plugin is no longer enabled there.
 hyperlaneOk :: Golden
 hyperlaneOk = goldenCase "HL-1"
+
+-- | A valid @allow@ transaction: accepted below the fork, and from the fork on
+-- rejected, because the plugin is no longer enabled there.
+allowOk :: Golden
+allowOk = goldenCase "AL-1"
+
+-- | The on-chain error of a transaction that names a verifier its block does
+-- not enable, whether the name was never registered or the plugin is switched
+-- off.
+notEnabled :: Text -> Outcome
+notEnabled n = Err ("{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: "
+    <> n <> "\",\"info\":\"<toplevel>:0\"}")
 
 enabledNames :: ChainId -> BlockHeight -> Set.Set Text
 enabledNames cid h = Set.fromList [ n | VerifierName n <- M.keys (Current.verifiersAt stoa cid (ForkNumber 0) h) ]
@@ -166,13 +186,40 @@ tests = testGroup "Stoa verifier pipeline below and at StoaAuditFix"
             forM_ [1, h - 1] $ \b -> assertEqual (show (cid, b) <> ": enabled below the fork")
                 (Set.fromList ["allow", "hyperlane_v3_message", "signed_list"]) (enabledNames cid b)
             forM_ [h, h + 1] $ \b -> assertEqual (show (cid, b) <> ": enabled from the fork on")
-                (Set.fromList ["allow", "signed_list"]) (enabledNames cid b)
+                (Set.fromList ["signed_list"]) (enabledNames cid b)
             outcomeAt cid (h - 1) (goldenPayload hyperlaneOk) >>= assertEqual (show cid <> " at H-1") (goldenLegacy hyperlaneOk)
             outcomeAt cid h (goldenPayload hyperlaneOk) >>= assertEqual (show cid <> " at H") (goldenCurrent hyperlaneOk)
         -- the expectation itself, so the goldens cannot drift into accepting it
         assertEqual "HL-1 from the fork on"
             (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: hyperlane_v3_message\",\"info\":\"<toplevel>:0\"}")
             (goldenCurrent hyperlaneOk)
+
+    , testCase "allow is enabled below the fork and not from it, on every chain" $ do
+        forM_ (chainIds stoa) $ \cid -> do
+            let h = forkHeightOn cid
+            forM_ [1, h - 1] $ \b -> do
+                assertEqual (show (cid, b) <> ": enabled below the fork, the v3.2.1 set")
+                    (Set.fromList ["allow", "hyperlane_v3_message", "signed_list"]) (enabledNames cid b)
+                assertBool (show (cid, b) <> ": the v3.2.1 pipeline has allow below the fork")
+                    (Legacy.VerifierName "allow" `M.member` Legacy.verifiersAt stoa cid (ForkNumber 0) b)
+            forM_ [h, h + 1] $ \b -> assertEqual (show (cid, b) <> ": enabled from the fork on")
+                (Set.fromList ["signed_list"]) (enabledNames cid b)
+            outcomeAt cid (h - 1) (goldenPayload allowOk) >>= assertEqual (show cid <> " at H-1") (goldenLegacy allowOk)
+            forM_ [h, h + 1] $ \b ->
+                outcomeAt cid b (goldenPayload allowOk) >>= assertEqual (show cid <> " at " <> show b) (notEnabled "allow")
+        -- the expectations themselves, so the goldens cannot drift into
+        -- refusing allow below the fork or into accepting it from the fork on
+        assertEqual "AL-1 below the fork" (Ok 100000) (goldenLegacy allowOk)
+        assertEqual "AL-1 from the fork on" (notEnabled "allow") (goldenCurrent allowOk)
+        let namingAllow = [ g | g <- goldens, "\"name\":\"allow\"" `T.isInfixOf` goldenPayload g ]
+        assertBool "the goldens hold allow cases" (not (null namingAllow))
+        forM_ namingAllow $ \g ->
+            assertEqual (T.unpack (goldenId g) <> " from the fork on") (notEnabled "allow") (goldenCurrent g)
+        -- the refusal is exactly the one a name that was never registered gets
+        let neverRegistered = T.replace "\"name\":\"allow\"" "\"name\":\"no_such_verifier\"" (goldenPayload allowOk)
+        forM_ [forkHeightOn chain0 - 1, forkHeightOn chain0] $ \b ->
+            outcomeAt chain0 b neverRegistered >>= assertEqual ("a name never registered, at " <> show b)
+                (notEnabled "no_such_verifier")
 
     , testCase "the legacy plugins are registered and enabled under the same names" $ do
         assertEqual "registered names"

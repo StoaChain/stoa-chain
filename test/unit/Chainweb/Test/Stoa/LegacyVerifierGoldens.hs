@@ -35,123 +35,123 @@ goldens =
     [ Golden "AL-1"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-1\"}"
         (Ok 100000)
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-2-args-first"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"args\\\":[],\\\"name\\\":\\\"m.C\\\"}\",\"clist\":[{\"name\":\"m.C\",\"args\":[]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-2-args-first\"}"
         (Ok 100000)
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-5-null"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":null,\"clist\":[{\"name\":\"m.C\",\"args\":[]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-5-null\"}"
         (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"Uncaught exception in verifier\",\"info\":\"<toplevel>:0\"}")
-        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"expected string literal in verifier arguments\",\"info\":\"<toplevel>:0\"}")
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-6-args"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[\\\"a\\\"]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[\"b\"]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-6-args\"}"
         (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"granted capability is not the one in the proof\",\"info\":\"<toplevel>:0\"}")
-        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"granted capability is not the one in the proof\",\"info\":\"<toplevel>:0\"}")
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-7-dup"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[]},{\"name\":\"m.C\",\"args\":[]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-7-dup\"}"
         (Ok 100000)
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-arg-null"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[null]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[null]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-arg-null\"}"
         (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"argument was not a JSON-encoded capability: {\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[null]}\",\"info\":\"<toplevel>:0\"}")
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-arg-null-in-list"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[[null]]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[[null]]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-arg-null-in-list\"}"
         (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"argument was not a JSON-encoded capability: {\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[[null]]}\",\"info\":\"<toplevel>:0\"}")
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-arg-num-1.50"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[1.50]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[1.50]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-arg-num-1.50\"}"
         (Ok 100000)
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-arg-dec-1.00"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\"decimal\\\":\\\"1.00\\\"}]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[{\"decimal\":\"1.00\"}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-arg-dec-1.00\"}"
         (Ok 100000)
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-arg-dec-unsafe"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\"decimal\\\":\\\"123456789012345678.0\\\"}]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[{\"decimal\":\"123456789012345678.0\"}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-arg-dec-unsafe\"}"
         (Ok 100000)
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-arg-int-obj-dec"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\"int\\\":{\\\"decimal\\\":\\\"5\\\"}}]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[{\"int\":{\"decimal\":\"5\"}}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-arg-int-obj-dec\"}"
         (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"granted capability is not the one in the proof\",\"info\":\"<toplevel>:0\"}")
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-arg-timep-ms"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\"timep\\\":\\\"2020-01-01T00:00:00.123000Z\\\"}]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[{\"timep\":\"2020-01-01T00:00:00.123000Z\"}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-arg-timep-ms\"}"
         (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"granted capability is not the one in the proof\",\"info\":\"<toplevel>:0\"}")
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-arg-timep-us"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\"timep\\\":\\\"2020-01-01T00:00:00.123456Z\\\"}]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[{\"timep\":\"2020-01-01T00:00:00.123456Z\"}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-arg-timep-us\"}"
         (Ok 100000)
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-arg-keyset-extra"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\"keys\\\":[\\\"k\\\"],\\\"pred\\\":\\\"keys-all\\\",\\\"x\\\":1}]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[{\"keys\":[\"k\"],\"pred\":\"keys-all\",\"x\":1}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-arg-keyset-extra\"}"
         (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"granted capability is not the one in the proof\",\"info\":\"<toplevel>:0\"}")
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-arg-keyset-nopred"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\"keys\\\":[\\\"k\\\"]}]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[{\"keys\":[\"k\"]}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-arg-keyset-nopred\"}"
         (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"granted capability is not the one in the proof\",\"info\":\"<toplevel>:0\"}")
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-arg-capguard-nopid"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\"cgName\\\":\\\"m.C\\\",\\\"cgArgs\\\":[]}]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[{\"cgName\":\"m.C\",\"cgArgs\":[]}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-arg-capguard-nopid\"}"
         (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"granted capability is not the one in the proof\",\"info\":\"<toplevel>:0\"}")
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-arg-modref-nospec"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\"refName\\\":{\\\"name\\\":\\\"m\\\",\\\"namespace\\\":null}}]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[{\"refName\":{\"name\":\"m\",\"namespace\":null}}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-arg-modref-nospec\"}"
         (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"argument was not a JSON-encoded capability: {\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\"refName\\\":{\\\"name\\\":\\\"m\\\",\\\"namespace\\\":null}}]}\",\"info\":\"<toplevel>:0\"}")
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-arg-modref-info"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\"refName\\\":{\\\"name\\\":\\\"m\\\",\\\"namespace\\\":null},\\\"refSpec\\\":[],\\\"refInfo\\\":{\\\"c\\\":\\\"(module m g (defun f () 1))\\\\n(more code here to pass thirty)\\\",\\\"d\\\":[0,1,2]}}]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[{\"refName\":{\"name\":\"m\",\"namespace\":null},\"refSpec\":[],\"refInfo\":{\"c\":\"(module m g (defun f () 1))\\n(more code here to pass thirty)\",\"d\":[0,1,2]}}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-arg-modref-info\"}"
         (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"granted capability is not the one in the proof\",\"info\":\"<toplevel>:0\"}")
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-arg-captoken-extra"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\"#ctName\\\":\\\"m.C\\\",\\\"#ctArgs\\\":[],\\\"x\\\":1}]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[{\"#ctName\":\"m.C\",\"#ctArgs\":[],\"x\":1}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-arg-captoken-extra\"}"
         (Ok 100000)
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-arg-table"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\":tableName\\\":\\\"m.t\\\",\\\":moduleHash\\\":\\\"AAAA\\\",\\\":schema\\\":{\\\"sc_name\\\":\\\"m.s\\\",\\\"sc_fields\\\":{}}}]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[{\":tableName\":\"m.t\",\":moduleHash\":\"AAAA\",\":schema\":{\"sc_name\":\"m.s\",\"sc_fields\":{}}}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-arg-table\"}"
         (Ok 100000)
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "AL-arg-int-time"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\"int\\\":5,\\\"time\\\":\\\"2020-01-01T00:00:00Z\\\"}]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[{\"int\":5,\"time\":\"2020-01-01T00:00:00Z\"}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"AL-arg-int-time\"}"
         (Ok 100000)
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "C3-time-vs-timep"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\"time\\\":\\\"2020-01-01T00:00:00Z\\\"}]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[{\"timep\":\"2020-01-01T00:00:00.123000Z\"}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"C3-time-vs-timep\"}"
         (Ok 100000)
-        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"granted capability is not the one in the proof\",\"info\":\"<toplevel>:0\"}")
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "C3-timep-vs-time"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\"timep\\\":\\\"2020-01-01T00:00:00.123000Z\\\"}]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[{\"time\":\"2020-01-01T00:00:00Z\"}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"C3-timep-vs-time\"}"
         (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"granted capability is not the one in the proof\",\"info\":\"<toplevel>:0\"}")
-        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"granted capability is not the one in the proof\",\"info\":\"<toplevel>:0\"}")
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "C4-int-vs-intdec"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\"int\\\":5}]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[{\"int\":{\"decimal\":\"5\"}}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"C4-int-vs-intdec\"}"
         (Ok 100000)
-        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"granted capability is not the one in the proof\",\"info\":\"<toplevel>:0\"}")
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "C4-dec-vs-num"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[{\\\"decimal\\\":\\\"1.00\\\"}]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[1]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"C4-dec-vs-num\"}"
         (Ok 100000)
-        (Ok 100000)
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "C5-name-trail-space"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C \\\",\\\"args\\\":[]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"C5-name-trail-space\"}"
         (Ok 100000)
-        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"argument was not a JSON-encoded capability: {\\\"name\\\":\\\"m.C \\\",\\\"args\\\":[]}\",\"info\":\"<toplevel>:0\"}")
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "C5-name-reserved-true"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.true\\\",\\\"args\\\":[]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"C5-name-reserved-true\"}"
         (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"argument was not a JSON-encoded capability: {\\\"name\\\":\\\"m.true\\\",\\\"args\\\":[]}\",\"info\":\"<toplevel>:0\"}")
-        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"granted capability is not the one in the proof\",\"info\":\"<toplevel>:0\"}")
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "C5-name-nbsp"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\160\&\\\",\\\"args\\\":[]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"C5-name-nbsp\"}"
         (Ok 100000)
-        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"argument was not a JSON-encoded capability: {\\\"name\\\":\\\"m.C\160\&\\\",\\\"args\\\":[]}\",\"info\":\"<toplevel>:0\"}")
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "C5-name-space-before-dot"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m .C\\\",\\\"args\\\":[]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"C5-name-space-before-dot\"}"
         (Ok 100000)
-        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"argument was not a JSON-encoded capability: {\\\"name\\\":\\\"m .C\\\",\\\"args\\\":[]}\",\"info\":\"<toplevel>:0\"}")
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "C5-name-four"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"ns.m.C.D\\\",\\\"args\\\":[]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"C5-name-four\"}"
         (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"argument was not a JSON-encoded capability: {\\\"name\\\":\\\"ns.m.C.D\\\",\\\"args\\\":[]}\",\"info\":\"<toplevel>:0\"}")
-        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"argument was not a JSON-encoded capability: {\\\"name\\\":\\\"ns.m.C.D\\\",\\\"args\\\":[]}\",\"info\":\"<toplevel>:0\"}")
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "HL-1"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"hyperlane_v3_message\",\"proof\":[\"AwAAAAAAAHppAAAAAAAAAAAAAAAAf6k4W-ECrD6sKXSD3WIz1is-FJYAAAJyAAAAAAAAAADpgrOqkM0BOY-FQnNzkDXuYlsVcf50GRUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAewAEeyJwcmVkIjogImtleXMtYWxsIiwgImtleXMiOlsiZGExYTMzOWJkODJkMmMyZTkxODA2MjZhMDBkYzA0MzI3NWRlYjNhYmFiYjI3YjU3MzhhYmY2YjlkY2VlOGRiNiJdfQ\",\"AAAAAAAAAAAAAAAALiNNrnXHk_Z6NQicnZkkXhxYRwsAAAAA7WHGdIRXh4lzNPsiWYJJc7l4ohVm3cqGrXP8sux8B3QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK0yKLZ299PNQoSlRD8X8ZYrNuSRswpAskBYSeWXul-1tMEZUZV8b49kLEr2HNayRkD-xtx_xgfuggapnpJBDTAh3bmjVoFcP6wQJrbexd8xJK-620hcm6Wj4zmKBLe6heWHabMqG-rx6ic3WkQJWg0ftmTOLdNY5_y_t4wmoZNEDrAev8ntJ1AM1N_JeSctHwkTzJ9mVA1-gAWBEQnhzy2IfCK9h1DTQBasPGa1_xAtrN1z9rAU5xC1HoAir5oZaP_XAVfkgGP8M8l6BQ9_ZAIzv2RsyY2VJMa5K886tW-DmGfMX38Za5O64eJ-YyB0JEXSkPImOCdJi1T-xTn3Vq_O-tTlCMCYuafh2P6xmVX7ArqWdVhQeHEJadNED1BU4PncPn_gFuBQ7_JgM08YpdT-OR2CCSMZ9ZZPLi63wcOl-LE6SeKC9gnDF6gz-42XbRFRfFcdEiGiZdJa93js-JI0kMbO60UK7NyC4oKTAx0Qx9c7-F5XvwQalzYKosXZnMHfgtnEuHQT6uLvBI-UtNNVTOpz2SsPevluAnHGkeK7XGet18bK8wIlat7ferEU2grP6HDUSaOkifeB1lnovszae86fToYYtr0vQTLOeYzcemDn4UYKcpnjxjQqV5Ym0icz5Q9SbsL6GaIrMejtUPI80f35TJFU7Tp2CaLx_5gf4dO1yAeygeRoPMbWMVz5W5rehkHe_LMjcvHBJuOY73paLc4Kin9ou3RWD49xg3wsLrvL9__7Qq4YlvE_fHR5oLRqKLb1VUD4lET2PeA3jj0SG-CeBsyd7Rwg5lh202qgxl6WRWRHhrYg4t0q1kjd_L9KflsaOk7P5_ZGZ6Pwt-L0QYWI7TWiRYz_6zm5PSbxjSqxO9zmruWOe5k1nsLf2VqcFtwA1u8Yt5M6b43GXMtVZnE4d2996hAQcNyHluN3TfhPQK4MginQ1gaeXI85p8KZZ3oJ02f8ewXjvDgO5lLNxyWV90x7EEPQ4f-6tzRkjION-wUn2XG2ArwhbJYZ7wq_Wsl0oe1X9AUKpRDdnHT1CCd7OdeXO7LfzMXusGGNuM10BG_zN_CnvyyOA-EPZCwYhnmNcYBqseiI2eXuh9CDjFZVyyHGy4MxO1pjEXXf9JY3cszpEIGIs0rIfIHEHmYu5N0t17K8cHlhseZGxAR2ady2WE8NjXcNr11-fesuOIqyDiVz0XGogQjnnYIOmPJsC4Sqiy9KpJaNu4GOoyKTI3xQunXuSF9MIq3y90FAC9-NapzH337K5XYiFmXXNYRIgYu0rkVihJ6UnhesFuC-FmiOFWtc8V4JjGJ8AFapAAAAALoqAraZ0dSBz9gXkL992WnAWOr_AISRCuODP-ZV_4W_Uw7rf-Kx9IH7p3llRuiAXYKhuPcRY2HvHfXW9gHsMqgb\"],\"clist\":[{\"name\":\"m.C\",\"args\":[\"7WHGdIRXh4lzNPsiWYJJc7l4ohVm3cqGrXP8sux8B3Q\",{\"destinationDomain\":{\"int\":626},\"messageBody\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHsABHsicHJlZCI6ICJrZXlzLWFsbCIsICJrZXlzIjpbImRhMWEzMzliZDgyZDJjMmU5MTgwNjI2YTAwZGMwNDMyNzVkZWIzYWJhYmIyN2I1NzM4YWJmNmI5ZGNlZThkYjYiXX0\",\"nonce\":{\"int\":0},\"originDomain\":{\"int\":31337},\"recipient\":\"AAAAAAAAAADpgrOqkM0BOY-FQnNzkDXuYlsVcf50GRU\",\"sender\":\"AAAAAAAAAAAAAAAAf6k4W-ECrD6sKXSD3WIz1is-FJY\",\"version\":{\"int\":3}},[\"0x42edba56099ce16aab3289665bb562453b7e03a8\"],{\"int\":1}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"HL-1\"}"
         (Ok 16278000)
@@ -359,9 +359,9 @@ goldens =
     , Golden "NG-4-two-plugins"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[]}\",\"clist\":[{\"name\":\"m.C\",\"args\":[]}]},{\"name\":\"hyperlane_v3_message\",\"proof\":[\"AwAAAAAAAHppAAAAAAAAAAAAAAAAf6k4W-ECrD6sKXSD3WIz1is-FJYAAAJyAAAAAAAAAADpgrOqkM0BOY-FQnNzkDXuYlsVcf50GRUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAewAEeyJwcmVkIjogImtleXMtYWxsIiwgImtleXMiOlsiZGExYTMzOWJkODJkMmMyZTkxODA2MjZhMDBkYzA0MzI3NWRlYjNhYmFiYjI3YjU3MzhhYmY2YjlkY2VlOGRiNiJdfQ\",\"AAAAAAAAAAAAAAAALiNNrnXHk_Z6NQicnZkkXhxYRwsAAAAA7WHGdIRXh4lzNPsiWYJJc7l4ohVm3cqGrXP8sux8B3QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK0yKLZ299PNQoSlRD8X8ZYrNuSRswpAskBYSeWXul-1tMEZUZV8b49kLEr2HNayRkD-xtx_xgfuggapnpJBDTAh3bmjVoFcP6wQJrbexd8xJK-620hcm6Wj4zmKBLe6heWHabMqG-rx6ic3WkQJWg0ftmTOLdNY5_y_t4wmoZNEDrAev8ntJ1AM1N_JeSctHwkTzJ9mVA1-gAWBEQnhzy2IfCK9h1DTQBasPGa1_xAtrN1z9rAU5xC1HoAir5oZaP_XAVfkgGP8M8l6BQ9_ZAIzv2RsyY2VJMa5K886tW-DmGfMX38Za5O64eJ-YyB0JEXSkPImOCdJi1T-xTn3Vq_O-tTlCMCYuafh2P6xmVX7ArqWdVhQeHEJadNED1BU4PncPn_gFuBQ7_JgM08YpdT-OR2CCSMZ9ZZPLi63wcOl-LE6SeKC9gnDF6gz-42XbRFRfFcdEiGiZdJa93js-JI0kMbO60UK7NyC4oKTAx0Qx9c7-F5XvwQalzYKosXZnMHfgtnEuHQT6uLvBI-UtNNVTOpz2SsPevluAnHGkeK7XGet18bK8wIlat7ferEU2grP6HDUSaOkifeB1lnovszae86fToYYtr0vQTLOeYzcemDn4UYKcpnjxjQqV5Ym0icz5Q9SbsL6GaIrMejtUPI80f35TJFU7Tp2CaLx_5gf4dO1yAeygeRoPMbWMVz5W5rehkHe_LMjcvHBJuOY73paLc4Kin9ou3RWD49xg3wsLrvL9__7Qq4YlvE_fHR5oLRqKLb1VUD4lET2PeA3jj0SG-CeBsyd7Rwg5lh202qgxl6WRWRHhrYg4t0q1kjd_L9KflsaOk7P5_ZGZ6Pwt-L0QYWI7TWiRYz_6zm5PSbxjSqxO9zmruWOe5k1nsLf2VqcFtwA1u8Yt5M6b43GXMtVZnE4d2996hAQcNyHluN3TfhPQK4MginQ1gaeXI85p8KZZ3oJ02f8ewXjvDgO5lLNxyWV90x7EEPQ4f-6tzRkjION-wUn2XG2ArwhbJYZ7wq_Wsl0oe1X9AUKpRDdnHT1CCd7OdeXO7LfzMXusGGNuM10BG_zN_CnvyyOA-EPZCwYhnmNcYBqseiI2eXuh9CDjFZVyyHGy4MxO1pjEXXf9JY3cszpEIGIs0rIfIHEHmYu5N0t17K8cHlhseZGxAR2ady2WE8NjXcNr11-fesuOIqyDiVz0XGogQjnnYIOmPJsC4Sqiy9KpJaNu4GOoyKTI3xQunXuSF9MIq3y90FAC9-NapzH337K5XYiFmXXNYRIgYu0rkVihJ6UnhesFuC-FmiOFWtc8V4JjGJ8AFapAAAAALoqAraZ0dSBz9gXkL992WnAWOr_AISRCuODP-ZV_4W_Uw7rf-Kx9IH7p3llRuiAXYKhuPcRY2HvHfXW9gHsMqgb\"],\"clist\":[{\"name\":\"m.C\",\"args\":[\"7WHGdIRXh4lzNPsiWYJJc7l4ohVm3cqGrXP8sux8B3Q\",{\"destinationDomain\":{\"int\":626},\"messageBody\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHsABHsicHJlZCI6ICJrZXlzLWFsbCIsICJrZXlzIjpbImRhMWEzMzliZDgyZDJjMmU5MTgwNjI2YTAwZGMwNDMyNzVkZWIzYWJhYmIyN2I1NzM4YWJmNmI5ZGNlZThkYjYiXX0\",\"nonce\":{\"int\":0},\"originDomain\":{\"int\":31337},\"recipient\":\"AAAAAAAAAADpgrOqkM0BOY-FQnNzkDXuYlsVcf50GRU\",\"sender\":\"AAAAAAAAAAAAAAAAf6k4W-ECrD6sKXSD3WIz1is-FJY\",\"version\":{\"int\":3}},[\"0x42edba56099ce16aab3289665bb562453b7e03a8\"],{\"int\":1}]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"NG-4-two-plugins\"}"
         (Ok 16378000)
-        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: hyperlane_v3_message\",\"info\":\"<toplevel>:0\"}")
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     , Golden "NG-fail-then-ok"
         "{\"networkId\":\"stoa\",\"payload\":{\"exec\":{\"code\":\"1\",\"data\":{}}},\"signers\":[],\"verifiers\":[{\"name\":\"allow\",\"proof\":\"{\\\"name\\\":\\\"m.C\\\",\\\"args\\\":[]}\",\"clist\":[{\"name\":\"m.D\",\"args\":[]}]},{\"name\":\"signed_list\",\"proof\":null,\"clist\":[{\"name\":\"m.C\",\"args\":[[],\"03354fe80281b151fd400c4cda0ef89fef60d464610a64b493b15a80254624a680\"]}]}],\"meta\":{\"chainId\":\"0\",\"sender\":\"vdiff\",\"gasLimit\":100000,\"gasPrice\":1.0e-8,\"ttl\":28800,\"creationTime\":0},\"nonce\":\"NG-fail-then-ok\"}"
         (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"granted capability is not the one in the proof\",\"info\":\"<toplevel>:0\"}")
-        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"granted capability is not the one in the proof\",\"info\":\"<toplevel>:0\"}")
+        (Err "{\"callStack\":[],\"type\":\"EvalError\",\"message\":\"verifier does not exist: allow\",\"info\":\"<toplevel>:0\"}")
     ]
