@@ -162,6 +162,8 @@ import Chainweb.Miner.Config
 import Chainweb.Pact.Backend.Types(IntraBlockPersistence(..))
 import Chainweb.Pact.RestAPI.Server (PactServerData(..))
 import Chainweb.Pact.Types (PactServiceConfig(..))
+import Chainweb.Pact.Service.ReadLane (newReadBudget)
+import Chainweb.Pact.Service.ReadLane.Config (ReadLaneConfig(..))
 import Chainweb.Pact5.Validations
 import Chainweb.Payload.PayloadStore
 import Chainweb.Payload.PayloadStore.RocksDB
@@ -439,6 +441,8 @@ withChainwebInternal conf logger peer serviceSock rocksDb pactDbDir backupDir re
                     Counter.roll txFailuresCounter
     logg Debug "start initializing chain resources"
     logFunctionText logger Info $ "opening pact db in directory " <> sshow pactDbDir
+    -- one budget of /local reads for the read lanes of all chains
+    readBudget <- newReadBudget (_configReadLane conf)
     withAsync monitorTxFailuresCounter $ \_ ->
         concurrentWith
             -- initialize chains concurrently
@@ -465,6 +469,7 @@ withChainwebInternal conf logger peer serviceSock rocksDb pactDbDir backupDir re
                     pactDbDir
                     (pactConfig maxGasLimit)
                     txFailuresCounter
+                    readBudget
                     x
             )
 
@@ -660,6 +665,7 @@ withChainwebInternal conf logger peer serviceSock rocksDb pactDbDir backupDir re
             , _pactServerDataMempool = _chainResMempool cr
             , _pactServerDataLogger = _chainResLogger cr
             , _pactServerDataPact = _chainResPact cr
+            , _pactServerDataLocalBatchGasLimit = _readLaneBatchGasLimit (_configReadLane conf)
             })
 
     v = _configChainwebVersion conf

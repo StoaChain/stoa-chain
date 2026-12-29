@@ -29,12 +29,21 @@
 -- resource, so that none is in use. And it can be held by a condition
 -- ('withNewGate'): while the condition holds it gives out no resource.
 --
+-- Several gates can share a 'Budget': a gate gives out a resource only while
+-- the budget has a unit free, and the resource holds the unit until it is
+-- returned. So the gates of all chains together give out at most as many
+-- resources as the budget has units.
+--
 -- The gate knows nothing about Pact or SQLite, so that it can be tested on its
 -- own.
 --
 module Chainweb.Pact.Service.ReadLane.Gate
 ( Gate
 , withNewGate
+, Budget
+, newBudget
+, unlimitedBudget
+, budgetFree
 , gateSize
 , gateQueueDepth
 , Rejection(..)
@@ -52,8 +61,8 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM
 import Control.DeepSeq (NFData)
-import Control.Exception (bracket_, mask, onException)
-import Control.Monad (forever, unless)
+import Control.Exception (bracket_, mask, mask_, onException)
+import Control.Monad (forM_, forever, unless, when)
 
 import Data.Aeson
 import Data.Sequence (Seq, ViewL(..), (|>))
@@ -81,8 +90,78 @@ data Gate r = Gate
         -- ^ while 'True' no request is given a resource ('pauseGate')
     , _gateHold :: !(STM Bool)
         -- ^ while 'True' no request is given a resource
+    , _gateBudget :: !Budget
+        -- ^ shared with other gates: a resource given out holds one unit
     , _gateCounters :: !(TVar GateCounters)
     }
+
+-- | Units that several gates share ('withNewGate'). A gate gives out a
+-- resource only with a unit of the budget; the resource holds that unit until
+-- it is returned. A gate that needs a unit while none is free waits in line
+-- for one: a returned unit goes to the gate that has waited longest, and only
+-- that gate wakes up (as within a gate, a budget that every waiting gate
+-- watched would wake them all at every returned unit).
+--
+newtype Budget = Budget (Maybe BudgetState)
+    -- 'Nothing': no limit
+
+data BudgetState = BudgetState
+    { _bsFree :: !(TVar Int)
+        -- ^ units that no resource holds and no gate waits for
+    , _bsLine :: !(TVar (Seq (TVar Bool)))
+        -- ^ the gates waiting for a unit, in order of arrival; a returned
+        -- unit is handed over by setting the gate's variable
+    }
+
+-- | A budget of the given number of units; 0 or less: no limit.
+--
+newBudget :: Int -> IO Budget
+newBudget n
+    | n <= 0 = return unlimitedBudget
+    | otherwise = fmap (Budget . Just) $ BudgetState <$> newTVarIO n <*> newTVarIO Seq.empty
+
+unlimitedBudget :: Budget
+unlimitedBudget = Budget Nothing
+
+-- | The free units of the budget; 'Nothing' for no limit.
+--
+budgetFree :: Budget -> IO (Maybe Int)
+budgetFree (Budget b) = traverse (readTVarIO . _bsFree) b
+
+-- take a unit at once, if one is free and no gate waits for one
+takeUnitNow :: Budget -> STM Bool
+takeUnitNow (Budget Nothing) = return True
+takeUnitNow (Budget (Just bs)) = do
+    line <- readTVar (_bsLine bs)
+    n <- readTVar (_bsFree bs)
+    if n > 0 && Seq.null line
+    then True <$ writeTVar (_bsFree bs) (n - 1)
+    else return False
+
+-- give a unit back: to the gate that has waited longest, else to the free units
+returnUnit :: Budget -> STM ()
+returnUnit (Budget Nothing) = return ()
+returnUnit (Budget (Just bs)) = readTVar (_bsLine bs) >>= \line -> case Seq.viewl line of
+    w :< ws -> writeTVar (_bsLine bs) ws >> writeTVar w True
+    EmptyL -> modifyTVar' (_bsFree bs) (+ 1)
+
+-- | Get a unit, waiting in line for one if none is free. Only the wait is
+-- interruptible; an interrupted wait leaves the line, or gives back the unit
+-- that was handed over meanwhile.
+--
+acquireUnit :: Budget -> IO ()
+acquireUnit (Budget Nothing) = return ()
+acquireUnit b@(Budget (Just bs)) = mask_ $ do
+    place <- atomically $ takeUnitNow b >>= \case
+        True -> return Nothing
+        False -> do
+            w <- newTVar False
+            modifyTVar' (_bsLine bs) (|> w)
+            return (Just w)
+    forM_ place $ \w -> atomically (readTVar w >>= check)
+        `onException` atomically (readTVar w >>= \case
+            True -> returnUnit b
+            False -> modifyTVar' (_bsLine bs) (Seq.filter (/= w)))
 
 -- | Why a request was not admitted.
 --
@@ -129,10 +208,11 @@ zeroCounters = GateCounters 0 0 0 0 0 0 0
 -- its dispatcher. While the given condition holds, no request is given a
 -- resource: requests wait in the waiting room as when every resource is busy,
 -- and are served once it no longer holds. Resources already given out are
--- not taken back. The gate must not be used after the action returns.
+-- not taken back. A resource is also given out only while the budget has a
+-- unit free. The gate must not be used after the action returns.
 --
-withNewGate :: STM Bool -> [r] -> Int -> (Gate r -> IO a) -> IO a
-withNewGate hold rs depth inner = do
+withNewGate :: Budget -> STM Bool -> [r] -> Int -> (Gate r -> IO a) -> IO a
+withNewGate budget hold rs depth inner = do
     g <- Gate
         <$> newTVarIO rs
         <*> newTVarIO Seq.empty
@@ -140,26 +220,38 @@ withNewGate hold rs depth inner = do
         <*> pure (max 0 depth)
         <*> newTVarIO False
         <*> pure hold
+        <*> pure budget
         <*> newTVarIO zeroCounters
     withAsync (dispatch g) $ \_ -> inner g
 
 -- | The dispatcher: while the gate is open, hand free resources to waiting
--- requests, first come first. It is the only one that watches the pool and
--- the waiting room; a waiting request watches its own variable only.
+-- requests, first come first, each with a unit of the budget. It is the only
+-- one that watches the pool and the waiting room; a waiting request watches
+-- its own variable only, and a dispatcher waiting for a unit too.
 --
 dispatch :: Gate r -> IO a
-dispatch g = forever $ atomically $ do
-    open <- gateOpen g
-    unless open retry
-    free <- readTVar (_gateFree g)
-    queue <- readTVar (_gateQueue g)
-    case (free, Seq.viewl queue) of
-        (r : rest, w :< ws) -> do
-            writeTVar (_gateFree g) rest
-            writeTVar (_gateQueue g) ws
-            writeTVar w (Just r)
-            admitted g (length rest)
-        _ -> retry
+dispatch g = forever $ mask_ $ do
+    -- work: the gate open, a free resource, a waiting request
+    atomically $ do
+        open <- gateOpen g
+        unless open retry
+        free <- readTVar (_gateFree g)
+        queue <- readTVar (_gateQueue g)
+        when (null free || Seq.null queue) retry
+    acquireUnit (_gateBudget g)
+    -- hand a resource over; if the request gave up meanwhile, or the gate
+    -- closed, the unit goes back
+    atomically $ do
+        open <- gateOpen g
+        free <- readTVar (_gateFree g)
+        queue <- readTVar (_gateQueue g)
+        case (free, Seq.viewl queue) of
+            (r : rest, w :< ws) | open -> do
+                writeTVar (_gateFree g) rest
+                writeTVar (_gateQueue g) ws
+                writeTVar w (Just r)
+                admitted g (length rest)
+            _ -> returnUnit (_gateBudget g)
 
 gateOpen :: Gate r -> STM Bool
 gateOpen g = readTVar (_gateClosed g) >>= \case
@@ -245,20 +337,24 @@ withGate g maxWait act = mask $ \restore -> do
         free <- readTVar (_gateFree g)
         case free of
             -- first come, first served: nobody overtakes a waiting request
-            r : rest | open, Seq.null queue -> do
-                writeTVar (_gateFree g) rest
-                admitted g (length rest)
-                return (Admitted r)
-            _
-                | Seq.length queue >= _gateQueueDepth g -> do
-                    modifyTVar' (_gateCounters g) $ \c -> c { _gcRejectedFull = _gcRejectedFull c + 1 }
-                    return Full
-                | otherwise -> do
-                    var <- newTVar Nothing
-                    writeTVar (_gateQueue g) (queue |> var)
-                    modifyTVar' (_gateCounters g) $ \c ->
-                        c { _gcPeakWaiting = max (Seq.length queue + 1) (_gcPeakWaiting c) }
-                    return (Queued var)
+            r : rest | open, Seq.null queue -> takeUnitNow (_gateBudget g) >>= \case
+                True -> do
+                    writeTVar (_gateFree g) rest
+                    admitted g (length rest)
+                    return (Admitted r)
+                False -> queueOrFull queue
+            _ -> queueOrFull queue
+
+    queueOrFull queue
+        | Seq.length queue >= _gateQueueDepth g = do
+            modifyTVar' (_gateCounters g) $ \c -> c { _gcRejectedFull = _gcRejectedFull c + 1 }
+            return Full
+        | otherwise = do
+            var <- newTVar Nothing
+            writeTVar (_gateQueue g) (queue |> var)
+            modifyTVar' (_gateCounters g) $ \c ->
+                c { _gcPeakWaiting = max (Seq.length queue + 1) (_gcPeakWaiting c) }
+            return (Queued var)
 
     -- a waiting request watches its own variable and its deadline, nothing
     -- else
@@ -274,7 +370,7 @@ withGate g maxWait act = mask $ \restore -> do
     -- interrupted while waiting: leave the waiting room, or give back the
     -- resource that was handed over meanwhile
     leave var = readTVar var >>= \case
-        Just r -> modifyTVar' (_gateFree g) (r :)
+        Just r -> giveBack r
         Nothing -> modifyTVar' (_gateQueue g) (Seq.filter (/= var))
 
     run restore r = do
@@ -283,7 +379,11 @@ withGate g maxWait act = mask $ \restore -> do
         return x
 
     -- the dispatcher hands the resource to the first waiting request, if any
-    release r = atomically $ modifyTVar' (_gateFree g) (r :)
+    release r = atomically (giveBack r)
+
+    giveBack r = do
+        modifyTVar' (_gateFree g) (r :)
+        returnUnit (_gateBudget g)
 
 -- | Pause the gate: stop giving out resources, wait at most @drainMax@
 -- microseconds until none is in use any more, keep it so for @gap@

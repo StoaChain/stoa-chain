@@ -28,6 +28,10 @@ module Chainweb.Pact.Service.ReadLane.Config
 , readLaneMaxWait
 , readLaneRetryAfter
 , readLanePauseEvery
+, readLaneBatchGasLimit
+, readLaneMaxRunTime
+, defaultReadLaneMaxRunTime
+, readLaneNodeReaders
 , defaultReadLaneConfig
 , disabledReadLaneConfig
 , readLaneEnabled
@@ -76,6 +80,25 @@ data ReadLaneConfig = ReadLaneConfig
         -- is busy all the time keeps every block commit's WAL checkpoint from
         -- completing, and the chain's WAL file grows for as long as the load
         -- lasts. 0: never pause.
+    , _readLaneBatchGasLimit :: !Natural
+        -- ^ The most gas one @/local/batch@ request may ask for: the sum of
+        -- the gas limits that its commands declare. A batch that asks for
+        -- more is answered with HTTP 413, which names this limit, and none of
+        -- its commands runs. It applies also with 'readLaneWorkers' 0.
+    , _readLaneMaxRunTime :: !Micros
+        -- ^ The longest a @/local@ call may run on the lane. A call still
+        -- running then is stopped, its reader is freed, and it is answered
+        -- @"Transaction timed out"@, the answer of @--enable-local-timeout@.
+        -- Without a limit, one read that never ends holds one of its chain's
+        -- readers, and its snapshot keeps the chain's WAL file from being
+        -- reset for as long as it runs. 0: no limit. Default:
+        -- 'defaultReadLaneMaxRunTime'.
+    , _readLaneNodeReaders :: !Natural
+        -- ^ The most @/local@ reads that run at once on the node, across all
+        -- chains. A chain's lane starts a read only while the node has fewer
+        -- running; otherwise the call waits in its chain's queue as when the
+        -- chain's readers are busy. 0: no node-wide limit (every chain up to
+        -- its 'readLaneWorkers').
     }
     deriving (Show, Eq, Ord, Generic)
 
@@ -83,7 +106,17 @@ makeLenses ''ReadLaneConfig
 
 -- | The read lane as it ships: two readers per chain, up to 64 calls waiting
 -- per chain for at most two seconds, @Retry-After: 1@ (and a call beyond the
--- queue held one second before its 429), a pause every 250 ms.
+-- queue held one second before its 429), a pause every 250 ms, at most
+-- 20,000,000 gas per @/local/batch@ request (ten times the most gas a Stoa
+-- block may use), and at most 8 reads at once on the node.
+--
+-- The 8 is measured: a @/local@ flood on all ten chains while each produced
+-- and validated a block every 300 ms (16 capabilities). Without a node-wide
+-- limit (up to 20 reads at once) block production was slower than in 3.2.1
+-- (median 9.1 ms against 7.2 ms) and fewer calls were answered (2,398/s
+-- against 3,523/s); with 8, both block production and validation were faster
+-- than in 3.2.1 (medians 5.2 and 5.1 ms against 7.2 and 7.4 ms) at 3,114
+-- calls/s. With 4, blocks were faster still, but only 2,041 calls/s.
 --
 -- These are node-policy values, not part of the wire contract.
 --
@@ -94,7 +127,20 @@ defaultReadLaneConfig = ReadLaneConfig
     , _readLaneMaxWait = 2_000_000
     , _readLaneRetryAfter = 1
     , _readLanePauseEvery = 250_000
+    , _readLaneBatchGasLimit = 20_000_000
+    , _readLaneMaxRunTime = defaultReadLaneMaxRunTime
+    , _readLaneNodeReaders = 8
     }
+
+-- | The longest a @/local@ call may run on the read lane by default
+-- ('readLaneMaxRunTime'): 10 seconds.
+--
+-- OWNER GATE G-LOCALCAP: this default is the owner's decision. If the owner
+-- decides against a default run limit, it becomes 0 here (no limit), and
+-- nothing else changes.
+--
+defaultReadLaneMaxRunTime :: Micros
+defaultReadLaneMaxRunTime = 10_000_000
 
 -- | The read lane switched off: @/local@ is served by the Pact service worker
 -- of the chain, exactly as in Chainweb 3.2.1.
@@ -112,6 +158,9 @@ instance ToJSON ReadLaneConfig where
         , "maxWait" .= _readLaneMaxWait o
         , "retryAfter" .= _readLaneRetryAfter o
         , "pauseEvery" .= _readLanePauseEvery o
+        , "batchGasLimit" .= _readLaneBatchGasLimit o
+        , "maxRunTime" .= _readLaneMaxRunTime o
+        , "nodeReaders" .= _readLaneNodeReaders o
         ]
 
 instance FromJSON (ReadLaneConfig -> ReadLaneConfig) where
@@ -121,6 +170,9 @@ instance FromJSON (ReadLaneConfig -> ReadLaneConfig) where
         <*< readLaneMaxWait ..: "maxWait" % o
         <*< readLaneRetryAfter ..: "retryAfter" % o
         <*< readLanePauseEvery ..: "pauseEvery" % o
+        <*< readLaneBatchGasLimit ..: "batchGasLimit" % o
+        <*< readLaneMaxRunTime ..: "maxRunTime" % o
+        <*< readLaneNodeReaders ..: "nodeReaders" % o
 
 pReadLaneConfig :: MParser ReadLaneConfig
 pReadLaneConfig = id
@@ -144,3 +196,15 @@ pReadLaneConfig = id
         % long "read-lane-pause-every"
         <> help "how often, in microseconds, the read lane pauses for 10 ms so that the block path's WAL checkpoints can complete under constant /local load (0: never)"
         <> metavar "MICROSECONDS"
+    <*< readLaneBatchGasLimit .:: option auto
+        % long "read-lane-batch-gas-limit"
+        <> help "the most gas one /local/batch request may ask for, summed over its commands; a batch that asks for more gets 413"
+        <> metavar "GAS"
+    <*< readLaneMaxRunTime .:: textOption
+        % long "read-lane-max-run-time"
+        <> help "longest time in microseconds a /local call may run on the read lane; then it is stopped and answered \"Transaction timed out\" (0: no limit)"
+        <> metavar "MICROSECONDS"
+    <*< readLaneNodeReaders .:: option auto
+        % long "read-lane-node-readers"
+        <> help "the most /local reads that run at once on the node, across all chains (0: no node-wide limit)"
+        <> metavar "INT"

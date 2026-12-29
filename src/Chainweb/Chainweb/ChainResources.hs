@@ -50,7 +50,7 @@ import Chainweb.Mempool.Mempool (MempoolBackend)
 import Chainweb.Pact.Backend.Utils (chainDbFileName)
 import Chainweb.Pact.Service.PactInProcApi
 import Chainweb.Pact.Service.PactQueue (pactQueueBlockWork)
-import Chainweb.Pact.Service.ReadLane (withReadLane, readLaneService)
+import Chainweb.Pact.Service.ReadLane (Budget, withReadLane, readLaneService)
 import Chainweb.Pact.Types
 import Chainweb.Payload.PayloadStore
 import qualified Chainweb.Pact5.Transaction as Pact5
@@ -98,10 +98,12 @@ withChainResources
         -- ^ database directory for checkpointer
     -> PactServiceConfig
     -> Counter "txFailures"
+    -> Budget
+        -- ^ the node's budget of @/local@ reads, shared by all chains
     -> (ChainResources logger -> IO a)
     -> IO a
 withChainResources
-  v cid rdb logger mempoolCfg0 reintroTxs payloadDb pactDbDir pactConfig txFailuresCounter inner =
+  v cid rdb logger mempoolCfg0 reintroTxs payloadDb pactDbDir pactConfig txFailuresCounter readBudget inner =
     withBlockHeaderDb rdb v cid $ \cdb -> do
       pexMv <- newEmptyMVar
       let mempoolCfg = mempoolCfg0 pexMv
@@ -112,7 +114,7 @@ withChainResources
           -- /local runs on read-only readers of its own, next to the Pact
           -- service worker, unless the read lane is configured off
           withReadLane logger v cid cdb payloadDb (pactDbDir </> chainDbFileName cid)
-                       pactConfig (pactQueueBlockWork requestQ) $ \readLane -> do
+                       pactConfig (pactQueueBlockWork requestQ) readBudget $ \readLane -> do
             let pex = pes requestQ readLane
             putMVar pexMv pex
 
