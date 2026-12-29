@@ -73,6 +73,7 @@ module Chainweb.Pact.Service.ReadLane
 ( -- * Configuration
   ReadLaneConfig(..)
 , defaultReadLaneConfig
+, defaultReadLaneMaxRunTime
 , disabledReadLaneConfig
 , readLaneEnabled
 
@@ -115,6 +116,7 @@ import qualified Data.UUID.V4 as UUID
 import GHC.Generics
 
 import System.LogLevel
+import System.Timeout (timeout)
 
 -- internal modules
 
@@ -259,18 +261,20 @@ withReadLane logger v cid bhdb pdb dbFile config blockWork inner
         readers -> withNewGate blockWork readers (int (_readLaneQueueDepth rlc)) $ \gate -> do
             walRef <- newIORef Nothing
             walLock <- newMVar ()
+            stopped <- newIORef 0
             logg Info $ "read lane on: " <> sshow (length readers) <> " read-only readers"
                 <> ", queue depth " <> sshow (gateQueueDepth gate)
                 <> ", max wait " <> sshow (_readLaneMaxWait rlc) <> "us"
                 <> ", pause every " <> sshow (_readLanePauseEvery rlc) <> "us"
-            withAsync (runReadLaneMonitor laneLogger gate) $ \_ ->
+                <> ", max run time " <> sshow (_readLaneMaxRunTime rlc) <> "us"
+            withAsync (runReadLaneMonitor laneLogger gate stopped) $ \_ ->
                 withAsync (runPauses gate) $ \_ ->
                 inner $ Just ReadLane
                     { _readLaneChainId = cid
                     , _readLaneConfig = rlc
-                    , _readLaneLocalFn = laneLocal gate (walReady walRef walLock)
+                    , _readLaneLocalFn = laneLocal gate (walReady walRef walLock) stopped
                     , _readLaneWithConn = \act -> withGate gate maxWait (act . _readerConn)
-                    , _readLaneStatsFn = gateStatsOf gate
+                    , _readLaneStatsFn = gateStatsOf gate stopped
                     , _readLaneConns = _readerConn <$> readers
                     }
   where
@@ -281,6 +285,8 @@ withReadLane logger v cid bhdb pdb dbFile config blockWork inner
     laneLogger = setComponent "pact" envLogger
     logg = logFunctionText laneLogger
     maxWait = int $ max 1_000 (_readLaneMaxWait rlc)
+    -- the longest a call runs on a reader; 0: no limit
+    maxRunTime = int (_readLaneMaxRunTime rlc) :: Int
     -- how long a call that found the queue full is held before it fails:
     -- Retry-After, but at most the maximum wait
     fullHold = let Seconds ra = _readLaneRetryAfter rlc in min maxWait (int ra * 1_000_000)
@@ -330,8 +336,8 @@ withReadLane logger v cid bhdb pdb dbFile config blockWork inner
       where
         every = int (_readLanePauseEvery rlc)
 
-    laneLocal :: Gate (Reader logger tbl) -> (Reader logger tbl -> IO Bool) -> LocalFn -> LocalFn
-    laneLocal gate ready fallback preflight sigVerify rdepth tx =
+    laneLocal :: Gate (Reader logger tbl) -> (Reader logger tbl -> IO Bool) -> IORef Int -> LocalFn -> LocalFn
+    laneLocal gate ready stopped fallback preflight sigVerify rdepth tx =
         withGate gate maxWait onReader >>= \case
             Right (Just result) -> return result
             Right Nothing -> fallback preflight sigVerify rdepth tx
@@ -341,7 +347,7 @@ withReadLane logger v cid bhdb pdb dbFile config blockWork inner
                 throwIO $ ReadLaneBusy cid reason (_readLaneRetryAfter rlc)
       where
         onReader r = ready r >>= \case
-            True -> Just <$> runOnReader r preflight sigVerify rdepth tx
+            True -> Just <$> runOnReader r stopped preflight sigVerify rdepth tx
             False -> return Nothing
 
     -- whether the database is in WAL mode, checked once, at the first /local
@@ -359,20 +365,41 @@ withReadLane logger v cid bhdb pdb dbFile config blockWork inner
                 writeIORef ref (Just ok)
                 return ok
 
-    -- the Pact service worker's handling of a 'LocalMsg', on a reader
-    runOnReader :: Reader logger tbl -> LocalFn
-    runOnReader r preflight sigVerify rdepth tx = flip finally (closeOpenTransaction r) $ do
+    -- the Pact service worker's handling of a 'LocalMsg', on a reader, for at
+    -- most 'readLaneMaxRunTime'
+    runOnReader :: Reader logger tbl -> IORef Int -> LocalFn
+    runOnReader r stopped preflight sigVerify rdepth tx = flip finally (closeOpenTransaction r) $ do
         requestId <- UUID.toText <$> UUID.nextRandom
         let env = _readerEnv r
             logFn :: LogFunction
             logFn = logFunction $ addLabel ("pact-request-id", requestId) (_psLogger env)
-        trace logFn "Chainweb.Pact.PactService.execLocal" () 0 $
-            evalPactServiceM PactServiceState env (execLocal tx preflight sigVerify rdepth)
-                `catchAny` \e -> do
-                    -- as the Pact service worker does for a failed request
-                    logFunctionText (_psLogger env) Error
-                        $ "Received exception running pact service (execLocal): " <> sshow e
-                    throwIO e
+            exec = trace logFn "Chainweb.Pact.PactService.execLocal" () 0 $
+                evalPactServiceM PactServiceState env (execLocal tx preflight sigVerify rdepth)
+            -- as the Pact service worker does for a failed request
+            failed e = do
+                logFunctionText (_psLogger env) Error
+                    $ "Received exception running pact service (execLocal): " <> sshow e
+                throwIO e
+        if maxRunTime <= 0
+        then exec `catchAny` failed
+        else do
+            -- At the limit the evaluation is stopped (an asynchronous
+            -- exception), and the SQLite statement the reader runs, if any, is
+            -- interrupted: an exception cannot stop a call into SQLite, so
+            -- without the interrupt a long query would run to its end.
+            cut <- newIORef False
+            res <- withAsync (threadDelay maxRunTime >> writeIORef cut True >> interruptConnection (_readerConn r)) $ \_ ->
+                timeout maxRunTime (try exec)
+            readIORef cut >>= \isCut -> case res of
+                Just (Right result) -> return result
+                -- an error from the interrupted statement is the stop
+                Just (Left (e :: SomeException)) | not isCut -> failed e
+                _ -> do
+                    atomicModifyIORef' stopped (\n -> (n + 1, ()))
+                    logFunctionText laneLogger Warn
+                        $ "read lane: a /local ran longer than " <> sshow maxRunTime
+                        <> "us and was stopped (request " <> requestId <> ")"
+                    return LocalTimeout
 
     -- every read opens and closes its own transaction; if one was left open
     -- the reader would keep an old snapshot (and the WAL from being reset)
@@ -384,11 +411,12 @@ withReadLane logger v cid bhdb pdb dbFile config blockWork inner
         Left (e :: SomeException) -> logFunctionText laneLogger Error
             $ "read lane reader " <> sshow (_readerIndex r) <> " could not close its transaction: " <> sshow e
 
-    gateStatsOf :: Gate (Reader logger tbl) -> IO ReadLaneStats
-    gateStatsOf gate = ReadLaneStats (gateSize gate) (gateQueueDepth gate)
+    gateStatsOf :: Gate (Reader logger tbl) -> IORef Int -> IO ReadLaneStats
+    gateStatsOf gate stopped = ReadLaneStats (gateSize gate) (gateQueueDepth gate)
         <$> gateBusy gate
         <*> gateWaiting gate
         <*> readGateCounters gate
+        <*> readIORef stopped
 
 -- | How long a pause of the lane keeps it idle, and how long it waits at most
 -- for the running reads to finish before it gives the pause up (microseconds).
@@ -406,6 +434,8 @@ data ReadLaneStats = ReadLaneStats
     , _readLaneStatsBusy :: !Int
     , _readLaneStatsWaiting :: !Int
     , _readLaneStatsCounters :: !GateCounters
+    , _readLaneStatsStopped :: !Int
+        -- ^ calls stopped at 'readLaneMaxRunTime' since the last report
     }
     deriving stock (Eq, Show, Generic)
     deriving anyclass NFData
@@ -417,25 +447,27 @@ instance ToJSON ReadLaneStats where
         , "busy" .= _readLaneStatsBusy s
         , "waiting" .= _readLaneStatsWaiting s
         , "counters" .= _readLaneStatsCounters s
+        , "stoppedAtMaxRunTime" .= _readLaneStatsStopped s
         ]
 
 readLaneStats :: ReadLane -> IO ReadLaneStats
 readLaneStats = _readLaneStatsFn
 
--- | Once a minute: log what the lane admitted and rejected, then reset the
--- counters. Info when there was traffic, Warn when calls were rejected, nothing
--- when the lane was idle.
+-- | Once a minute: log what the lane admitted, rejected and stopped, then reset
+-- the counters. Info when there was traffic, Warn when calls were rejected or
+-- stopped, nothing when the lane was idle.
 --
-runReadLaneMonitor :: Logger logger => logger -> Gate r -> IO ()
-runReadLaneMonitor logger gate =
+runReadLaneMonitor :: Logger logger => logger -> Gate r -> IORef Int -> IO ()
+runReadLaneMonitor logger gate stopped =
     runForeverThrottled (logFunction logger) "Chainweb.Pact.Service.ReadLane.monitor" 10 (10 * mega) $ do
         approximateThreadDelay 60_000_000
         c <- resetGateCounters gate
+        n <- atomicModifyIORef' stopped (\k -> (0, k))
         busy <- gateBusy gate
         waiting <- gateWaiting gate
-        let s = ReadLaneStats (gateSize gate) (gateQueueDepth gate) busy waiting c
+        let s = ReadLaneStats (gateSize gate) (gateQueueDepth gate) busy waiting c n
             rejected = _gcRejectedFull c + _gcRejectedTimeout c
         if
-            | rejected > 0 -> logFunctionJson logger Warn s
+            | rejected > 0 || n > 0 -> logFunctionJson logger Warn s
             | _gcAdmitted c > 0 -> logFunctionJson logger Info s
             | otherwise -> return ()

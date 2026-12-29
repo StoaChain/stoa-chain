@@ -36,6 +36,7 @@ module Chainweb.Pact.Service.ReadLane.Connection
 , connectionPragmaText
 , connectionPragmaInt
 , rollbackOpenTransaction
+, interruptConnection
 ) where
 
 import Control.Exception.Safe
@@ -50,7 +51,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 
 import Database.SQLite3.Bindings.Types (CDatabase)
-import Database.SQLite3.Direct (Database(..), Utf8(..), getAutoCommit)
+import Database.SQLite3.Direct (Database(..), Utf8(..), getAutoCommit, interrupt)
 
 import Foreign.C.String (CString)
 import Foreign.C.Types (CInt(..))
@@ -159,3 +160,11 @@ rollbackOpenTransaction db = getAutoCommit db >>= \case
     False -> do
         exec_ db "ROLLBACK"
         return True
+
+-- | Interrupt the SQL statement that the connection runs right now
+-- (@sqlite3_interrupt@): it stops soon and fails with @SQLITE_INTERRUPT@. On
+-- a connection that runs no statement it does nothing, also to statements
+-- started later.
+--
+interruptConnection :: SQLiteEnv -> IO ()
+interruptConnection = interrupt

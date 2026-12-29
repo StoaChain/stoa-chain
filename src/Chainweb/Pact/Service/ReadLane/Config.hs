@@ -29,6 +29,8 @@ module Chainweb.Pact.Service.ReadLane.Config
 , readLaneRetryAfter
 , readLanePauseEvery
 , readLaneBatchGasLimit
+, readLaneMaxRunTime
+, defaultReadLaneMaxRunTime
 , defaultReadLaneConfig
 , disabledReadLaneConfig
 , readLaneEnabled
@@ -82,6 +84,14 @@ data ReadLaneConfig = ReadLaneConfig
         -- the gas limits that its commands declare. A batch that asks for
         -- more is answered with HTTP 413, which names this limit, and none of
         -- its commands runs. It applies also with 'readLaneWorkers' 0.
+    , _readLaneMaxRunTime :: !Micros
+        -- ^ The longest a @/local@ call may run on the lane. A call still
+        -- running then is stopped, its reader is freed, and it is answered
+        -- @"Transaction timed out"@, the answer of @--enable-local-timeout@.
+        -- Without a limit, one read that never ends holds one of its chain's
+        -- readers, and its snapshot keeps the chain's WAL file from being
+        -- reset for as long as it runs. 0: no limit. Default:
+        -- 'defaultReadLaneMaxRunTime'.
     }
     deriving (Show, Eq, Ord, Generic)
 
@@ -103,7 +113,18 @@ defaultReadLaneConfig = ReadLaneConfig
     , _readLaneRetryAfter = 1
     , _readLanePauseEvery = 250_000
     , _readLaneBatchGasLimit = 20_000_000
+    , _readLaneMaxRunTime = defaultReadLaneMaxRunTime
     }
+
+-- | The longest a @/local@ call may run on the read lane by default
+-- ('readLaneMaxRunTime'): 10 seconds.
+--
+-- OWNER GATE G-LOCALCAP: this default is the owner's decision. If the owner
+-- decides against a default run limit, it becomes 0 here (no limit), and
+-- nothing else changes.
+--
+defaultReadLaneMaxRunTime :: Micros
+defaultReadLaneMaxRunTime = 10_000_000
 
 -- | The read lane switched off: @/local@ is served by the Pact service worker
 -- of the chain, exactly as in Chainweb 3.2.1.
@@ -122,6 +143,7 @@ instance ToJSON ReadLaneConfig where
         , "retryAfter" .= _readLaneRetryAfter o
         , "pauseEvery" .= _readLanePauseEvery o
         , "batchGasLimit" .= _readLaneBatchGasLimit o
+        , "maxRunTime" .= _readLaneMaxRunTime o
         ]
 
 instance FromJSON (ReadLaneConfig -> ReadLaneConfig) where
@@ -132,6 +154,7 @@ instance FromJSON (ReadLaneConfig -> ReadLaneConfig) where
         <*< readLaneRetryAfter ..: "retryAfter" % o
         <*< readLanePauseEvery ..: "pauseEvery" % o
         <*< readLaneBatchGasLimit ..: "batchGasLimit" % o
+        <*< readLaneMaxRunTime ..: "maxRunTime" % o
 
 pReadLaneConfig :: MParser ReadLaneConfig
 pReadLaneConfig = id
@@ -159,3 +182,7 @@ pReadLaneConfig = id
         % long "read-lane-batch-gas-limit"
         <> help "the most gas one /local/batch request may ask for, summed over its commands; a batch that asks for more gets 413"
         <> metavar "GAS"
+    <*< readLaneMaxRunTime .:: textOption
+        % long "read-lane-max-run-time"
+        <> help "longest time in microseconds a /local call may run on the read lane; then it is stopped and answered \"Transaction timed out\" (0: no limit)"
+        <> metavar "MICROSECONDS"

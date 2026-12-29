@@ -39,6 +39,7 @@ import Data.Aeson.Types qualified as AT
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Data.Decimal (Decimal)
+import Data.Int (Int64)
 import Data.IORef
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
@@ -147,6 +148,11 @@ tests rdb = testGroup "Chainweb.Test.Pact5.ReadLaneTest"
     , testGroup "local gas checks"
         [ testCase "a negative gas limit or gas price is refused, with the text 3.2.1 gave" (negativeGas rdb)
         , testCase "without preflight, a gas limit over the max block gas limit is refused as preflight refuses it" (gasCap rdb)
+        ]
+    , testGroup "local run limit"
+        [ testCase "a read longer than maxRunTime is stopped, answered as timed out, and frees its reader" (runLimitCut rdb)
+        , testCase "a read that turns a big number into a string is stopped at the limit" (runLimitBigNumber rdb)
+        , testCase "while a long read runs the WAL cannot be checkpointed; once it is stopped, it can" (runLimitWal rdb)
         ]
     , testCase "load: block latency under a /local flood (set CHAINWEB_READLANE_LOAD=1 to run)" (loadTest rdb)
     ]
@@ -995,6 +1001,99 @@ gasCap rdb = runResourceT $ do
         WaiTest.simpleStatus pf @?= status400
         (failure `T.isInfixOf` T.decodeUtf8 (LBS.toStrict (WaiTest.simpleBody pf))) @? "preflight refuses it as well"
 
+-- | A read that runs for about a second on the box (and uses under 1,000,000
+-- gas: it is within the gas cap).
+slowRead :: Text -> IO Pact5.UnparsedTransaction
+slowRead n = buildCwCmdNoParse v ((defaultCmd chain)
+    { _cbRPC = mkExec' "(fold (+) 0 (enumerate 0 4000000))"
+    , _cbNonce = Just n
+    , _cbGasLimit = GasLimit (Gas 2_000_000)
+    })
+
+-- | Another read that runs for a while: it turns a big number into a string.
+bigNumberRead :: Text -> IO Pact5.UnparsedTransaction
+bigNumberRead n = buildCwCmdNoParse v ((defaultCmd chain)
+    { _cbRPC = mkExec' "(length (int-to-str 10 (^ 7 300000)))"
+    , _cbNonce = Just n
+    , _cbGasLimit = GasLimit (Gas 200_000)
+    })
+
+timedOutAnswer :: Text
+timedOutAnswer = "\"Transaction timed out\""
+
+-- | With readLane.maxRunTime 300 ms, a read that would run about a second is
+-- stopped at the limit and answered "Transaction timed out", as with
+-- --enable-local-timeout; the lane counts it; the only reader is free again at
+-- once and serves the next call as the Pact service worker does; and no
+-- transaction is left open on it.
+runLimitCut :: RocksDb -> IO ()
+runLimitCut rdb = runResourceT $ do
+    fx <- mkFixture ((laneConfig 1 4 5_000_000) { _readLaneMaxRunTime = 300_000 }) rdb
+    liftIO $ do
+        slow <- slowRead "slow-cut"
+        (r, t) <- timed $ runLocal (_fxLaneService fx) (LocalCall Nothing Nothing Nothing slow)
+        r @?= timedOutAnswer
+        assertBool ("stopped at the limit, after " <> show t <> " s") (t >= 0.29 && t < 0.9)
+        s <- readLaneStats (theLane fx)
+        _readLaneStatsStopped s @?= 1
+        _readLaneStatsBusy s @?= 0
+        forM_ (readLaneConnections (theLane fx)) $ \c -> SQ3.getAutoCommit c >>= (@?= True)
+        quick <- buildCwCmdNoParse v ((defaultCmd chain) { _cbRPC = mkExec' "(+ 1 2)", _cbNonce = Just "after-cut" })
+        expected <- runLocal (_fxQueueService fx) (LocalCall Nothing Nothing Nothing quick)
+        (r2, t2) <- timed $ runLocal (_fxLaneService fx) (LocalCall Nothing Nothing Nothing quick)
+        r2 @?= expected
+        assertBool ("the next call is served at once, after " <> show t2 <> " s") (t2 < 0.25)
+        -- the limit applies to the lane only: the Pact service worker runs the
+        -- same read to its end
+        full <- runLocal (_fxQueueService fx) (LocalCall Nothing Nothing Nothing slow)
+        assertBool "the worker runs it to its end" (full /= timedOutAnswer)
+
+-- | The WAL frames the checkpoint has copied, and the frames in the WAL, as a
+-- passive checkpoint on the block path's connection reports them.
+walCheckpoint :: SQLiteEnv -> IO (Int64, Int64)
+walCheckpoint c = SQL.qry_ c "PRAGMA wal_checkpoint(PASSIVE)" [SQL.RInt, SQL.RInt, SQL.RInt] >>= \case
+    [[_, SQL.SInt walFrames, SQL.SInt copied]] -> return (copied, walFrames)
+    other -> assertFailure ("unexpected checkpoint result: " <> show other)
+
+-- | While a long read runs, the blocks committed meanwhile cannot be
+-- checkpointed (its snapshot pins them in the WAL); once the read is stopped
+-- at the run limit, a checkpoint copies every frame, so the WAL can start over.
+runLimitWal :: RocksDb -> IO ()
+runLimitWal rdb = runResourceT $ do
+    fx <- mkFixture ((laneConfig 1 4 5_000_000) { _readLaneMaxRunTime = 2_000_000 }) rdb
+    liftIO $ do
+        seedHistory fx
+        slow <- bigNumberRead "slow-wal"
+        reading <- async $ runLocal (_fxLaneService fx) (LocalCall Nothing Nothing Nothing slow)
+        waitUntil "the read runs" $ (== 1) . _readLaneStatsBusy <$> readLaneStats (theLane fx)
+        threadDelay 50_000
+        forM_ [1 .. 2 :: Int] $ \i -> do
+            xfer <- buildCwCmd v ((transfer (fromIntegral i)) { _cbNonce = Just ("wal-pin-" <> sshow i) })
+            void $ advance fx [xfer]
+        (copiedPinned, framesPinned) <- walCheckpoint (_fxMainConn fx)
+        stillRunning <- (== 1) . _readLaneStatsBusy <$> readLaneStats (theLane fx)
+        assertBool "the read still runs at the checkpoint" stillRunning
+        assertBool ("while the read runs, frames stay in the WAL: " <> show (copiedPinned, framesPinned))
+            (copiedPinned < framesPinned)
+        wait reading >>= (@?= timedOutAnswer)
+        (copied, frames) <- walCheckpoint (_fxMainConn fx)
+        assertEqual "once the read is stopped, the checkpoint copies every frame" frames copied
+
+-- | A read that turns a big number into a string is stopped at the run limit,
+-- well before its end, and its reader is free again.
+runLimitBigNumber :: RocksDb -> IO ()
+runLimitBigNumber rdb = runResourceT $ do
+    fx <- mkFixture ((laneConfig 1 4 5_000_000) { _readLaneMaxRunTime = 500_000 }) rdb
+    liftIO $ do
+        slow <- bigNumberRead "big-number"
+        (r, t) <- timed $ runLocal (_fxLaneService fx) (LocalCall Nothing Nothing Nothing slow)
+        r @?= timedOutAnswer
+        assertBool ("stopped at the limit, after " <> show t <> " s") (t >= 0.49 && t < 1.5)
+        s <- readLaneStats (theLane fx)
+        _readLaneStatsStopped s @?= 1
+        _readLaneStatsBusy s @?= 0
+        forM_ (readLaneConnections (theLane fx)) $ \c -> SQ3.getAutoCommit c >>= (@?= True)
+
 -- | With the only reader held and no queue, a batch is answered with 429 and
 -- Retry-After; once the reader is free, with 200.
 batch429 :: RocksDb -> IO ()
@@ -1068,6 +1167,8 @@ configTests = do
     -- JSON: every field round-trips; an absent field keeps its default
     _readLanePauseEvery defaultReadLaneConfig @?= 250_000
     _readLaneBatchGasLimit defaultReadLaneConfig @?= 20_000_000
+    _readLaneMaxRunTime defaultReadLaneConfig @?= defaultReadLaneMaxRunTime
+    defaultReadLaneMaxRunTime @?= 10_000_000
     let rlc = defaultReadLaneConfig
             { _readLaneWorkers = 5
             , _readLaneQueueDepth = 7
@@ -1075,6 +1176,7 @@ configTests = do
             , _readLaneRetryAfter = 4
             , _readLanePauseEvery = 77_000
             , _readLaneBatchGasLimit = 1_234_567
+            , _readLaneMaxRunTime = 4_321
             }
         update :: A.Value -> Maybe ReadLaneConfig
         update j = AT.parseMaybe A.parseJSON j <*> pure defaultReadLaneConfig
