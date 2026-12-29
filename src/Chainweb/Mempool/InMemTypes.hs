@@ -11,6 +11,7 @@
 -- | An in-memory mempool backend that does not persist to disk.
 module Chainweb.Mempool.InMemTypes
   ( InMemConfig(..)
+  , defaultMaxPending
   , InMemoryMempool(..)
   , InMemoryMempoolData(..)
   , PendingEntry(..)
@@ -75,7 +76,17 @@ data InMemConfig t = InMemConfig {
     -- return false negatives (and a very small amount of false positives).
     --
     -- The set uses 16 bytes per entry.
+  , _inmemMaxPending :: {-# UNPACK #-} !Int
+    -- ^ The most transactions the pending set holds (the mempool's capacity,
+    -- 'mempoolMaxPending'). An insert leaves out the transactions that do not
+    -- fit. The node uses 'defaultMaxPending'.
 }
+
+-- | The capacity of the node's mempool of each chain, in transactions
+-- ('_inmemMaxPending').
+--
+defaultMaxPending :: Int
+defaultMaxPending = 10000
 
 ------------------------------------------------------------------------------
 data InMemoryMempool t = InMemoryMempool {

@@ -56,6 +56,7 @@ import qualified Chainweb.Test.Stoa.AuditFixTransition (tests)
 import qualified Chainweb.Test.Stoa.BlockTxsDistinct (tests)
 import qualified Chainweb.Test.Stoa.GasFloor (tests)
 import qualified Chainweb.Test.Stoa.MempoolAdmission (tests)
+import qualified Chainweb.Test.Stoa.MempoolApi (tests)
 import qualified Chainweb.Test.Stoa.LegacyVerifiers (tests)
 import qualified Chainweb.Test.Stoa.ReadPathApi (tests)
 import qualified Chainweb.Test.Stoa.RetiredPactFlags (tests)
@@ -145,6 +146,7 @@ suite rdb =
         , Chainweb.Test.Stoa.WriteGasOnStoa.tests rdb
         , Chainweb.Test.Stoa.VerifierTransition.tests rdb
         , Chainweb.Test.Stoa.ReadPathApi.tests rdb
+        , Chainweb.Test.Stoa.MempoolApi.tests rdb
         , Chainweb.Test.Pact5.TransactionTests.tests
         , Chainweb.Test.Pact4Reference.Wire.tests
         , Chainweb.Test.Pact4Reference.Gas.tests

@@ -730,6 +730,7 @@ test-suite chainweb-tests
         Chainweb.Test.Stoa.LegacyVerifierGoldens
         Chainweb.Test.Stoa.LegacyVerifiers
         Chainweb.Test.Stoa.MempoolAdmission
+        Chainweb.Test.Stoa.MempoolApi
         Chainweb.Test.Stoa.ReadPathApi
         Chainweb.Test.Stoa.RetiredPactFlags
         Chainweb.Test.Stoa.RowWriteGas

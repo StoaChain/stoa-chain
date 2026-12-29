@@ -8,7 +8,7 @@ import qualified Data.Vector as V
 import Test.Tasty
 ------------------------------------------------------------------------------
 import qualified Chainweb.Mempool.InMem as InMem
-import Chainweb.Mempool.InMemTypes (InMemConfig(..))
+import Chainweb.Mempool.InMemTypes (InMemConfig(..), defaultMaxPending)
 import Chainweb.Mempool.Mempool
 import Chainweb.Test.Mempool (InsertCheck, MempoolWithFunc(..))
 import qualified Chainweb.Test.Mempool
@@ -23,7 +23,7 @@ tests = testGroup "Chainweb.Test.Mempool"
     wf :: (InsertCheck -> MempoolBackend MockTx -> IO a) -> IO a
     wf f = do
         mv <- newMVar (pure . V.map Right)
-        let cfg = InMemConfig txcfg mockBlockGasLimit 0 2048 Right (checkMv mv) (1024 * 10)
+        let cfg = InMemConfig txcfg mockBlockGasLimit 0 2048 Right (checkMv mv) (1024 * 10) defaultMaxPending
         mp <- InMem.startInMemoryMempoolTest cfg
         f mv mp
 
