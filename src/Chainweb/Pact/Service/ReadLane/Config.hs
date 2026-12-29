@@ -92,7 +92,7 @@ data ReadLaneConfig = ReadLaneConfig
         -- Without a limit, one read that never ends holds one of its chain's
         -- readers, and its snapshot keeps the chain's WAL file from being
         -- reset for as long as it runs. 0: no limit. Default:
-        -- 'defaultReadLaneMaxRunTime'.
+        -- 'defaultReadLaneMaxRunTime', 0: an operator who wants a limit sets one.
     , _readLaneNodeReaders :: !Natural
         -- ^ The most @/local@ reads that run at once on the node, across all
         -- chains. A chain's lane starts a read only while the node has fewer
@@ -108,7 +108,7 @@ makeLenses ''ReadLaneConfig
 -- per chain for at most two seconds, @Retry-After: 1@ (and a call beyond the
 -- queue held one second before its 429), a pause every 250 ms, at most
 -- 20,000,000 gas per @/local/batch@ request (ten times the most gas a Stoa
--- block may use), and at most 8 reads at once on the node.
+-- block may use), at most 8 reads at once on the node, and no run limit.
 --
 -- The 8 is measured: a @/local@ flood on all ten chains while each produced
 -- and validated a block every 300 ms (16 capabilities). Without a node-wide
@@ -133,14 +133,13 @@ defaultReadLaneConfig = ReadLaneConfig
     }
 
 -- | The longest a @/local@ call may run on the read lane by default
--- ('readLaneMaxRunTime'): 10 seconds.
---
--- OWNER GATE G-LOCALCAP: this default is the owner's decision. If the owner
--- decides against a default run limit, it becomes 0 here (no limit), and
--- nothing else changes.
+-- ('readLaneMaxRunTime'): 0, no limit. As in Chainweb 3.2.1, a @/local@ runs
+-- until it is done or out of gas, also with a large gas limit (owner
+-- decision, gate G-LOCALCAP). An operator who wants a limit sets one with
+-- @--read-lane-max-run-time@ or @readLane.maxRunTime@.
 --
 defaultReadLaneMaxRunTime :: Micros
-defaultReadLaneMaxRunTime = 10_000_000
+defaultReadLaneMaxRunTime = 0
 
 -- | The read lane switched off: @/local@ is served by the Pact service worker
 -- of the chain, exactly as in Chainweb 3.2.1.
