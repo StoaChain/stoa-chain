@@ -61,6 +61,7 @@ toMempool version chain txcfg env =
     , mempoolInsertCheck = const unsupported
     , mempoolInsertCheckVerbose = const unsupported
     , mempoolMarkValidated = const unsupported
+    , mempoolUnmarkValidated = const unsupported
     , mempoolAddToBadList = const unsupported
     , mempoolCheckBadList = const unsupported
     , mempoolGetBlock = \_ _ _ _ -> unsupported

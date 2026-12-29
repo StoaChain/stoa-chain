@@ -230,10 +230,11 @@ data InsertType
     -- checks them with 'mempoolInsertCheckVerbose' first).
   | PureCheckedInsert
     -- ^ For transactions put back into the mempool because the block that
-    -- contained them left the best chain: the pure checks except the
-    -- duplicate check, and no batch check (the reintroduction runs inside the
-    -- Pact service, which the batch check calls into). See the in-memory
-    -- mempool for the details.
+    -- contained them left the best chain: the pure checks, and no batch check
+    -- (the reintroduction runs inside the Pact service, which the batch check
+    -- calls into). The caller first takes them out of the record of included
+    -- transactions with 'mempoolUnmarkValidated'. See the in-memory mempool
+    -- for the details.
   deriving (Show, Eq)
 
 data InsertError
@@ -325,6 +326,11 @@ data MempoolBackend t = MempoolBackend {
     -- | Remove the given hashes from the pending set.
   , mempoolMarkValidated :: Vector t -> IO ()
 
+    -- | Undo 'mempoolMarkValidated' for transactions whose block left the
+    -- best chain: they are in no block any more, so they can be inserted
+    -- again. The pending set is not touched.
+  , mempoolUnmarkValidated :: Vector t -> IO ()
+
     -- | Mark a transaction as bad.
   , mempoolAddToBadList :: Vector TransactionHash -> IO ()
 
@@ -368,6 +374,7 @@ noopMempool = do
     , mempoolInsertCheck = noopInsertCheck
     , mempoolInsertCheckVerbose = noopInsertCheckVerbose
     , mempoolMarkValidated = noopMV
+    , mempoolUnmarkValidated = noopMV
     , mempoolAddToBadList = noopAddToBadList
     , mempoolCheckBadList = noopCheckBadList
     , mempoolGetBlock = noopGetBlock

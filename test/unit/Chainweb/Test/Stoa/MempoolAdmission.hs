@@ -14,7 +14,9 @@
 -- * Transactions put back into the mempool after a fork, because the block
 --   that contained them left the best chain, go through the mempool's own
 --   checks ('PureCheckedInsert'), and @--disable-tx-reintro@ turns the
---   reintroduction off.
+--   reintroduction off. Either way such a transaction is no longer recorded
+--   as included in a block, so it can be sent again, and with reintroduction
+--   off it is not logged as reintroduced.
 --
 -- * A transaction that fails a mempool check is refused with the reason, also
 --   at log level info, where logging the failure used to throw (and @\/send@
@@ -38,13 +40,14 @@ module Chainweb.Test.Stoa.MempoolAdmission
 ( tests
 ) where
 
-import Chainweb.BlockHeader (genesisBlockHeader)
+import Chainweb.BlockHeader (Nonce(..), ParentHeader(..), genesisBlockHeader)
+import Chainweb.BlockHeaderDB.Internal (unsafeInsertBlockHeaderDb)
 import Chainweb.Chainweb (validatingMempoolConfig)
 import Chainweb.Chainweb.Configuration
     (ChainwebConfiguration(..), defaultChainwebConfiguration, pChainwebConfiguration)
 import Chainweb.Graph (petersenChainGraph, singletonChainGraph)
 import Chainweb.Logger (GenericLogger, genericLogger)
-import Chainweb.Mempool.Consensus (MempoolConsensus(..))
+import Chainweb.Mempool.Consensus (MempoolConsensus(..), processFork', reintroLogFunction)
 import Chainweb.Mempool.InMem (startInMemoryMempoolTest, withInMemoryMempool)
 import Chainweb.Mempool.InMemTypes (InMemConfig(..))
 import Chainweb.Mempool.Mempool
@@ -55,7 +58,8 @@ import Chainweb.Storage.Table.RocksDB (RocksDb)
 import Chainweb.Test.Pact5.CmdBuilder
 import Chainweb.Test.Pact5.RemotePactTest (_FailureResponse, mkFixture, send, textContains)
 import Chainweb.Test.TestVersions (pact5InstantCpmTestVersion)
-import Chainweb.Test.Utils (golden)
+import Chainweb.Test.Utils (golden, toyChainId, withToyDB)
+import Chainweb.Test.Utils.BlockHeader (testBlockHeader)
 import Chainweb.Time
 import Chainweb.Utils (T2(..), codecEncode, sshow, toText)
 import Chainweb.Version
@@ -74,7 +78,9 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short qualified as SB
 import Data.Either (isLeft)
+import Data.HashSet qualified as HS
 import Data.IORef
+import Data.LogMessage (LogFunction)
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
@@ -106,8 +112,12 @@ tests rdb = testGroup "Chainweb.Test.Stoa.MempoolAdmission"
         [ reintroChecksTest
         , uncheckedInsertControl
         , checkedInsertControl
+        , unmarkTest
         , reintroSwitchTest True
         , reintroSwitchTest False
+        , resendTest True
+        , resendTest False
+        , reintroLogTest rdb
         ]
     , infoLevelFailureTest
     , testGroup "a signer whose address is not its public key"
@@ -174,8 +184,8 @@ mockTxConfig = TransactionConfig
     mockMeta
 
 -- | One of each: a clean transaction, one recorded as included in a block
--- (as every transaction of a block that left the best chain still is), and
--- one failing each of the mempool's other checks.
+-- (it fails the duplicate check), and one failing each of the mempool's other
+-- checks.
 data MockSet = MockSet
     { _msClean :: !MockTx
     , _msIncluded :: !MockTx
@@ -208,9 +218,18 @@ mockSet mp = do
 -- minimum gas price 0.00001), logging at the node's default level. Its
 -- pre-insert batch check fails the test if it is ever called.
 withPactMempool :: (MempoolBackend Pact5.UnparsedTransaction -> IO a) -> IO a
-withPactMempool f = do
+withPactMempool = withPactMempoolChecking $ \_ ->
+    assertFailure "the pre-insert batch check was called"
+
+-- | 'withPactMempool' with the given pre-insert batch check (the Pact
+-- service's part of it).
+withPactMempoolChecking
+    :: (V.Vector Pact5.UnparsedTransaction -> IO (V.Vector (Maybe InsertError)))
+    -> (MempoolBackend Pact5.UnparsedTransaction -> IO a)
+    -> IO a
+withPactMempoolChecking batchCheck f = do
     pex <- newMVar emptyPactExecutionService
-        { _pactPreInsertCheck = \_ _ -> assertFailure "the pre-insert batch check was called"
+        { _pactPreInsertCheck = \_ txs -> batchCheck txs
         }
     let cfg = validatingMempoolConfig chain0 v 150_000 0.00001 pex
     withInMemoryMempool infoLogger cfg v f
@@ -218,16 +237,16 @@ withPactMempool f = do
 -- -------------------------------------------------------------------------- --
 -- Reintroduction after a fork
 
--- | 'PureCheckedInsert' runs every check of the mempool except the duplicate
--- check, and not the pre-insert batch check (which would call back into the
+-- | 'PureCheckedInsert' runs every check of the mempool, the duplicate check
+-- included, but not the pre-insert batch check (which would call back into the
 -- Pact service that is doing the reintroduction).
 reintroChecksTest :: TestTree
-reintroChecksTest = testCase "PureCheckedInsert: every mempool check except the duplicate check, no batch check" $
+reintroChecksTest = testCase "PureCheckedInsert: every mempool check, no batch check" $
     withMockMempool $ \batchCalls mp -> do
         MockSet clean included failing <- mockSet mp
         mempoolInsert mp PureCheckedInsert (V.fromList (clean : included : failing))
-        isPending mp [clean, included] >>= assertEqual "kept" [True, True]
-        isPending mp failing >>= assertEqual "dropped" (False <$ failing)
+        isPending mp [clean] >>= assertEqual "kept" [True]
+        isPending mp (included : failing) >>= assertEqual "dropped" (False <$ (included : failing))
         readIORef batchCalls >>= assertEqual "batch check calls" 0
 
 -- | Control: the same transactions through 'UncheckedInsert', which is how
@@ -248,6 +267,19 @@ checkedInsertControl = testCase "control: CheckedInsert refuses the included tra
         mempoolInsert mp CheckedInsert (V.fromList [clean, included])
         isPending mp [clean, included] >>= assertEqual "kept" [True, False]
         readIORef batchCalls >>= assertEqual "batch check calls" 1
+
+-- | 'mempoolUnmarkValidated' undoes 'mempoolMarkValidated': a transaction
+-- recorded as included in a block is refused as a duplicate, and admitted once
+-- that record is removed.
+unmarkTest :: TestTree
+unmarkTest = testCase "mempoolUnmarkValidated: a transaction no longer in a block is admitted again" $
+    withMockMempool $ \_ mp -> do
+        MockSet _ included _ <- mockSet mp
+        mempoolInsert mp CheckedInsert (V.singleton included)
+        isPending mp [included] >>= assertEqual "while recorded as included" [False]
+        mempoolUnmarkValidated mp (V.singleton included)
+        mempoolInsert mp CheckedInsert (V.singleton included)
+        isPending mp [included] >>= assertEqual "after mempoolUnmarkValidated" [True]
 
 -- | The fork step of the Pact service's mempool access ('pactMemPoolAccess')
 -- on the node's mempool configuration, with reintroduction on or off
@@ -293,6 +325,76 @@ reintroSwitchTest reintro = testCase name $ withPactMempool $ \mp -> do
     name
         | reintro = "--tx-reintro: the clean transaction is reintroduced, the failing ones are not"
         | otherwise = "--disable-tx-reintro: nothing is reintroduced"
+
+-- | A transaction of a block that left the best chain can be sent again, with
+-- reintroduction on and with it off: the fork step takes it out of the record
+-- of included transactions ('mempoolUnmarkValidated') before anything else.
+-- Before the fork, sending it again is refused, as it is in a block. With
+-- reintroduction on it is also back in the mempool, through every mempool
+-- check, the duplicate check included.
+--
+resendTest :: Bool -> TestTree
+resendTest reintro = testCase name $ do
+    batchCalls <- newIORef (0 :: Int)
+    let countingBatchCheck txs = do
+            modifyIORef' batchCalls (+ 1)
+            pure (Nothing <$ txs)
+    withPactMempoolChecking countingBatchCheck $ \mp -> do
+        orphan <- buildCwCmdNoParse v $ set cbNonce (Just "orphan") (defaultCmd chain0)
+        let sendAgain = do
+                r <- mempoolInsertCheckVerbose mp (V.singleton orphan)
+                pure [ either Left (const (Right ())) e | T2 _ e <- V.toList r ]
+
+        -- its block is on the best chain
+        mempoolMarkValidated mp (V.singleton orphan)
+        sendAgain >>= assertEqual "sent again while its block is on the best chain"
+            [Left InsertErrorDuplicate]
+
+        -- the block leaves the best chain
+        lastParent <- newIORef Nothing
+        let mpc = MempoolConsensus
+                { mpcMempool = mp
+                , mpcLastNewBlockParent = lastParent
+                , mpcProcessFork = \_ _ -> pure (V.singleton orphan, V.empty)
+                , mpcReintroTxs = reintro
+                }
+        mpaProcessFork (pactMemPoolAccess mpc infoLogger) (genesisBlockHeader v chain0)
+        readIORef batchCalls >>= assertEqual "batch checks so far" 0
+        isPending mp [orphan] >>= assertEqual "reintroduced" [reintro]
+        sendAgain >>= assertEqual "sent again after the fork" [Right ()]
+  where
+    name
+        | reintro = "--tx-reintro: a transaction of a block that left the best chain is reintroduced and can be sent again"
+        | otherwise = "--disable-tx-reintro: a transaction of a block that left the best chain can be sent again"
+
+-- | 'processFork'' on a real fork, a genesis block with two children: the
+-- block that left the best chain, with one transaction, and the block that
+-- joined it. It gets the log function that 'processFork' gives it
+-- ('reintroLogFunction'): the reintroduction log line is written with
+-- reintroduction on, and not with it off. The transaction is returned for
+-- reintroduction either way; the caller decides what to do with it.
+--
+reintroLogTest :: RocksDb -> TestTree
+reintroLogTest rdb = testCase "the reintroduction log line: written with --tx-reintro, not with --disable-tx-reintro" $
+    runResourceT $ do
+        (g, db) <- withToyDB rdb toyChainId
+        liftIO $ do
+            let old = testBlockHeader mempty (Nonce 1) (ParentHeader g)
+                new = testBlockHeader mempty (Nonce 2) (ParentHeader g)
+                orphan = chainwebTestHasher "orphaned"
+                txsOf h = pure (if h == old then HS.singleton orphan else HS.empty)
+            unsafeInsertBlockHeaderDb db old
+            unsafeInsertBlockHeaderDb db new
+            forM_ [True, False] $ \reintro -> do
+                logged <- newIORef (0 :: Int)
+                let counting :: LogFunction
+                    counting _ _ = modifyIORef' logged (+ 1)
+                (reintroduced, _) <- processFork' (reintroLogFunction reintro counting)
+                    db new (Just old) txsOf (const True)
+                assertEqual "returned for reintroduction" [orphan] (V.toList reintroduced)
+                readIORef logged >>= assertEqual
+                    ("log lines with reintroduction " <> if reintro then "on" else "off")
+                    (if reintro then 1 else 0)
 
 -- -------------------------------------------------------------------------- --
 -- Check failures at log level info

@@ -16,6 +16,7 @@ module Chainweb.Mempool.Consensus
 , processFork
 , processFork'
 , processForkCheckTTL
+, reintroLogFunction
 , ReintroducedTxsLog (..)
 ) where
 
@@ -98,7 +99,7 @@ mkMempoolConsensus reintroTxs mempool blockHeaderDb payloadStore = do
     return MempoolConsensus
         { mpcMempool = mempool
         , mpcLastNewBlockParent = lastParentRef
-        , mpcProcessFork = processFork blockHeaderDb payloadStore lastParentRef
+        , mpcProcessFork = processFork reintroTxs blockHeaderDb payloadStore lastParentRef
         , mpcReintroTxs = reintroTxs
         }
 
@@ -106,19 +107,32 @@ mkMempoolConsensus reintroTxs mempool blockHeaderDb payloadStore = do
 ------------------------------------------------------------------------------
 processFork
     :: CanReadablePayloadCas tbl
-    => BlockHeaderDb
+    => Bool
+        -- ^ whether the transactions of blocks that left the best chain are
+        -- reintroduced ('mpcReintroTxs')
+    -> BlockHeaderDb
     -> Maybe (PayloadDb tbl)
     -> IORef (Maybe BlockHeader)
     -> LogFunction
     -> BlockHeader
     -> IO (Vector Pact5.UnparsedTransaction, Vector Pact5.UnparsedTransaction)
-processFork blockHeaderDb payloadStore lastHeaderRef logFun newHeader = do
+processFork reintroTxs blockHeaderDb payloadStore lastHeaderRef logFun newHeader = do
     now <- getCurrentTimeIntegral
     lastHeader <- readIORef lastHeaderRef
-    (a, b) <- processFork' logFun blockHeaderDb newHeader lastHeader
+    (a, b) <- processFork' (reintroLogFunction reintroTxs logFun) blockHeaderDb newHeader lastHeader
                            (payloadLookup payloadStore)
                            (processForkCheckTTL now)
     return (V.map Pact5.unHashable a, V.map Pact5.unHashable b)
+
+------------------------------------------------------------------------------
+-- | The log function that 'processFork' gives 'processFork'', whose only log
+-- line is the 'ReintroducedTxsLog' of the transactions it returns for
+-- reintroduction: the node's own, or, when reintroduction is off, one that
+-- logs nothing, as nothing is reintroduced.
+--
+reintroLogFunction :: Bool -> LogFunction -> LogFunction
+reintroLogFunction True logFun = logFun
+reintroLogFunction False _ = \_ _ -> return ()
 
 
 ------------------------------------------------------------------------------
