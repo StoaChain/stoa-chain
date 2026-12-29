@@ -54,6 +54,7 @@ import Network.HTTP.Types
 import Network.Wai
 import Network.Wai.Test qualified as WaiTest
 import Numeric.Natural (Natural)
+import System.CPUTime (getCPUTime)
 import System.Environment (lookupEnv)
 import System.IO (IOMode(..), hFileSize, withBinaryFile)
 import Test.Tasty
@@ -115,6 +116,8 @@ tests rdb = testGroup "Chainweb.Test.Pact5.ReadLaneTest"
         , testCase "never loses a resource under cancellation" gateCancellation
         , testCase "a pause gives out nothing, and is given up while a resource stays in use" gatePause
         , testCase "a held gate gives out nothing until the hold ends" gateHold
+        , testCase "waiting requests are served first come, first served" gateOrder
+        , testCase "many requests at once on two resources are all served" gateManyWaiters
         ]
     , testCase "block work counts submitted block messages until they finish, and only those" (blockWorkCount rdb)
     , testGroup "read lane"
@@ -140,8 +143,7 @@ tests rdb = testGroup "Chainweb.Test.Pact5.ReadLaneTest"
 -- Gate
 
 gateAdmission :: IO ()
-gateAdmission = do
-    gate <- newGate [1 :: Int] 1
+gateAdmission = withNewGate (return False) [1 :: Int] 1 $ \gate -> do
     holding <- newEmptyMVar
     letGo <- newEmptyMVar
     -- the only resource is taken and held
@@ -173,8 +175,7 @@ gateAdmission = do
 -- | Many requests, some cancelled while they wait and some while they run:
 -- afterwards every resource is free again and nobody is left waiting.
 gateCancellation :: IO ()
-gateCancellation = do
-    gate <- newGate [1 .. 3 :: Int] 8
+gateCancellation = withNewGate (return False) [1 .. 3 :: Int] 8 $ \gate -> do
     done <- newIORef (0 :: Int)
     threads <- forM [1 .. 200 :: Int] $ \i -> async $
         void $ withGate gate 2_000_000 $ \_ -> do
@@ -198,8 +199,7 @@ gateCancellation = do
 -- they wait and are served when the pause ends. A pause during which a
 -- resource stays in use is given up after its drain limit.
 gatePause :: IO ()
-gatePause = do
-    gate <- newGate [1, 2 :: Int] 4
+gatePause = withNewGate (return False) [1, 2 :: Int] 4 $ \gate -> do
     -- an idle gate: the pause drains at once and holds for its length
     pausing <- async $ pauseGate gate 50_000 300_000
     waitUntil "the gate paused" (gatePaused gate)
@@ -234,14 +234,49 @@ gatePause = do
 gateHold :: IO ()
 gateHold = do
     held <- newTVarIO True
-    gate <- newGateHeldBy (readTVar held) [1 :: Int] 4
-    withGate gate 30_000 return >>= (@?= Left GateTimeout)
-    waiter <- async $ withGate gate 5_000_000 return
-    waitUntil "one request waiting" $ (== 1) <$> gateWaiting gate
+    withNewGate (readTVar held) [1 :: Int] 4 $ \gate -> do
+        withGate gate 30_000 return >>= (@?= Left GateTimeout)
+        waiter <- async $ withGate gate 5_000_000 return
+        waitUntil "one request waiting" $ (== 1) <$> gateWaiting gate
+        gateBusy gate >>= (@?= 0)
+        atomically $ writeTVar held False
+        wait waiter >>= (@?= Right 1)
+        withGate gate 30_000 return >>= (@?= Right 1)
+
+-- | First come, first served: requests that wait are served in the order in
+-- which they arrived.
+gateOrder :: IO ()
+gateOrder = withNewGate (return False) [()] 16 $ \gate -> do
+    holding <- newEmptyMVar
+    letGo <- newEmptyMVar
+    holder <- async $ withGate gate 5_000_000 $ \_ -> putMVar holding () >> takeMVar letGo
+    takeMVar holding
+    servedOrder <- newIORef ([] :: [Int])
+    waiters <- forM [1 .. 8] $ \i -> do
+        w <- async $ withGate gate 5_000_000 $ \_ -> atomicModifyIORef' servedOrder (\o -> (i : o, ()))
+        waitUntil ("request " <> show i <> " waiting") $ (== i) <$> gateWaiting gate
+        return w
+    putMVar letGo ()
+    _ <- wait holder
+    mapM_ wait waiters
+    reverse <$> readIORef servedOrder >>= (@?= [1 .. 8])
+    gateWaiting gate >>= (@?= 0)
     gateBusy gate >>= (@?= 0)
-    atomically $ writeTVar held False
-    wait waiter >>= (@?= Right 1)
-    withGate gate 30_000 return >>= (@?= Right 1)
+
+-- | Many requests at once on two resources: each is served once, none is
+-- rejected.
+gateManyWaiters :: IO ()
+gateManyWaiters = withNewGate (return False) [1, 2 :: Int] 64 $ \gate -> do
+    served <- newIORef (0 :: Int)
+    ws <- forM [1 .. 64 :: Int] $ \_ -> async $
+        withGate gate 10_000_000 $ \_ -> atomicModifyIORef' served (\n -> (n + 1, ()))
+    rs <- mapM wait ws
+    length [ () | Right () <- rs ] @?= 64
+    readIORef served >>= (@?= 64)
+    c <- readGateCounters gate
+    _gcAdmitted c @?= 64
+    _gcRejectedFull c @?= 0
+    _gcRejectedTimeout c @?= 0
 
 -- | 'pactQueueBlockWork': true from the submission of a block message until
 -- its caller is done with it, and not for other messages. No Pact service
@@ -594,15 +629,19 @@ saturation rdb = runResourceT $ do
         letGo <- newEmptyMVar
         holder <- async $ readLaneWithConnection lane $ \_ -> putMVar holding () >> takeMVar letGo
         takeMVar holding
-        -- the next call queues; the one after it is rejected at once
+        -- the next call queues; the one after it is rejected, after a hold of
+        -- Retry-After (1 s) but at most the maximum wait (300 ms)
         queued <- async $ try @_ @ReadLaneBusy $ runLocal (_fxLaneService fx) call
         waitUntil "one call queued" $ (== 1) . _readLaneStatsWaiting <$> readLaneStats lane
-        try (runLocal (_fxLaneService fx) call) >>= \case
+        (rejected, held) <- timed $ try (runLocal (_fxLaneService fx) call)
+        case rejected of
             Left e -> do
                 _readLaneBusyReason e @?= GateFull
                 _readLaneBusyRetryAfter e @?= 1
                 _readLaneBusyChain e @?= chain
             Right _ -> assertFailure "a call beyond the queue was admitted"
+        assertBool ("a call beyond the queue is held before it is rejected, held " <> show held <> " s")
+            (held >= 0.25 && held < 0.9)
         -- the queued call gives up after the maximum wait
         wait queued >>= \case
             Left e -> _readLaneBusyReason e @?= GateTimeout
@@ -689,10 +728,11 @@ lanePauses rdb = runResourceT $ do
 -- Service API 429
 
 -- | The real lane, the real /local handler and the real middleware: with the
--- only reader held and no queue, POST /local answers 429 with Retry-After.
+-- only reader held and no queue, POST /local answers 429 with Retry-After
+-- (after a hold of Retry-After, at most the maximum wait: here 200 ms).
 http429FromLane :: RocksDb -> IO ()
 http429FromLane rdb = runResourceT $ do
-    fx <- mkFixture ((laneConfig 1 0 1_000_000) { _readLaneRetryAfter = 3 }) rdb
+    fx <- mkFixture ((laneConfig 1 0 200_000) { _readLaneRetryAfter = 3 }) rdb
     liftIO $ do
         logger <- getTestLogger
         cmd <- buildTextCmd v ((defaultCmd chain) { _cbRPC = mkExec' "(+ 1 2)" })
@@ -842,17 +882,22 @@ data LoadResult = LoadResult
     , _lrPerSecond :: !Double
     , _lrLocal :: ![Double]
     , _lrWal :: !Integer
+    , _lrCpu :: !Double
+        -- ^ CPU seconds of the test process (all threads) during the run
+    , _lrElapsed :: !Double
     }
 
 -- | Over the rounds: the median of the per-run p50 and p95, the largest max.
 summary :: String -> [LoadResult] -> String
 summary label rs = printf
-    "%-55s newBlock ms p50 %5.1f p95 %5.1f max %6.1f | validateBlock ms p50 %5.1f p95 %5.1f max %6.1f | /local %5.0f/s (ms p50 %5.1f p95 %6.1f), 429 %d | WAL max %d bytes"
+    "%-55s newBlock ms p50 %5.1f p95 %5.1f max %6.1f | validateBlock ms p50 %5.1f p95 %5.1f max %6.1f | /local %5.0f/s (ms p50 %5.1f p95 %6.1f), 429 %d | WAL max %d bytes | CPU %5.2f cores, %5.2f ms per /local"
     label
     (med (pct 50 . _lrNewBlock)) (med (pct 95 . _lrNewBlock)) (mx _lrNewBlock)
     (med (pct 50 . _lrValidate)) (med (pct 95 . _lrValidate)) (mx _lrValidate)
     (med _lrPerSecond) (1000 * med (pct 50 . _lrLocal)) (1000 * med (pct 95 . _lrLocal))
     (sum (map _lrBusy rs)) (maximum (0 : map _lrWal rs))
+    (med (\r -> _lrCpu r / _lrElapsed r))
+    (med (\r -> if _lrServed r > 0 then 1000 * _lrCpu r / fromIntegral (_lrServed r) else 0))
   where
     med f = pct 50 (map f rs)
     mx f = maximum (0 : concatMap f rs)
@@ -885,6 +930,7 @@ loadRun rdb heavyN rlc flooders pace blocks = runResourceT $ do
                         atomicModifyIORef' served (\n -> (n + 1, ()))
                         atomicModifyIORef' localTimes (\ts -> (t : ts, ()))
                 when (interval > t) $ threadDelay (round ((interval - t) * 1_000_000))
+        cpu0 <- getCPUTime
         (newBlockTimes, validateTimes, elapsed) <- withAsync (replicateConcurrently_ flooders flooder) $ \flood -> do
             (res, el) <- timed $ forM [1 .. blocks] $ \i -> do
                 xfer <- buildCwCmd v ((transfer (fromIntegral (i `mod` 50 + 1))) { _cbNonce = Just ("load-" <> sshow i) })
@@ -892,6 +938,7 @@ loadRun rdb heavyN rlc flooders pace blocks = runResourceT $ do
             writeIORef stop True
             wait flood
             return (map fst res, map snd res, el)
+        cpu1 <- getCPUTime
         n <- readIORef served
         b <- readIORef busyN
         lts <- readIORef localTimes
@@ -905,6 +952,8 @@ loadRun rdb heavyN rlc flooders pace blocks = runResourceT $ do
             , _lrPerSecond = fromIntegral n / elapsed
             , _lrLocal = lts
             , _lrWal = walBytes
+            , _lrCpu = fromIntegral (cpu1 - cpu0) / 1e12
+            , _lrElapsed = elapsed
             }
 
 -- | 'advance', timing newBlock and validateBlock (milliseconds).

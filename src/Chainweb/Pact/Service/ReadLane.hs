@@ -56,6 +56,12 @@
 -- finds the queue full, or waits too long, fails with 'ReadLaneBusy', which
 -- the Service API answers with HTTP 429 and a @Retry-After@ header
 -- ("Chainweb.RestAPI.Backpressure"), instead of the node only getting slower.
+-- A call that found the queue full is held for the @Retry-After@ time (at most
+-- 'readLaneMaxWait') before it fails: a client that ignores @Retry-After@ and
+-- calls again at once then gets at most one such answer per hold and
+-- connection. Without the hold such clients make the node answer thousands of
+-- 429s a second, and parsing their requests costs more than serving the calls
+-- that it admits.
 -- Every 'readLanePauseEvery' the lane pauses for a moment with no read
 -- running, so that constant @/local@ load cannot keep the block path's WAL
 -- checkpoints from completing (see 'withReadLane').
@@ -96,7 +102,7 @@ import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM (STM)
 import Control.DeepSeq (NFData)
 import Control.Exception.Safe
-import Control.Monad (forever, unless, void)
+import Control.Monad (forever, unless, void, when)
 
 import Data.Aeson (ToJSON(..), object, (.=))
 import Data.IORef
@@ -249,8 +255,7 @@ withReadLane logger v cid bhdb pdb dbFile config blockWork inner
         inner Nothing
     | otherwise = withReaders (int (_readLaneWorkers rlc)) [] $ \case
         [] -> inner Nothing
-        readers -> do
-            gate <- newGateHeldBy blockWork readers (int (_readLaneQueueDepth rlc))
+        readers -> withNewGate blockWork readers (int (_readLaneQueueDepth rlc)) $ \gate -> do
             walRef <- newIORef Nothing
             walLock <- newMVar ()
             logg Info $ "read lane on: " <> sshow (length readers) <> " read-only readers"
@@ -275,6 +280,9 @@ withReadLane logger v cid bhdb pdb dbFile config blockWork inner
     laneLogger = setComponent "pact" envLogger
     logg = logFunctionText laneLogger
     maxWait = int $ max 1_000 (_readLaneMaxWait rlc)
+    -- how long a call that found the queue full is held before it fails:
+    -- Retry-After, but at most the maximum wait
+    fullHold = let Seconds ra = _readLaneRetryAfter rlc in min maxWait (int ra * 1_000_000)
 
     withReaders :: Int -> [Reader logger tbl] -> ([Reader logger tbl] -> IO b) -> IO b
     withReaders n acc k
@@ -326,7 +334,10 @@ withReadLane logger v cid bhdb pdb dbFile config blockWork inner
         withGate gate maxWait onReader >>= \case
             Right (Just result) -> return result
             Right Nothing -> fallback preflight sigVerify rdepth tx
-            Left reason -> throwIO $ ReadLaneBusy cid reason (_readLaneRetryAfter rlc)
+            Left reason -> do
+                -- a call that timed out has waited already
+                when (reason == GateFull) $ approximateThreadDelay fullHold
+                throwIO $ ReadLaneBusy cid reason (_readLaneRetryAfter rlc)
       where
         onReader r = ready r >>= \case
             True -> Just <$> runOnReader r preflight sigVerify rdepth tx
