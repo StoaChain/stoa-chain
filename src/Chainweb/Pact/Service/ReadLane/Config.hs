@@ -1,0 +1,126 @@
+{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE FlexibleInstances #-}
+{-# LANGUAGE NumericUnderscores #-}
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TemplateHaskell #-}
+
+-- |
+-- Module: Chainweb.Pact.Service.ReadLane.Config
+-- License: MIT
+-- Stability: experimental
+--
+-- Configuration of the @/local@ read lane (see "Chainweb.Pact.Service.ReadLane").
+--
+-- The read lane runs @/local@ on read-only SQLite connections of its own, so
+-- that @/local@ never waits for, and never holds up, block validation or block
+-- production, which keep the single Pact service worker of the chain to
+-- themselves. With 'readLaneWorkers' set to 0 the lane is off and @/local@ is
+-- served by the Pact service worker, as in Chainweb 3.2.1.
+--
+-- This module has no chainweb dependencies beyond "Chainweb.Time" and
+-- "Chainweb.Utils", so that "Chainweb.Pact.Types" can carry the configuration
+-- in 'Chainweb.Pact.Types.PactServiceConfig'.
+--
+module Chainweb.Pact.Service.ReadLane.Config
+( ReadLaneConfig(..)
+, readLaneWorkers
+, readLaneQueueDepth
+, readLaneMaxWait
+, readLaneRetryAfter
+, defaultReadLaneConfig
+, disabledReadLaneConfig
+, readLaneEnabled
+, pReadLaneConfig
+) where
+
+import Configuration.Utils
+
+import Control.Lens.TH
+
+import GHC.Generics
+
+import Numeric.Natural
+
+-- internal modules
+
+import Chainweb.Time
+import Chainweb.Utils
+
+-- -------------------------------------------------------------------------- --
+-- Read lane configuration
+
+data ReadLaneConfig = ReadLaneConfig
+    { _readLaneWorkers :: !Natural
+        -- ^ Read-only readers per chain, i.e. how many @/local@ calls of one
+        -- chain run at the same time. Each reader is one read-only SQLite
+        -- connection. 0 turns the read lane off: @/local@ is then served by
+        -- the chain's Pact service worker, as in Chainweb 3.2.1.
+    , _readLaneQueueDepth :: !Natural
+        -- ^ How many @/local@ calls of one chain may wait for a free reader.
+        -- A call that finds every reader busy and the queue full is answered
+        -- at once with HTTP 429 and a @Retry-After@ header.
+    , _readLaneMaxWait :: !Micros
+        -- ^ The longest a queued @/local@ call waits for a free reader before
+        -- it is answered with HTTP 429 and a @Retry-After@ header.
+    , _readLaneRetryAfter :: !Seconds
+        -- ^ The value of the @Retry-After@ header of a 429 from the read lane.
+    }
+    deriving (Show, Eq, Ord, Generic)
+
+makeLenses ''ReadLaneConfig
+
+-- | The read lane as it ships: two readers per chain, up to 64 calls waiting
+-- per chain for at most two seconds, @Retry-After: 1@.
+--
+-- These are node-policy values, not part of the wire contract.
+--
+defaultReadLaneConfig :: ReadLaneConfig
+defaultReadLaneConfig = ReadLaneConfig
+    { _readLaneWorkers = 2
+    , _readLaneQueueDepth = 64
+    , _readLaneMaxWait = 2_000_000
+    , _readLaneRetryAfter = 1
+    }
+
+-- | The read lane switched off: @/local@ is served by the Pact service worker
+-- of the chain, exactly as in Chainweb 3.2.1.
+--
+disabledReadLaneConfig :: ReadLaneConfig
+disabledReadLaneConfig = defaultReadLaneConfig { _readLaneWorkers = 0 }
+
+readLaneEnabled :: ReadLaneConfig -> Bool
+readLaneEnabled = (> 0) . _readLaneWorkers
+
+instance ToJSON ReadLaneConfig where
+    toJSON o = object
+        [ "workers" .= _readLaneWorkers o
+        , "queueDepth" .= _readLaneQueueDepth o
+        , "maxWait" .= _readLaneMaxWait o
+        , "retryAfter" .= _readLaneRetryAfter o
+        ]
+
+instance FromJSON (ReadLaneConfig -> ReadLaneConfig) where
+    parseJSON = withObject "ReadLaneConfig" $ \o -> id
+        <$< readLaneWorkers ..: "workers" % o
+        <*< readLaneQueueDepth ..: "queueDepth" % o
+        <*< readLaneMaxWait ..: "maxWait" % o
+        <*< readLaneRetryAfter ..: "retryAfter" % o
+
+pReadLaneConfig :: MParser ReadLaneConfig
+pReadLaneConfig = id
+    <$< readLaneWorkers .:: option auto
+        % long "read-lane-workers"
+        <> help "read-only readers per chain for /local (0: serve /local on the Pact service worker, as in 3.2.1)"
+        <> metavar "INT"
+    <*< readLaneQueueDepth .:: option auto
+        % long "read-lane-queue-depth"
+        <> help "how many /local calls per chain may wait for a free reader before the node answers 429"
+        <> metavar "INT"
+    <*< readLaneMaxWait .:: textOption
+        % long "read-lane-max-wait"
+        <> help "longest time in microseconds a /local call waits for a free reader before the node answers 429"
+        <> metavar "MICROSECONDS"
+    <*< readLaneRetryAfter .:: textOption
+        % long "read-lane-retry-after"
+        <> help "Retry-After value in seconds of a 429 from the /local read lane"
+        <> metavar "SECONDS"

@@ -213,6 +213,7 @@ library
         , Chainweb.PowHash
         , Chainweb.Ranked
         , Chainweb.RestAPI
+        , Chainweb.RestAPI.Backpressure
         , Chainweb.RestAPI.Backup
         , Chainweb.RestAPI.Config
         , Chainweb.RestAPI.Health
@@ -321,6 +322,10 @@ library
         , Chainweb.Pact.Service.BlockValidation
         , Chainweb.Pact.Service.PactInProcApi
         , Chainweb.Pact.Service.PactQueue
+        , Chainweb.Pact.Service.ReadLane
+        , Chainweb.Pact.Service.ReadLane.Config
+        , Chainweb.Pact.Service.ReadLane.Connection
+        , Chainweb.Pact.Service.ReadLane.Gate
         , Chainweb.Pact5.NoCoinbase
         , Chainweb.Pact5.Templates
         , Chainweb.Pact5.TransactionExec
@@ -713,6 +718,7 @@ test-suite chainweb-tests
         Chainweb.Test.Pact5.HyperlanePluginTests
         Chainweb.Test.Pact5.SignedListPluginTests
         Chainweb.Test.Pact5.PactServiceTest
+        Chainweb.Test.Pact5.ReadLaneTest
         Chainweb.Test.Pact5.RemotePactTest
         Chainweb.Test.Pact5.SPVTest
         Chainweb.Test.Pact5.TransactionExecTest

@@ -96,6 +96,7 @@ import qualified Chainweb.Pact.RestAPI.Server as PactAPI
 import Chainweb.Payload.PayloadStore
 import Chainweb.Payload.RestAPI
 import Chainweb.Payload.RestAPI.Server
+import Chainweb.RestAPI.Backpressure (readLaneBusyMiddleware)
 import Chainweb.RestAPI.Backup
 import Chainweb.RestAPI.Config
 import Chainweb.RestAPI.Health
@@ -399,6 +400,7 @@ serviceApiApplication
     -> Application
 serviceApiApplication v dbs pacts mr hs be pbl
     = chainwebServiceMiddlewares
+    . readLaneBusyMiddleware -- a saturated /local read lane answers 429
     . someServerApplication
     $ someServiceApiServer v dbs pacts mr hs be pbl
 

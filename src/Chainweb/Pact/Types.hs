@@ -229,6 +229,7 @@ import Chainweb.Miner.Pact
 import Chainweb.Logger
 import Chainweb.Pact.Backend.DbCache
 import Chainweb.Pact.Backend.Types
+import Chainweb.Pact.Service.ReadLane.Config (ReadLaneConfig, disabledReadLaneConfig)
 
 import Chainweb.Payload.PayloadStore
 import Chainweb.Time
@@ -542,6 +543,9 @@ data PactServiceConfig = PactServiceConfig
     -- ^ *Only affects Pact5*
     --   Maximum allowed execution time for a single transaction.
     --   If 'Nothing', it's a function of the BlockGasLimit.
+  , _pactReadLane :: !ReadLaneConfig
+    -- ^ The @/local@ read lane ("Chainweb.Pact.Service.ReadLane"): read-only
+    --   readers that serve @/local@ next to, not on, the Pact service worker.
   } deriving (Eq,Show)
 
 
@@ -561,6 +565,7 @@ testPactServiceConfig = PactServiceConfig
       , _pactEnableLocalTimeout = False
       , _pactPersistIntraBlockWrites = DoNotPersistIntraBlockWrites
       , _pactTxTimeLimit = Nothing
+      , _pactReadLane = disabledReadLaneConfig
       }
 
 -- | This default value is only relevant for testing. In a chainweb-node the @GasLimit@

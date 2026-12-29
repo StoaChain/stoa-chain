@@ -36,6 +36,7 @@ import Data.Maybe
 
 import Prelude hiding (log)
 
+import System.FilePath ((</>))
 
 -- internal modules
 
@@ -46,7 +47,9 @@ import qualified Chainweb.Mempool.Consensus as MPCon
 import qualified Chainweb.Mempool.InMem as Mempool
 import qualified Chainweb.Mempool.InMemTypes as Mempool
 import Chainweb.Mempool.Mempool (MempoolBackend)
+import Chainweb.Pact.Backend.Utils (chainDbFileName)
 import Chainweb.Pact.Service.PactInProcApi
+import Chainweb.Pact.Service.ReadLane (withReadLane, readLaneService)
 import Chainweb.Pact.Types
 import Chainweb.Payload.PayloadStore
 import qualified Chainweb.Pact5.Transaction as Pact5
@@ -104,8 +107,12 @@ withChainResources
       Mempool.withInMemoryMempool (setComponent "mempool" logger) mempoolCfg v $ \mempool -> do
         mpc <- MPCon.mkMempoolConsensus reintroTxs mempool cdb $ Just payloadDb
         withPactService v cid logger (Just txFailuresCounter) mpc cdb
-                        payloadDb pactDbDir pactConfig $ \requestQ -> do
-            let pex = pes requestQ
+                        payloadDb pactDbDir pactConfig $ \requestQ ->
+          -- /local runs on read-only readers of its own, next to the Pact
+          -- service worker, unless the read lane is configured off
+          withReadLane logger v cid cdb payloadDb (pactDbDir </> chainDbFileName cid)
+                       pactConfig $ \readLane -> do
+            let pex = pes requestQ readLane
             putMVar pexMv pex
 
             -- run inner
@@ -116,6 +123,6 @@ withChainResources
                 , _chainResPact = pex
                 }
   where
-    pes requestQ
+    pes requestQ readLane
         | v ^. versionCheats . disablePact = emptyPactExecutionService
-        | otherwise = mkPactExecutionService requestQ
+        | otherwise = readLaneService readLane $ mkPactExecutionService requestQ
