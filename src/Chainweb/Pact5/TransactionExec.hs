@@ -52,6 +52,7 @@ module Chainweb.Pact5.TransactionExec
   , managedNamespacePolicy
   , ExecSite(..)
   , execSiteFlags
+  , continuationSpv
 
   -- * Utility
   , initialGasOf
@@ -114,6 +115,7 @@ import Chainweb.Pact.Types
 import Chainweb.Pact5.Templates
 import Chainweb.Pact5.Types
 import Chainweb.Pact5.InitialGasModel
+import Chainweb.Pact5.SPV (requireCrossChainYield)
 
 import Chainweb.Time
 import Chainweb.Pact5.Transaction
@@ -678,7 +680,7 @@ runPayload execMode execFlags db spv specialCaps namespacePolicy gasEnv txCtx tx
           (_pcExps _pmCode)
       Continuation ContMsg {..} ->
         evalContinuation execMode
-          db spv gasEnv execFlags namespacePolicy
+          db (continuationSpv txCtx spv) gasEnv execFlags namespacePolicy
           (ctxToPublicData publicMeta txCtx)
           MsgData
             { mdHash = _cmdHash cmd
@@ -709,6 +711,15 @@ runPayload execMode execFlags db spv specialCaps namespacePolicy gasEnv txCtx tx
     v = _chainwebVersion txCtx
     cid = _chainId txCtx
     maybeQuirkGasFee = v ^? versionQuirks . quirkGasFees . ixg cid . ix (ctxCurrentBlockHeight txCtx, txIdxInBlock)
+
+-- | The SPV support a continuation runs with. From 'StoaAuditFix' on, a
+-- defpact continued with a proof must have left a cross-chain yield to this
+-- chain, or no yield ('Chainweb.Pact5.SPV.crossChainYieldTo'); below the fork
+-- the support is used as it is, so every block below the fork runs as before.
+continuationSpv :: TxContext -> SPVSupport -> SPVSupport
+continuationSpv txCtx spv
+  | guardCtx stoaAuditFix txCtx = requireCrossChainYield (_chainId txCtx) spv
+  | otherwise = spv
 
 runUpgrade
     :: (Logger logger)

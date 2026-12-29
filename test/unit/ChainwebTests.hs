@@ -54,6 +54,7 @@ import qualified Chainweb.Test.Stoa.ActivationProof (tests)
 import qualified Chainweb.Test.Stoa.AuditFixFork (tests)
 import qualified Chainweb.Test.Stoa.AuditFixTransition (tests)
 import qualified Chainweb.Test.Stoa.BlockTxsDistinct (tests)
+import qualified Chainweb.Test.Stoa.CrossChainYield (tests)
 import qualified Chainweb.Test.Stoa.GasFloor (tests)
 import qualified Chainweb.Test.Stoa.MempoolAdmission (tests)
 import qualified Chainweb.Test.Stoa.MempoolApi (tests)
@@ -145,6 +146,7 @@ suite rdb =
         , Chainweb.Test.Stoa.YinTransition.tests rdb
         , Chainweb.Test.Stoa.AuditFixTransition.tests rdb
         , Chainweb.Test.Stoa.BlockTxsDistinct.tests rdb
+        , Chainweb.Test.Stoa.CrossChainYield.tests rdb
         , Chainweb.Test.Stoa.RowWriteGas.tests rdb
         , Chainweb.Test.Stoa.WriteGasOnStoa.tests rdb
         , Chainweb.Test.Stoa.VerifierTransition.tests rdb
