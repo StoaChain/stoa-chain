@@ -27,6 +27,7 @@ module Chainweb.Pact.RestAPI.Server
 , localHandler
 , spvHandler
 , mempoolMemberHandler
+, mempoolStatusHandler
 , somePactServer
 , somePactServers
 ) where
@@ -186,7 +187,9 @@ pactServer d =
     pactSpvHandler = spvHandler logger cdb cid
     pactSpv2Handler = spv2Handler logger cdb cid
 
-    pactMempoolHandlers = mempoolMemberHandler logger mempool
+    pactMempoolHandlers
+      = mempoolMemberHandler logger mempool
+      :<|> mempoolStatusHandler mempool
 
 somePactServer :: SomePactServerData -> SomeServer
 somePactServer (SomePactServerData (db :: PactServerData_ v c logger tbl))
@@ -577,6 +580,17 @@ mempoolMemberHandler logger mempool (MempoolMemberRequest rks) = do
     distinct seen (k : ks)
         | HS.member k seen = distinct seen ks
         | otherwise = k : distinct (HS.insert k seen) ks
+
+-- | @GET .../pact/api/v1/mempool/status@: how many transactions this chain's
+-- mempool holds ('mempoolPendingCount'), and how many it can hold
+-- ('mempoolMaxPending').
+--
+mempoolStatusHandler
+    :: MempoolBackend Pact5.UnparsedTransaction
+    -> Handler MempoolStatus
+mempoolStatusHandler mempool = liftIO $ MempoolStatus
+    <$> mempoolPendingCount mempool
+    <*> mempoolMaxPending mempool
 
 -- --------------------------------------------------------------------------- --
 -- Poll Helper

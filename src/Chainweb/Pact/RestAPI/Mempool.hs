@@ -16,12 +16,18 @@
 --   'MempoolMemberResponse'. For each request key, whether the mempool holds
 --   the transaction, has put it on its badlist, or neither.
 --
+-- * @GET .../mempool/status@, answered with a 'MempoolStatus': how many
+--   transactions the mempool holds, and how many it can hold.
+--
 module Chainweb.Pact.RestAPI.Mempool
 ( -- * @\/mempool\/member@
   MempoolMemberRequest(..)
 , MempoolMembership(..)
 , mempoolMembershipText
 , MempoolMemberResponse(..)
+
+  -- * @\/mempool\/status@
+, MempoolStatus(..)
 ) where
 
 import Control.DeepSeq (NFData)
@@ -112,3 +118,30 @@ instance J.Encode MempoolMemberResponse where
 
 instance FromJSON MempoolMemberResponse where
     parseJSON v = MempoolMemberResponse . HM.toList <$> parseJSON v
+
+-- -------------------------------------------------------------------------- --
+-- @/mempool/status@
+
+-- | The response of @\/mempool\/status@:
+--
+-- > {"pending": <number of transactions>, "capacity": <number of transactions>}
+--
+data MempoolStatus = MempoolStatus
+    { _mempoolStatusPending :: !Int
+        -- ^ The number of transactions that the mempool holds: those that
+        -- @\/mempool\/member@ calls 'MempoolPending'.
+    , _mempoolStatusCapacity :: !Int
+        -- ^ The most transactions it holds.
+    }
+    deriving (Show, Eq, Generic)
+
+instance J.Encode MempoolStatus where
+    build s = J.object
+        [ "pending" J..= J.Aeson (_mempoolStatusPending s)
+        , "capacity" J..= J.Aeson (_mempoolStatusCapacity s)
+        ]
+
+instance FromJSON MempoolStatus where
+    parseJSON = withObject "MempoolStatus" $ \o -> MempoolStatus
+        <$> o .: "pending"
+        <*> o .: "capacity"

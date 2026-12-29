@@ -45,6 +45,8 @@ module Chainweb.Pact.RestAPI
 , pactMempoolApi
 , PactMempoolMemberApi
 , pactMempoolMemberApi
+, PactMempoolStatusApi
+, pactMempoolStatusApi
 
 -- * Pact Service Api
 , PactServiceApi
@@ -220,7 +222,9 @@ type PactMempoolApi_
     :> "api"
     :> "v1"
     :> "mempool"
-    :> ApiMempoolMember
+    :> ( ApiMempoolMember
+       :<|> ApiMempoolStatus
+       )
 
 -- | @POST .../pact/api/v1/mempool/member@
 --
@@ -228,6 +232,12 @@ type ApiMempoolMember
     = "member"
     :> ReqBody '[PactJson] MempoolMemberRequest
     :> Post '[PactJson] MempoolMemberResponse
+
+-- | @GET .../pact/api/v1/mempool/status@
+--
+type ApiMempoolStatus
+    = "status"
+    :> Get '[PactJson] MempoolStatus
 
 type PactMempoolApi (v :: ChainwebVersionT) (c :: ChainIdT)
     = 'ChainwebEndpoint v :> ChainEndpoint c :> Reassoc PactMempoolApi_
@@ -243,6 +253,13 @@ pactMempoolMemberApi
     :: forall (v :: ChainwebVersionT) (c :: ChainIdT)
     . Proxy (PactMempoolMemberApi v c)
 pactMempoolMemberApi = Proxy
+
+type PactMempoolStatusApi v c = PactV1ApiEndpoint v c ("mempool" :> ApiMempoolStatus)
+
+pactMempoolStatusApi
+    :: forall (v :: ChainwebVersionT) (c :: ChainIdT)
+    . Proxy (PactMempoolStatusApi v c)
+pactMempoolStatusApi = Proxy
 
 -- -------------------------------------------------------------------------- --
 -- PactService Api

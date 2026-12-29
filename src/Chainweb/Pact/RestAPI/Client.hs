@@ -29,6 +29,8 @@ module Chainweb.Pact.RestAPI.Client
 , pactPollWithQueryApiClient
 , pactMempoolMemberApiClient_
 , pactMempoolMemberApiClient
+, pactMempoolStatusApiClient_
+, pactMempoolStatusApiClient
 ) where
 
 
@@ -235,3 +237,19 @@ pactMempoolMemberApiClient
     (FromSingChainwebVersion (SChainwebVersion :: Sing v))
     (FromSingChainId (SChainId :: Sing c))
     = pactMempoolMemberApiClient_ @v @c
+
+pactMempoolStatusApiClient_
+    :: forall (v :: ChainwebVersionT) (c :: ChainIdT)
+    . KnownChainwebVersionSymbol v
+    => KnownChainIdSymbol c
+    => ClientM MempoolStatus
+pactMempoolStatusApiClient_ = client (pactMempoolStatusApi @v @c)
+
+pactMempoolStatusApiClient
+    :: ChainwebVersion
+    -> ChainId
+    -> ClientM MempoolStatus
+pactMempoolStatusApiClient
+    (FromSingChainwebVersion (SChainwebVersion :: Sing v))
+    (FromSingChainId (SChainId :: Sing c))
+    = pactMempoolStatusApiClient_ @v @c

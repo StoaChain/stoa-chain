@@ -16,6 +16,10 @@
 --   whether the mempool of the chain holds the transaction (@"pending"@), has
 --   put it on its badlist (@"badlisted"@), or neither (@"unknown"@).
 --
+-- * @GET .../pact/api/v1/mempool/status@ answers how many transactions the
+--   mempool of the chain holds (@"pending"@), and how many it can hold
+--   (@"capacity"@).
+--
 module Chainweb.Test.Stoa.MempoolApi
     ( tests
     ) where
@@ -57,7 +61,7 @@ import Chainweb.Mempool.InMem qualified as InMem
 import Chainweb.Mempool.InMemTypes (InMemConfig(..))
 import Chainweb.Mempool.Mempool qualified as Mempool
 import Chainweb.Pact.Gas (ParsedDecimal(..))
-import Chainweb.Pact.RestAPI.Client (pactMempoolMemberApiClient)
+import Chainweb.Pact.RestAPI.Client (pactMempoolMemberApiClient, pactMempoolStatusApiClient)
 import Chainweb.Pact.RestAPI.Mempool
 import Chainweb.Storage.Table.RocksDB
 import Chainweb.Test.Orphans.Pact ()
@@ -76,6 +80,7 @@ tests rdb = testGroup "Chainweb.Test.Stoa.MempoolApi"
     [ mempoolSizeTests
     , memberEncodingTests
     , memberTests rdb
+    , statusTests rdb
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -307,6 +312,49 @@ memberTests rdb = testGroup "/mempool/member"
                 PactResultOk _ -> return ()
                 r -> assertFailure ("not a success: " <> show r)
         r -> assertFailure ("unexpected poll results: " <> show r)
+
+-- -------------------------------------------------------------------------- --
+-- /mempool/status
+
+statusTests :: RocksDb -> TestTree
+statusTests rdb = testGroup "/mempool/status"
+    [ testCase "the JSON" $ do
+        J.encodeText (MempoolStatus 4213 10_000) @?= "{\"pending\":4213,\"capacity\":10000}"
+        A.eitherDecodeStrict "{\"pending\":4213,\"capacity\":10000}" @?= Right (MempoolStatus 4213 10_000)
+    , testCase "pending counts what the mempool of the chain holds; the capacity is 10000" $ runResourceT $ do
+        let v = pact5InstantCpmTestVersion petersenChainGraph
+        fx <- mkFixture v rdb
+        liftIO $ do
+            askStatus fx v cid0 >>= (@?= MempoolStatus 0 10_000)
+            txs <- mapM (\code -> buildTextCmd v (set cbRPC (mkExec' code) (defaultCmd cid0))) ["(+ 1 1)", "(+ 2 2)"]
+            send fx v cid0 txs
+            askStatus fx v cid0 >>= (@?= MempoolStatus 2 10_000)
+            -- the mempool of another chain
+            askStatus fx v cid1 >>= (@?= MempoolStatus 0 10_000)
+            -- the exact answer
+            rawRequest fx v cid0 methodGet "status" "" >>= (@?= (status200, "{\"pending\":2,\"capacity\":10000}"))
+
+            -- In the newest block, the transactions are still pending; the
+            -- node drops them from the mempool when it processes the next block
+            -- (as for /mempool/member).
+            CutFixture.advanceAllChains_ fx
+            askStatus fx v cid0 >>= (@?= MempoolStatus 2 10_000)
+            CutFixture.advanceAllChains_ fx
+            askStatus fx v cid0 >>= (@?= MempoolStatus 0 10_000)
+            (status, _) <- rawRequest fx v cid0 methodPost "status" ""
+            status @?= status405
+    ]
+  where
+    cid0 = unsafeChainId 0
+    cid1 = unsafeChainId 1
+
+-- | Ask @\/mempool\/status@ of a chain.
+--
+askStatus :: Fixture -> ChainwebVersion -> ChainId -> IO MempoolStatus
+askStatus fx v cid =
+    runClientM (pactMempoolStatusApiClient v cid) (_serviceClientEnv fx) >>= \case
+        Left e -> assertFailure ("/mempool/status failed: " <> show e)
+        Right s -> return s
 
 -- | Ask @\/mempool\/member@ of a chain about some request keys.
 --
