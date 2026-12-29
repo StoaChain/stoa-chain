@@ -34,6 +34,7 @@ import Control.Monad.Except (ExceptT, runExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
 import Crypto.Hash.Algorithms (SHA512t_256)
 import Data.Aeson qualified as Aeson
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text.Encoding qualified as Text
 import GHC.Stack (HasCallStack)
@@ -42,7 +43,7 @@ import Numeric.Natural (Natural)
 import Streaming.Prelude qualified as S
 import Pact.Core.ChainData qualified as Pact (ChainId(..))
 import Pact.Core.Command.Types (Command, CommandResult(..), PactResult(..), _cmdHash)
-import Pact.Core.DefPacts.Types (DefPactExec(..), Provenance(..), Yield(..))
+import Pact.Core.DefPacts.Types (DefPactExec(..), NestedDefPactExec(..), Provenance(..), Yield(..))
 import Pact.Core.Hash (Hash(..))
 import Pact.Core.PactValue (ObjectData(..), PactValue(..))
 import Pact.Core.SPV (ContProof(..), SPVSupport(..))
@@ -117,19 +118,53 @@ requireCrossChainYield cid spv = spv
 -- same chain, which continues from that chain's own record of the defpact,
 -- not from a proof. So it is refused here, and so is a yield for another chain.
 --
--- A proved step that left no yield passes: nothing is resumed from it, and a
--- defpact nested in it carries its own yields.
+-- A proved step that left no yield of its own chose no chain to continue on,
+-- unless it nests defpacts that did. The next step of a nested defpact runs
+-- wherever its parent's next step runs, and resumes the nested defpact's own
+-- yield ('_npeYield'), so a step whose only cross-chain work is a nested
+-- defpact, such as a nested @coin.transfer-crosschain@, is continued with a
+-- proof on that defpact's target chain. Such a step is accepted if it nests at
+-- least one defpact and every defpact it nests may continue on @cid@
+-- ('nestedContinuesOn'). Otherwise it is refused: a step that nests nothing,
+-- and a step that nests a defpact whose author did not choose @cid@.
 --
 crossChainYieldTo :: CW.ChainId -> DefPactExec -> Either Text DefPactExec
 crossChainYieldTo cid pe = case _peYield pe of
-    Nothing -> Right pe
+    Nothing
+        | Map.null nestedExecs ->
+            Left "verifyCont: the proved step left no cross-chain yield for this chain"
+        | all (nestedContinuesOn thisChain) nestedExecs -> Right pe
+        | otherwise ->
+            Left "verifyCont: a defpact nested in the proved step left no cross-chain yield for this chain"
     Just (Yield _ (Just (Provenance target _)) (Just _))
-        | target == Pact.ChainId (CW.chainIdToText cid) -> Right pe
+        | target == thisChain -> Right pe
         | otherwise -> Left "verifyCont: the proved yield is for another chain"
     Just (Yield _ (Just _) Nothing) ->
         Left "verifyCont: the proved yield does not record its source chain"
     Just (Yield _ Nothing _) ->
         Left "verifyCont: the proved yield has no target chain"
+  where
+    thisChain = Pact.ChainId (CW.chainIdToText cid)
+    nestedExecs = _peNestedDefPactExec pe
+
+-- | Whether a defpact nested in a proved step may continue on the chain
+-- @target@: it left a cross-chain yield to @target@, or it left no yield and
+-- itself nests at least one defpact, each of which may continue on @target@.
+--
+nestedContinuesOn :: Pact.ChainId -> NestedDefPactExec -> Bool
+nestedContinuesOn target npe = case _npeYield npe of
+    Just y -> isCrossChainYieldTo target y
+    Nothing -> not (Map.null innerExecs) && all (nestedContinuesOn target) innerExecs
+  where
+    innerExecs = _npeNestedDefPactExec npe
+
+-- | Whether a yield was made with the target chain @target@, recording the
+-- chain it was made on, as @(yield obj target-chain)@ records it.
+--
+isCrossChainYieldTo :: Pact.ChainId -> Yield -> Bool
+isCrossChainYieldTo target = \case
+    Yield _ (Just (Provenance t _)) (Just _) -> t == target
+    _ -> False
 
 verifySPV :: ()
     => BlockHeaderDb

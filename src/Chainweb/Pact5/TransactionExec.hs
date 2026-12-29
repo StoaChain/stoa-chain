@@ -714,8 +714,9 @@ runPayload execMode execFlags db spv specialCaps namespacePolicy gasEnv txCtx tx
 
 -- | The SPV support a continuation runs with. From 'StoaAuditFix' on, a
 -- defpact continued with a proof must have left a cross-chain yield to this
--- chain, or no yield ('Chainweb.Pact5.SPV.crossChainYieldTo'); below the fork
--- the support is used as it is, so every block below the fork runs as before.
+-- chain, or, if it left no yield, nest defpacts that each may continue on this
+-- chain ('Chainweb.Pact5.SPV.crossChainYieldTo'); below the fork the support
+-- is used as it is, so every block below the fork runs as before.
 continuationSpv :: TxContext -> SPVSupport -> SPVSupport
 continuationSpv txCtx spv
   | guardCtx stoaAuditFix txCtx = requireCrossChainYield (_chainId txCtx) spv
