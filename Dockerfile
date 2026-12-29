@@ -305,7 +305,12 @@ EOF
 
 FROM chainweb-runtime AS chainweb-run-tests
 COPY --from=chainweb-build-tests /chainweb/artifacts/chainweb-tests .
-COPY --from=chainweb-build-tests /chainweb/test/pact test/pact
+# chainweb-tests reads these at run time, relative to the working directory:
+# the golden and Pact 4 reference files under test/golden, the source file
+# that Chainweb.Test.Stoa.ActivationProof reads, and the REPL scripts and
+# contracts under pact.
+COPY --from=chainweb-build-tests /chainweb/test/golden test/golden
+COPY --from=chainweb-build-tests /chainweb/src/Chainweb/Pact5/TransactionExec.hs src/Chainweb/Pact5/TransactionExec.hs
 COPY --from=chainweb-build-tests /chainweb/pact pact
 RUN <<EOF
     ulimit -n 10000
@@ -364,7 +369,9 @@ FROM chainweb-node AS chainweb-applications
 COPY --from=chainweb-build-bench /chainweb/artifacts/bench .
 COPY --from=chainweb-build-cwtool /chainweb/artifacts/ea .
 COPY --from=chainweb-build-tests /chainweb/artifacts/chainweb-tests .
-COPY --from=chainweb-build-tests /chainweb/test/pact test/pact
+# The files chainweb-tests reads at run time (see chainweb-run-tests).
+COPY --from=chainweb-build-tests /chainweb/test/golden test/golden
+COPY --from=chainweb-build-tests /chainweb/src/Chainweb/Pact5/TransactionExec.hs src/Chainweb/Pact5/TransactionExec.hs
 COPY --from=chainweb-build-tests /chainweb/pact pact
 
 # ############################################################################ #
