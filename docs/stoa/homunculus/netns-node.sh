@@ -112,8 +112,10 @@ cmd_start() {
     {
         echo "bin=$bin"; echo "db=$db"; echo "svc=$svc"; echo "p2p=$p2p"; echo "miner=$miner"
         echo "lvl=$lvl"; echo "rts=$rts"; echo "mem=$mem"
-        if (( ${#envs[@]} )); then printf 'envs=%q ' "${envs[@]}"; else printf 'envs='; fi; echo
-        if (( ${#extra[@]} )); then printf 'extra=%q ' "${extra[@]}"; else printf 'extra='; fi; echo
+        # ONE prefix, then every element shell-quoted (printf repeats its whole
+        # format per argument, so the prefix must not be part of it)
+        printf 'envs='; (( ${#envs[@]} )) && printf '%q ' "${envs[@]}"; echo
+        printf 'extra='; (( ${#extra[@]} )) && printf '%q ' "${extra[@]}"; echo
     } > "$STATE_ROOT/$name/args"
     echo "$ns" > "$STATE_ROOT/$name/netns"
     ns_ensure "$ns"
