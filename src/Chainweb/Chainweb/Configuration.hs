@@ -463,6 +463,8 @@ validateReadLaneConfig c = do
         throwError "readLane.maxWait (--read-lane-max-wait) must be a positive number of microseconds"
     unless (_readLaneRetryAfter c > 0) $
         throwError "readLane.retryAfter (--read-lane-retry-after) must be a positive number of seconds"
+    unless (_readLanePauseEvery c == 0 || _readLanePauseEvery c >= 50_000) $
+        throwError "readLane.pauseEvery (--read-lane-pause-every) must be 0 (never) or at least 50000 microseconds"
 
 validateServiceApiConfig :: ConfigValidation ServiceApiConfig []
 validateServiceApiConfig c =

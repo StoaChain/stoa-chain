@@ -17,6 +17,9 @@
 -- A rejection is the signal the HTTP layer turns into @429@ with
 -- @Retry-After@: the node gets louder under load instead of only slower.
 --
+-- The gate can also be paused ('pauseGate'): for a moment it gives out no
+-- resource, so that none is in use.
+--
 -- The gate knows nothing about Pact or SQLite, so that it can be tested on its
 -- own.
 --
@@ -27,16 +30,19 @@ module Chainweb.Pact.Service.ReadLane.Gate
 , gateQueueDepth
 , Rejection(..)
 , withGate
+, pauseGate
 , GateCounters(..)
 , readGateCounters
 , resetGateCounters
 , gateBusy
 , gateWaiting
+, gatePaused
 ) where
 
+import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM
 import Control.DeepSeq (NFData)
-import Control.Exception (mask, onException)
+import Control.Exception (bracket_, mask, onException)
 
 import Data.Aeson
 
@@ -56,6 +62,8 @@ data Gate r = Gate
         -- ^ maximum number of requests in the waiting room
     , _gateWaiting :: !(TVar Int)
         -- ^ number of requests in the waiting room
+    , _gateClosed :: !(TVar Bool)
+        -- ^ while 'True' no request is given a resource ('pauseGate')
     , _gateCounters :: !(TVar GateCounters)
     }
 
@@ -77,6 +85,10 @@ data GateCounters = GateCounters
     , _gcRejectedTimeout :: !Int
     , _gcPeakBusy :: !Int
     , _gcPeakWaiting :: !Int
+    , _gcPauses :: !Int
+        -- ^ pauses during which no resource was in use
+    , _gcPausesSkipped :: !Int
+        -- ^ pauses given up because resources stayed in use
     }
     deriving stock (Eq, Show, Generic)
     deriving anyclass NFData
@@ -88,10 +100,12 @@ instance ToJSON GateCounters where
         , "rejectedWaitTimeout" .= _gcRejectedTimeout c
         , "peakBusy" .= _gcPeakBusy c
         , "peakWaiting" .= _gcPeakWaiting c
+        , "pauses" .= _gcPauses c
+        , "pausesSkipped" .= _gcPausesSkipped c
         ]
 
 zeroCounters :: GateCounters
-zeroCounters = GateCounters 0 0 0 0 0
+zeroCounters = GateCounters 0 0 0 0 0 0 0
 
 -- | A gate over the given resources with a waiting room of the given depth.
 -- A negative depth is treated as 0 (no waiting room).
@@ -102,6 +116,7 @@ newGate rs depth = Gate
     <*> pure (length rs)
     <*> pure (max 0 depth)
     <*> newTVarIO 0
+    <*> newTVarIO False
     <*> newTVarIO zeroCounters
 
 gateSize :: Gate r -> Int
@@ -121,6 +136,11 @@ gateBusy g = do
 --
 gateWaiting :: Gate r -> IO Int
 gateWaiting = readTVarIO . _gateWaiting
+
+-- | Whether the gate is paused right now ('pauseGate').
+--
+gatePaused :: Gate r -> IO Bool
+gatePaused = readTVarIO . _gateClosed
 
 readGateCounters :: Gate r -> IO GateCounters
 readGateCounters = readTVarIO . _gateCounters
@@ -164,12 +184,19 @@ withGate g maxWait act = mask $ \restore -> do
                 Nothing -> return (Left GateTimeout)
                 Just r -> Right <$> run restore r
   where
-    enter = readTVar (_gateFree g) >>= \case
-        r : rest -> do
-            writeTVar (_gateFree g) rest
-            admitted (length rest)
-            return (Admitted r)
-        [] -> do
+    -- a free resource, unless the gate is paused
+    takeFree = readTVar (_gateClosed g) >>= \case
+        True -> return Nothing
+        False -> readTVar (_gateFree g) >>= \case
+            r : rest -> do
+                writeTVar (_gateFree g) rest
+                admitted (length rest)
+                return (Just r)
+            [] -> return Nothing
+
+    enter = takeFree >>= \case
+        Just r -> return (Admitted r)
+        Nothing -> do
             w <- readTVar (_gateWaiting g)
             if w >= _gateQueueDepth g
             then do
@@ -180,13 +207,11 @@ withGate g maxWait act = mask $ \restore -> do
                 modifyTVar' (_gateCounters g) $ \c -> c { _gcPeakWaiting = max (w + 1) (_gcPeakWaiting c) }
                 return Queued
 
-    waitFor deadline = readTVar (_gateFree g) >>= \case
-        r : rest -> do
-            writeTVar (_gateFree g) rest
+    waitFor deadline = takeFree >>= \case
+        Just r -> do
             modifyTVar' (_gateWaiting g) (subtract 1)
-            admitted (length rest)
             return (Just r)
-        [] -> readTVar deadline >>= \case
+        Nothing -> readTVar deadline >>= \case
             True -> do
                 modifyTVar' (_gateWaiting g) (subtract 1)
                 modifyTVar' (_gateCounters g) $ \c -> c { _gcRejectedTimeout = _gcRejectedTimeout c + 1 }
@@ -204,3 +229,30 @@ withGate g maxWait act = mask $ \restore -> do
         return x
 
     release r = atomically $ modifyTVar' (_gateFree g) (r :)
+
+-- | Pause the gate: stop giving out resources, wait at most @drainMax@
+-- microseconds until none is in use any more, keep it so for @gap@
+-- microseconds, then open the gate again. Requests that arrive meanwhile wait
+-- in the waiting room, as when every resource is busy. Returns whether no
+-- resource was in use during the pause; if some stayed in use for @drainMax@,
+-- the pause is given up and the gate opens at once.
+--
+pauseGate :: Gate r -> Int -> Int -> IO Bool
+pauseGate g drainMax gap = bracket_
+    (atomically $ writeTVar (_gateClosed g) True)
+    (atomically $ writeTVar (_gateClosed g) False) $ do
+        deadline <- registerDelay (max 1 drainMax)
+        drained <- atomically $ do
+            free <- length <$> readTVar (_gateFree g)
+            if free == _gateSize g
+            then return True
+            else readTVar deadline >>= \case
+                True -> return False
+                False -> retry
+        if drained
+        then do
+            threadDelay gap
+            atomically $ modifyTVar' (_gateCounters g) $ \c -> c { _gcPauses = _gcPauses c + 1 }
+        else
+            atomically $ modifyTVar' (_gateCounters g) $ \c -> c { _gcPausesSkipped = _gcPausesSkipped c + 1 }
+        return drained

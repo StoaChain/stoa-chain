@@ -27,6 +27,7 @@ module Chainweb.Pact.Service.ReadLane.Config
 , readLaneQueueDepth
 , readLaneMaxWait
 , readLaneRetryAfter
+, readLanePauseEvery
 , defaultReadLaneConfig
 , disabledReadLaneConfig
 , readLaneEnabled
@@ -64,13 +65,19 @@ data ReadLaneConfig = ReadLaneConfig
         -- it is answered with HTTP 429 and a @Retry-After@ header.
     , _readLaneRetryAfter :: !Seconds
         -- ^ The value of the @Retry-After@ header of a 429 from the read lane.
+    , _readLanePauseEvery :: !Micros
+        -- ^ How often the lane pauses: for a moment (10 ms) it starts no read
+        -- and lets the running ones finish. Without such moments a lane that
+        -- is busy all the time keeps every block commit's WAL checkpoint from
+        -- completing, and the chain's WAL file grows for as long as the load
+        -- lasts. 0: never pause.
     }
     deriving (Show, Eq, Ord, Generic)
 
 makeLenses ''ReadLaneConfig
 
 -- | The read lane as it ships: two readers per chain, up to 64 calls waiting
--- per chain for at most two seconds, @Retry-After: 1@.
+-- per chain for at most two seconds, @Retry-After: 1@, a pause every 250 ms.
 --
 -- These are node-policy values, not part of the wire contract.
 --
@@ -80,6 +87,7 @@ defaultReadLaneConfig = ReadLaneConfig
     , _readLaneQueueDepth = 64
     , _readLaneMaxWait = 2_000_000
     , _readLaneRetryAfter = 1
+    , _readLanePauseEvery = 250_000
     }
 
 -- | The read lane switched off: @/local@ is served by the Pact service worker
@@ -97,6 +105,7 @@ instance ToJSON ReadLaneConfig where
         , "queueDepth" .= _readLaneQueueDepth o
         , "maxWait" .= _readLaneMaxWait o
         , "retryAfter" .= _readLaneRetryAfter o
+        , "pauseEvery" .= _readLanePauseEvery o
         ]
 
 instance FromJSON (ReadLaneConfig -> ReadLaneConfig) where
@@ -105,6 +114,7 @@ instance FromJSON (ReadLaneConfig -> ReadLaneConfig) where
         <*< readLaneQueueDepth ..: "queueDepth" % o
         <*< readLaneMaxWait ..: "maxWait" % o
         <*< readLaneRetryAfter ..: "retryAfter" % o
+        <*< readLanePauseEvery ..: "pauseEvery" % o
 
 pReadLaneConfig :: MParser ReadLaneConfig
 pReadLaneConfig = id
@@ -124,3 +134,7 @@ pReadLaneConfig = id
         % long "read-lane-retry-after"
         <> help "Retry-After value in seconds of a 429 from the /local read lane"
         <> metavar "SECONDS"
+    <*< readLanePauseEvery .:: textOption
+        % long "read-lane-pause-every"
+        <> help "how often, in microseconds, the read lane pauses for 10 ms so that the block path's WAL checkpoints can complete under constant /local load (0: never)"
+        <> metavar "MICROSECONDS"

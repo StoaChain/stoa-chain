@@ -112,6 +112,7 @@ tests rdb = testGroup "Chainweb.Test.Pact5.ReadLaneTest"
     [ testGroup "gate"
         [ testCase "admits up to the pool, queues up to the depth, rejects beyond" gateAdmission
         , testCase "never loses a resource under cancellation" gateCancellation
+        , testCase "a pause gives out nothing, and is given up while a resource stays in use" gatePause
         ]
     , testGroup "read lane"
         [ testCase "opening the lane does not touch the database file" (openingTouchesNothing rdb)
@@ -121,6 +122,7 @@ tests rdb = testGroup "Chainweb.Test.Pact5.ReadLaneTest"
         , testCase "a saturated lane rejects with ReadLaneBusy and recovers" (saturation rdb)
         , testCase "block validation and production run while the lane is flooded" (blocksDuringFlood rdb)
         , testCase "workers 0 means no lane" (laneOff rdb)
+        , testCase "the lane pauses at its configured interval" (lanePauses rdb)
         ]
     , testGroup "service api 429"
         [ testCase "a saturated lane answers /local with 429 and Retry-After" (http429FromLane rdb)
@@ -189,6 +191,40 @@ gateCancellation = do
     replicateM_ 3 (putMVar letGo ())
     mapM_ wait hs
 
+-- | While the gate pauses no request gets a resource, also when one is free;
+-- they wait and are served when the pause ends. A pause during which a
+-- resource stays in use is given up after its drain limit.
+gatePause :: IO ()
+gatePause = do
+    gate <- newGate [1, 2 :: Int] 4
+    -- an idle gate: the pause drains at once and holds for its length
+    pausing <- async $ pauseGate gate 50_000 300_000
+    waitUntil "the gate paused" (gatePaused gate)
+    -- the request below has to wait for the end of the pause
+    t0 <- getCurrentTimeIntegral
+    r <- withGate gate 2_000_000 return
+    t1 <- getCurrentTimeIntegral
+    admittedOk r @? "a request during a pause is served after the pause"
+    wait pausing >>= (@?= True)
+    let Micros waited = timeSpanToMicros (diff t1 (t0 :: Time Micros))
+    assertBool ("the request waited for the pause (" <> show waited <> "us)") (waited >= 100_000)
+    -- a resource in use for longer than the drain limit: the pause is given up
+    holding <- newEmptyMVar
+    letGo <- newEmptyMVar
+    holder <- async $ withGate gate 2_000_000 $ \_ -> putMVar holding () >> takeMVar letGo
+    takeMVar holding
+    pauseGate gate 20_000 1_000_000 >>= (@?= False)
+    -- and the gate is open again: the other resource is given out at once
+    withGate gate 1_000 return >>= \r2 -> admittedOk r2 @? "the gate opens again after a given-up pause"
+    putMVar letGo ()
+    _ <- wait holder
+    c <- readGateCounters gate
+    _gcPauses c @?= 1
+    _gcPausesSkipped c @?= 1
+    gatePaused gate >>= (@?= False)
+  where
+    admittedOk = either (const False) (const True)
+
 -- -------------------------------------------------------------------------- --
 -- Fixture: one chain, its Pact state in a SQLite file, the read lane on it
 
@@ -212,11 +248,14 @@ chain = unsafeChainId 0
 v :: ChainwebVersion
 v = pact5InstantCpmTestVersion singletonChainGraph
 
+-- | A lane for the tests, without its periodic pauses (they would make the
+-- admission tests timing-dependent); 'gatePause' tests the pauses themselves.
 laneConfig :: Natural -> Natural -> Micros -> ReadLaneConfig
 laneConfig workers depth maxWait = defaultReadLaneConfig
     { _readLaneWorkers = workers
     , _readLaneQueueDepth = depth
     , _readLaneMaxWait = maxWait
+    , _readLanePauseEvery = 0
     }
 
 mkFixture :: ReadLaneConfig -> RocksDb -> ResourceT IO Fixture
@@ -584,6 +623,28 @@ laneOff rdb = runResourceT $ do
         b <- runLocal (_fxLaneService fx) call
         a @?= b
 
+-- | With a pause every 50 ms, an idle lane pauses (drained at once) about
+-- twenty times in 1.5 s; /local keeps being served meanwhile.
+lanePauses :: RocksDb -> IO ()
+lanePauses rdb = runResourceT $ do
+    fx <- mkFixture ((laneConfig 2 16 2_000_000) { _readLanePauseEvery = 50_000 }) rdb
+    liftIO $ do
+        let lane = theLane fx
+        c0 <- _readLaneStatsCounters <$> readLaneStats lane
+        cmd <- buildCwCmdNoParse v ((defaultCmd chain) { _cbRPC = mkExec' "(+ 1 2)" })
+        let call = LocalCall Nothing Nothing Nothing cmd
+        expected <- runLocal (_fxQueueService fx) call
+        t0 <- getCurrentTimeIntegral
+        let loop = do
+                runLocal (_fxLaneService fx) call >>= (@?= expected)
+                t <- getCurrentTimeIntegral
+                let Micros e = timeSpanToMicros (diff t (t0 :: Time Micros))
+                when (e < 1_500_000) $ threadDelay 20_000 >> loop
+        loop
+        c1 <- _readLaneStatsCounters <$> readLaneStats lane
+        let pauses = _gcPauses c1 + _gcPausesSkipped c1 - _gcPauses c0 - _gcPausesSkipped c0
+        assertBool ("the lane paused " <> show pauses <> " times in 1.5 s") (pauses >= 15)
+
 -- -------------------------------------------------------------------------- --
 -- Service API 429
 
@@ -677,7 +738,8 @@ configTests = do
     _readLaneWorkers disabledReadLaneConfig @?= 0
     _pactReadLane testPactServiceConfig @?= disabledReadLaneConfig
     -- JSON: every field round-trips; an absent field keeps its default
-    let rlc = ReadLaneConfig 5 7 123_456 4
+    _readLanePauseEvery defaultReadLaneConfig @?= 250_000
+    let rlc = ReadLaneConfig 5 7 123_456 4 77_000
         update :: A.Value -> Maybe ReadLaneConfig
         update j = AT.parseMaybe A.parseJSON j <*> pure defaultReadLaneConfig
     update (A.toJSON rlc) @?= Just rlc
@@ -707,11 +769,15 @@ loadTest rdb = lookupEnv "CHAINWEB_READLANE_LOAD" >>= \case
         flip finally (setNumCapabilities caps0) $ do
             Text.putStrLn $ T.pack $ printf
                 "\nread lane load test: %d capabilities, %d blocks per run, %d flood threads" caps blocks flooders
-            baseline <- loadRun rdb "no /local" disabledReadLaneConfig 0 blocks
-            onQueue <- loadRun rdb "flood on the Pact service worker (3.2.1)" disabledReadLaneConfig flooders blocks
-            onLane <- loadRun rdb "flood on the read lane (2 readers)" (laneConfig 2 64 2_000_000) flooders blocks
-            onLane4 <- loadRun rdb "flood on the read lane (4 readers)" (laneConfig 4 64 2_000_000) flooders blocks
-            forM_ [baseline, onQueue, onLane, onLane4] (Text.putStrLn . T.pack)
+            let paused rlc = rlc { _readLanePauseEvery = _readLanePauseEvery defaultReadLaneConfig }
+            results <- sequence
+                [ loadRun rdb "no /local" disabledReadLaneConfig 0 blocks
+                , loadRun rdb "flood on the Pact service worker (3.2.1)" disabledReadLaneConfig flooders blocks
+                , loadRun rdb "flood on the read lane, 2 readers, no pauses" (laneConfig 2 64 2_000_000) flooders blocks
+                , loadRun rdb "flood on the read lane, 2 readers (default)" (paused $ laneConfig 2 64 2_000_000) flooders blocks
+                , loadRun rdb "flood on the read lane, 4 readers" (paused $ laneConfig 4 64 2_000_000) flooders blocks
+                ]
+            forM_ results (Text.putStrLn . T.pack)
 
 loadRun :: RocksDb -> String -> ReadLaneConfig -> Int -> Int -> IO String
 loadRun rdb label rlc flooders blocks = runResourceT $ do

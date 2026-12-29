@@ -50,6 +50,9 @@
 -- finds the queue full, or waits too long, fails with 'ReadLaneBusy', which
 -- the Service API answers with HTTP 429 and a @Retry-After@ header
 -- ("Chainweb.RestAPI.Backpressure"), instead of the node only getting slower.
+-- Every 'readLanePauseEvery' the lane pauses for a moment with no read
+-- running, so that constant @/local@ load cannot keep the block path's WAL
+-- checkpoints from completing (see 'withReadLane').
 --
 -- With 'readLaneWorkers' 0 there is no lane and @/local@ is served by the Pact
 -- service worker, as in Chainweb 3.2.1.
@@ -86,7 +89,7 @@ import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.DeepSeq (NFData)
 import Control.Exception.Safe
-import Control.Monad (unless)
+import Control.Monad (forever, unless, void)
 
 import Data.Aeson (ToJSON(..), object, (.=))
 import Data.IORef
@@ -242,7 +245,9 @@ withReadLane logger v cid bhdb pdb dbFile config inner
             logg Info $ "read lane on: " <> sshow (length readers) <> " read-only readers"
                 <> ", queue depth " <> sshow (gateQueueDepth gate)
                 <> ", max wait " <> sshow (_readLaneMaxWait rlc) <> "us"
+                <> ", pause every " <> sshow (_readLanePauseEvery rlc) <> "us"
             withAsync (runReadLaneMonitor laneLogger gate) $ \_ ->
+                withAsync (runPauses gate) $ \_ ->
                 inner $ Just ReadLane
                     { _readLaneChainId = cid
                     , _readLaneConfig = rlc
@@ -287,6 +292,23 @@ withReadLane logger v cid bhdb pdb dbFile config inner
 
     closeReader :: Reader logger tbl -> IO ()
     closeReader = closeReadOnlySQLiteConnection . _readerConn
+
+    -- The block path's connection checkpoints the WAL right after each commit.
+    -- The checkpoint cannot copy a commit's pages into the database while a
+    -- read that began before that commit is still running, and the WAL can
+    -- start over only once every page was copied. A lane that is busy all the
+    -- time would thus keep the WAL file growing by one commit per block for as
+    -- long as the load lasts. A regular pause, in which no read runs, lets a
+    -- commit that falls into it be checkpointed completely; the WAL then
+    -- starts over at the following commit.
+    runPauses :: Gate (Reader logger tbl) -> IO ()
+    runPauses gate
+        | every <= 0 = return ()
+        | otherwise = forever $
+            (approximateThreadDelay every >> void (pauseGate gate pauseDrainMax pauseLength))
+                `catchAllSynchronous` \e -> logg Error $ "read lane pause failed: " <> sshow e
+      where
+        every = int (_readLanePauseEvery rlc)
 
     laneLocal :: Gate (Reader logger tbl) -> (Reader logger tbl -> IO Bool) -> LocalFn -> LocalFn
     laneLocal gate ready fallback preflight sigVerify rdepth tx =
@@ -344,6 +366,13 @@ withReadLane logger v cid bhdb pdb dbFile config inner
         <$> gateBusy gate
         <*> gateWaiting gate
         <*> readGateCounters gate
+
+-- | How long a pause of the lane keeps it idle, and how long it waits at most
+-- for the running reads to finish before it gives the pause up (microseconds).
+--
+pauseLength, pauseDrainMax :: Int
+pauseLength = 10_000
+pauseDrainMax = 10_000
 
 -- -------------------------------------------------------------------------- --
 -- Telemetry
