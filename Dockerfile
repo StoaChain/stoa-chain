@@ -309,12 +309,14 @@ COPY --from=chainweb-build-tests /chainweb/artifacts/chainweb-tests .
 # the golden and Pact 4 reference files under test/golden, the source file
 # that Chainweb.Test.Stoa.ActivationProof reads, and the REPL scripts and
 # contracts under pact.
+# --no-create: a golden file that is missing fails its test instead of
+# being written.
 COPY --from=chainweb-build-tests /chainweb/test/golden test/golden
 COPY --from=chainweb-build-tests /chainweb/src/Chainweb/Pact5/TransactionExec.hs src/Chainweb/Pact5/TransactionExec.hs
 COPY --from=chainweb-build-tests /chainweb/pact pact
 RUN <<EOF
     ulimit -n 10000
-    ./chainweb-tests --hide-successes --results-json test-results.json -p '!/chainweb216Test/'
+    ./chainweb-tests --hide-successes --no-create --results-json test-results.json
 EOF
 
 # ############################################################################ #

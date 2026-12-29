@@ -23,34 +23,12 @@ extra-source-files:
     README.md
     LICENSE
 
-    -- sender information
-
-    pact/genesis/devnet/keys.yaml
-
     -- miner rewards
 
     rewards/miner_rewards.csv
 
-    -- pact test data
+    -- test data
 
-    pact/coin-contract/*.repl
-    pact/coin-contract/*.pact
-    pact/coin-contract/*.yaml
-    pact/coin-contract/v1/*.repl
-    pact/coin-contract/v1/*.pact
-    pact/coin-contract/v1/*.yaml
-    pact/coin-contract/v2/*.repl
-    pact/coin-contract/v2/*.pact
-    pact/coin-contract/v2/*.yaml
-    pact/coin-contract/v3/*.repl
-    pact/coin-contract/v3/*.pact
-    pact/coin-contract/v3/*.yaml
-    pact/coin-contract/v4/*.repl
-    pact/coin-contract/v4/*.pact
-    pact/coin-contract/v4/*.yaml
-    pact/coin-contract/v5/*.repl
-    pact/coin-contract/v5/*.pact
-    pact/coin-contract/v5/*.yaml
     test/golden/*.txt
 
     -- c sources
