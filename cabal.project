@@ -180,8 +180,9 @@ allow-newer: *:transformers
 -- verifier value layer (Chainweb.VerifierPlugin.Legacy.Values) needs it.
 allow-newer: trifecta:*
 
--- wai-middleware-validation dependencies
-
+-- These were added for wai-middleware-validation, which is no longer a
+-- dependency. Remove them once a build with the release freeze shows that
+-- nothing else needs them.
 allow-newer: these:*
 allow-newer: regex-base:*
 allow-newer: regex-tdfa:*
