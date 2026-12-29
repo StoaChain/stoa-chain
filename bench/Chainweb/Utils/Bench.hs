@@ -15,7 +15,6 @@ module Chainweb.Utils.Bench
   ) where
 
 import Chainweb.Logger
-import Pact.Core.Errors
 import Chainweb.Test.Cut.TestBlockDb (TestBlockDb)
 import Chainweb.Test.Pact5.Utils (getTestLogLevel)
 import Chainweb.Test.Utils ()
@@ -63,9 +62,3 @@ instance NFData (MempoolBackend a) where
 
 instance NFData PactQueue where
     rnf !_ = ()
-
-instance NFData LegacyPactErrorType where
-    rnf !_ = ()
-
-instance NFData LegacyPactError where
-    rnf (LegacyPactError a b c d) = rnf a `seq` rnf b `seq` rnf c `seq` rnf d

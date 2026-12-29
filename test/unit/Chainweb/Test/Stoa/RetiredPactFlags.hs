@@ -12,7 +12,8 @@
 -- transaction ran with the flags that turned the Pact 5.1, 5.2-5.3 and 5.4
 -- behaviour off. On stoa all three forks are at genesis, so each guard holds
 -- at every height of every chain, and no stoa block ever ran with one of those
--- flags. The guards stay: other code still reads them.
+-- flags (the engine no longer has them). The guards stay: other code still
+-- reads them.
 --
 module Chainweb.Test.Stoa.RetiredPactFlags
 ( tests
@@ -21,20 +22,16 @@ module Chainweb.Test.Stoa.RetiredPactFlags
 import Control.Lens
 import Control.Monad (forM_)
 import Data.Foldable (toList)
-import Data.Set qualified as Set
 
 import Chainweb.BlockHeader (ParentHeader(..), genesisBlockHeader)
 import Chainweb.BlockHeader.Internal (blockHeight)
 import Chainweb.BlockHeight
 import Chainweb.ForkState (ForkNumber(..))
 import Chainweb.Miner.Pact (noMiner)
-import Chainweb.Pact5.TransactionExec (ExecSite(..), execSiteFlags)
 import Chainweb.Pact5.Types (TxContext(..), ctxParentForkNumber, guardCtx)
 import Chainweb.Version
 import Chainweb.Version.Guards (chainweb228Pact, chainweb230Pact, chainweb231Pact)
 import Chainweb.Version.Stoa (stoa)
-
-import Pact.Core.Environment (ExecutionFlag(..))
 
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -53,11 +50,6 @@ tests = testGroup "Stoa: the Pact 5.1-5.4 flag guards are constant"
             let ctx = ctxAt stoa cid h
             assertEqual (show (cid, h) <> ": parent fork number") (ForkNumber 0) (ctxParentForkNumber ctx)
             assertBool (name <> " " <> show (cid, h)) (guardCtx g ctx)
-
-    , testCase "no evaluation site sets a Pact 5.1-5.4 disable flag" $
-        forM_ [minBound .. maxBound :: ExecSite] $ \site -> forM_ stoaChains $ \cid -> forM_ txHeights $ \h ->
-            assertBool (show (site, cid, h))
-                (Set.disjoint retiredFlags (execSiteFlags site (ctxAt stoa cid h)))
     ]
 
 guards :: [(String, ChainwebVersion -> ChainId -> BlockHeight -> Bool)]
@@ -65,13 +57,6 @@ guards =
     [ ("chainweb228Pact", chainweb228Pact)
     , ("chainweb230Pact", chainweb230Pact)
     , ("chainweb231Pact", chainweb231Pact)
-    ]
-
--- | The flags those guards set below their forks.
-retiredFlags :: Set.Set ExecutionFlag
-retiredFlags = Set.fromList
-    [ FlagDisablePact51, FlagDisablePact52, FlagDisablePact53, FlagDisablePact54
-    , FlagDisableReentrancyCheck
     ]
 
 heights :: [BlockHeight]

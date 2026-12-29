@@ -1005,10 +1005,7 @@ execSiteFlags site txCtx = siteFlags site
       , FlagAllowReadInLocal
       , FlagRequireKeysetNs
       ]
-      [ guardDisablePact51Flags
-      , guardDisablePact52And53Flags
-      , guardDisablePact54Flags
-      , guardDisablePact54FixFlags
+      [ guardDisablePact54FixFlags
       ]
     ExecCmd -> aggregateFlags txCtx
       [ FlagDisableRuntimeRTC
@@ -1016,21 +1013,18 @@ execSiteFlags site txCtx = siteFlags site
       , FlagEnforceKeyFormats
       , FlagRequireKeysetNs
       ]
-      [ guardDisablePact51Flags
-      , guardDisablePact52And53Flags
-      , guardDisablePact54Flags
-      , guardDisablePact54FixFlags
+      [ guardDisablePact54FixFlags
       ]
     ExecCoinbase ->
-      aggregateFlags txCtx [FlagDisableRuntimeRTC] [guardDisablePact52And53Flags]
+      Set.singleton FlagDisableRuntimeRTC
     ExecGenesis ->
-      aggregateFlags txCtx [FlagDisableRuntimeRTC] [guardDisablePact52And53Flags, guardDisablePact54Flags]
+      Set.singleton FlagDisableRuntimeRTC
     ExecUpgrade ->
-      Set.unions [Set.singleton FlagDisableRuntimeRTC, guardDisablePact52And53Flags txCtx]
+      Set.singleton FlagDisableRuntimeRTC
     ExecBuyGas ->
-      Set.unions [Set.singleton FlagDisableRuntimeRTC, guardDisablePact52And53Flags txCtx]
+      Set.singleton FlagDisableRuntimeRTC
     ExecRedeemGas ->
-      Set.unions [Set.singleton FlagDisableRuntimeRTC, guardDisablePact52And53Flags txCtx]
+      Set.singleton FlagDisableRuntimeRTC
 
 -- | 'FlagDisableStoaYieldFix' below 'StoaAuditFix' (the engine's pre-fork
 -- behaviour); absent at and after it.
@@ -1045,21 +1039,6 @@ guardDisableStoaRowGasFixFlags :: TxContext -> Set ExecutionFlag
 guardDisableStoaRowGasFixFlags txCtx
   | guardCtx stoaAuditFix txCtx = Set.empty
   | otherwise = Set.singleton FlagDisableStoaRowGasFix
-
-guardDisablePact51Flags :: TxContext -> Set ExecutionFlag
-guardDisablePact51Flags txCtx
-  | guardCtx chainweb228Pact txCtx = Set.empty
-  | otherwise = Set.singleton FlagDisablePact51
-
-guardDisablePact52And53Flags :: TxContext -> Set ExecutionFlag
-guardDisablePact52And53Flags txCtx
-  | guardCtx chainweb230Pact txCtx = Set.empty
-  | otherwise = Set.fromList [FlagDisablePact52, FlagDisablePact53, FlagDisableReentrancyCheck]
-
-guardDisablePact54Flags :: TxContext -> Set ExecutionFlag
-guardDisablePact54Flags txCtx
-  | guardCtx chainweb231Pact txCtx = Set.empty
-  | otherwise = Set.singleton FlagDisablePact54
 
 guardDisablePact54FixFlags :: TxContext -> Set ExecutionFlag
 guardDisablePact54FixFlags txCtx
