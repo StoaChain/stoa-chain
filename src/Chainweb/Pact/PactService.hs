@@ -331,10 +331,10 @@ serviceRequests memPoolAccess reqQ = go
         case msg of
             CloseMsg ->
                 tryOne "execClose" statusRef $ return ()
-            LocalMsg (LocalReq localRequest preflight sigVerify rewindDepth) -> do
+            LocalMsg (LocalReq localRequest preflight sigVerify readAt) -> do
                 trace logFn "Chainweb.Pact.PactService.execLocal" () 0 $
                     tryOne "execLocal" statusRef $
-                        execLocal localRequest preflight sigVerify rewindDepth
+                        execLocal localRequest preflight sigVerify readAt
                 go
             NewBlockMsg NewBlockReq {..} -> do
                 trace logFn "Chainweb.Pact.PactService.execNewBlock"
@@ -703,10 +703,10 @@ execLocal
     -- ^ preflight flag
     -> Maybe LocalSignatureVerification
     -- ^ turn off signature verification checks?
-    -> Maybe RewindDepth
-    -- ^ rewind depth
+    -> LocalReadAt
+    -- ^ where to read: rewind depth, height, batch anchor
     -> PactServiceM logger tbl LocalResult
-execLocal cwtx preflight sigVerify rdepth = pactLabel "execLocal" $ do
+execLocal cwtx preflight sigVerify readAt = pactLabel "execLocal" $ do
 
     e@PactServiceEnv{..} <- ask
 
@@ -719,7 +719,7 @@ execLocal cwtx preflight sigVerify rdepth = pactLabel "execLocal" $ do
     -- when no depth is defined, treat
     -- withCheckpointerRewind as readFrom
     -- (i.e. setting rewind to 0).
-    let rewindDepth = maybe 0 _rewindDepth rdepth
+    let rewindDepth = maybe 0 _rewindDepth (_localReadDepth readAt)
 
     let timeoutLimit
             | _psEnableLocalTimeout = Just (2 * 1_000_000)
@@ -836,8 +836,34 @@ execLocal cwtx preflight sigVerify rdepth = pactLabel "execLocal" $ do
                         gasConsumed <- liftIO $ Pact5.readGasConsumed cmd5 gasEnv
                         pure $ localResultLegacy gasConsumed (hashPact5TxLogs cr)
 
-    let doLocal = Checkpointer.readFromNthParent (fromIntegral rewindDepth)
-            $ SomeBlockM localPact5
+    -- the call notes the block it reads at in its batch's anchor, if it has
+    -- one, before it runs its command
+    let readLocal = SomeBlockM $ do
+            forM_ (_localReadAnchor readAt) $ \anchor -> do
+                ph <- view psParentHeader
+                liftIO $ setLocalAnchorBlock anchor ph
+            localPact5
+
+    anchored <- liftIO $ join <$> traverse localAnchorBlock (_localReadAnchor readAt)
+
+    let doLocal = case (anchored, _localReadHeight readAt) of
+            -- a later call of a batch: the block that its first call read at
+            (Just ph, _) -> Checkpointer.readFrom (Just ph) readLocal <&> \case
+                Historical r -> r
+                NoHistory -> review _MetadataValidationFailure $ pure $
+                    "the block that this batch reads at, at height "
+                    <> sshow (view blockHeight (_parentHeader ph))
+                    <> ", is no longer on the chain; run the batch again"
+            (Nothing, Just height) -> Checkpointer.readFromHeight height readLocal <&> \case
+                Right r -> r
+                Left (lowest, latest)
+                    | height > latest -> review _MetadataValidationFailure $ pure $
+                        "this chain has no block at height " <> sshow height
+                        <> " yet: its latest block is at height " <> sshow latest
+                    | otherwise -> review _MetadataValidationFailure $ pure $
+                        "this chain has no block at height " <> sshow height
+                        <> ": its first block is at height " <> sshow lowest
+            (Nothing, Nothing) -> Checkpointer.readFromNthParent (fromIntegral rewindDepth) readLocal
 
     case timeoutLimit of
         Nothing -> doLocal

@@ -81,6 +81,12 @@ module Chainweb.Pact.Types
   , SubmittedRequestMsg(..)
   , ValidateBlockReq(..)
   , RewindDepth(..)
+  , LocalReadAt(..)
+  , localReadAtDepth
+  , LocalAnchor
+  , newLocalAnchor
+  , localAnchorBlock
+  , setLocalAnchorBlock
   , LocalResult(..)
   , _MetadataValidationFailure
   , _LocalResultWithWarns
@@ -755,6 +761,49 @@ newtype RewindDepth = RewindDepth { _rewindDepth :: Word64 }
   deriving (Eq, Ord)
   deriving newtype (Show, FromJSON, ToJSON, Enum, Bounded)
 
+-- | Where a @/local@ call reads: the state after a block of the chain, in
+-- which its command runs as in the block after that one.
+--
+data LocalReadAt = LocalReadAt
+    { _localReadDepth :: !(Maybe RewindDepth)
+        -- ^ that many blocks below the chain's latest block; none: the latest
+        -- block (@?rewindDepth=@)
+    , _localReadHeight :: !(Maybe BlockHeight)
+        -- ^ the block at this height below the chain's latest block
+        -- (@?height=@); it takes precedence over the depth
+    , _localReadAnchor :: !(Maybe LocalAnchor)
+        -- ^ shared by the calls of one @/local/batch@, so that they all read
+        -- at the same block
+    }
+
+-- | Read where the depth says, as before @?height=@ and @/local/batch@.
+--
+localReadAtDepth :: Maybe RewindDepth -> LocalReadAt
+localReadAtDepth d = LocalReadAt d Nothing Nothing
+
+-- | One block for several @/local@ calls (the calls of one @/local/batch@):
+-- the first call that reads finds the block as its depth or height says, and
+-- notes it here; every later call reads at that same block, also if the
+-- chain has grown meanwhile. If that block has left the chain (a reorg), a
+-- later call does not read elsewhere: it fails.
+--
+newtype LocalAnchor = LocalAnchor (IORef (Maybe ParentHeader))
+
+newLocalAnchor :: IO LocalAnchor
+newLocalAnchor = LocalAnchor <$> newIORef Nothing
+
+-- | The block an anchor holds, if a call has read with it yet.
+--
+localAnchorBlock :: LocalAnchor -> IO (Maybe ParentHeader)
+localAnchorBlock (LocalAnchor ref) = readIORef ref
+
+-- | Note the block a call reads at, unless the anchor holds one already.
+--
+setLocalAnchorBlock :: LocalAnchor -> ParentHeader -> IO ()
+setLocalAnchorBlock (LocalAnchor ref) ph = atomicModifyIORef' ref $ \case
+    Nothing -> (Just ph, ())
+    held -> (held, ())
+
 newtype ConfirmationDepth = ConfirmationDepth { _confirmationDepth :: Word64 }
   deriving (Eq, Ord)
   deriving newtype (Show, FromJSON, ToJSON, Enum, Bounded)
@@ -1033,7 +1082,7 @@ data LocalReq = LocalReq
     { _localRequest :: !Pact5.UnparsedTransaction
     , _localPreflight :: !(Maybe LocalPreflightSimulation)
     , _localSigVerification :: !(Maybe LocalSignatureVerification)
-    , _localRewindDepth :: !(Maybe RewindDepth)
+    , _localReadAt :: !LocalReadAt
     }
 instance Show LocalReq where show LocalReq{..} = show _localRequest
 

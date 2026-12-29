@@ -19,6 +19,7 @@ module Chainweb.Pact.Service.BlockValidation
 , newBlock
 , continueBlock
 , local
+, localAt
 , lookupPactTxs
 , pactPreInsertCheck
 , pactBlockTxHistory
@@ -83,12 +84,23 @@ local
     -> Pact5.UnparsedTransaction
     -> PactQueue
     -> IO LocalResult
-local preflight sigVerify rd ct reqQ = do
+local preflight sigVerify rd = localAt preflight sigVerify (localReadAtDepth rd)
+
+-- | 'local' that reads where the 'LocalReadAt' says.
+--
+localAt
+    :: Maybe LocalPreflightSimulation
+    -> Maybe LocalSignatureVerification
+    -> LocalReadAt
+    -> Pact5.UnparsedTransaction
+    -> PactQueue
+    -> IO LocalResult
+localAt preflight sigVerify readAt ct reqQ = do
     let !msg = LocalMsg LocalReq
           { _localRequest = ct
           , _localPreflight = preflight
           , _localSigVerification = sigVerify
-          , _localRewindDepth = rd
+          , _localReadAt = readAt
           }
     submitRequestAndWait reqQ msg
 

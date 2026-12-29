@@ -30,6 +30,7 @@
 module Chainweb.Pact.PactService.Checkpointer
     ( readFromLatest
     , readFromNthParent
+    , readFromHeight
     , readFrom
     , restoreAndSave
     , findLatestValidBlockHeader'
@@ -179,6 +180,45 @@ readFromNthParent n doRead = go 0
                     go (retryCount + 1)
                 | otherwise -> internalError "readFromNthParent: failed after 10 retries"
             Historical r -> return r
+
+-- | Read-only rewind to the block at the given height below the latest block,
+-- as 'readFromNthParent' rewinds to the block at a depth below it. If the
+-- chain has no block at that height (above the latest block, or below the
+-- genesis block), the result is 'Left' with the heights of the genesis block
+-- and of the latest block, and nothing is read.
+--
+readFromHeight
+    :: forall logger tbl a
+    . Logger logger
+    => BlockHeight
+    -> SomeBlockM logger tbl a
+    -> PactServiceM logger tbl (Either (BlockHeight, BlockHeight) a)
+readFromHeight height doRead = go 0
+    where
+    go :: Int -> PactServiceM logger tbl (Either (BlockHeight, BlockHeight) a)
+    go retryCount = do
+        bhdb <- view psBlockHeaderDb
+        ParentHeader latest <- findLatestValidBlockHeader
+        v <- view chainwebVersion
+        cid <- view chainId
+        let lowest = genesisHeight v cid
+            latestHeight = view blockHeight latest
+        if height < lowest || height > latestHeight
+        then return (Left (lowest, latestHeight))
+        else do
+            target <- liftIO $
+                seekAncestor bhdb latest (fromIntegral height) >>= \case
+                    Nothing -> internalError
+                        $ "readFromHeight: Failed to lookup the ancestor at height " <> sshow height
+                        <> " of block " <> sshow latest
+                    Just header -> return $ ParentHeader header
+            readFrom (Just target) doRead >>= \case
+                -- as in 'readFromNthParent': the block may have left the
+                -- chain since the latest block was looked up
+                NoHistory
+                    | retryCount < 10 -> go (retryCount + 1)
+                    | otherwise -> internalError "readFromHeight: failed after 10 retries"
+                Historical r -> return (Right r)
 
 -- read-only rewind to a target block.
 -- if that target block is missing, return Nothing.

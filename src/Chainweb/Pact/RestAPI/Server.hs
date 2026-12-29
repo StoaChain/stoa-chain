@@ -420,16 +420,18 @@ localHandler
       -- ^ No sig verification flag
     -> Maybe RewindDepth
       -- ^ Rewind depth
+    -> Maybe BlockHeight
+      -- ^ Height; it takes precedence over the rewind depth
     -> Command Text
     -> Handler LocalResult
-localHandler logger pact preflight sigVerify rewindDepth cmd = do
+localHandler logger pact preflight sigVerify rewindDepth height cmd = do
     liftIO $ logg Info $ PactCmdLogLocal cmd
     cmd' <- case validateLocalCommand sigVerify cmd of
       Right c -> return c
       Left err ->
         throwError $ setErrText ("Validation failed: " <> T.pack err) err400
 
-    r <- liftIO $ try $ _pactLocal pact preflight sigVerify rewindDepth cmd'
+    r <- liftIO $ try $ _pactLocal pact preflight sigVerify (LocalReadAt rewindDepth height Nothing) cmd'
     case r of
       Left (err :: PactException)  -> throwError $ setErrText
         ("Execution failed: " <> T.pack (show err)) err400
@@ -516,6 +518,10 @@ refuseNegativeGas payload = case Aeson.decodeStrict' (encodeUtf8 payload) of
 -- chain's @\/local@ path ('_pactLocal'), so the read lane admits it as any
 -- @\/local@; if the lane is saturated, the batch is answered with 429.
 --
+-- All commands of a batch read at the same block ('LocalAnchor'): the block
+-- that @?height=@, or else @?rewindDepth=@, gives when the first of them runs,
+-- also if the chain grows while the batch runs.
+--
 localBatchHandler
     :: Logger logger
     => logger
@@ -525,9 +531,10 @@ localBatchHandler
     -> Maybe LocalPreflightSimulation
     -> Maybe LocalSignatureVerification
     -> Maybe RewindDepth
+    -> Maybe BlockHeight
     -> SubmitBatch
     -> Handler LocalBatchResult
-localBatchHandler logger pact gasBudget preflight sigVerify rewindDepth (SubmitBatch cmds) = do
+localBatchHandler logger pact gasBudget preflight sigVerify rewindDepth height (SubmitBatch cmds) = do
     liftIO $ logg Info $ PactCmdLogLocalBatch cmds
     let checked = validateLocalCommand sigVerify <$> NEL.toList cmds
         summed = sum [ declaredGasLimit tx | Right tx <- checked ]
@@ -535,12 +542,13 @@ localBatchHandler logger pact gasBudget preflight sigVerify rewindDepth (SubmitB
         { errBody = batchGasExceededBody (BatchGasExceeded summed gasBudget)
         , errHeaders = [("Content-Type", "application/json;charset=utf-8")]
         }
-    LocalBatchResult <$> liftIO (mapM runOne checked)
+    anchor <- liftIO newLocalAnchor
+    LocalBatchResult <$> liftIO (mapM (runOne (LocalReadAt rewindDepth height (Just anchor))) checked)
   where
     logg = logFunctionJson (setComponent "local-handler" logger)
 
-    runOne (Left err) = return $ MetadataValidationFailure (pure ("Validation failed: " <> T.pack err))
-    runOne (Right tx) = try (_pactLocal pact preflight sigVerify rewindDepth tx) <&> \case
+    runOne _ (Left err) = return $ MetadataValidationFailure (pure ("Validation failed: " <> T.pack err))
+    runOne readAt (Right tx) = try (_pactLocal pact preflight sigVerify readAt tx) <&> \case
         Left (err :: PactException) -> MetadataValidationFailure (pure ("Execution failed: " <> T.pack (show err)))
         Right lr -> lr
 

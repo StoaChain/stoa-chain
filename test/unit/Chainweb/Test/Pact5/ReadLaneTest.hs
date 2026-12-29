@@ -72,6 +72,7 @@ import Pact.Core.PactValue
 import Pact.JSON.Encode qualified as J
 
 import Chainweb.BlockHeader
+import Chainweb.BlockHeight (BlockHeight)
 import Chainweb.ChainId
 import Chainweb.Chainweb (validatingMempoolConfig)
 import Chainweb.Chainweb.Configuration
@@ -154,6 +155,14 @@ tests rdb = testGroup "Chainweb.Test.Pact5.ReadLaneTest"
         [ testCase "a read longer than maxRunTime is stopped, answered as timed out, and frees its reader" (runLimitCut rdb)
         , testCase "a read that turns a big number into a string is stopped at the limit" (runLimitBigNumber rdb)
         , testCase "while a long read runs the WAL cannot be checkpointed; once it is stopped, it can" (runLimitWal rdb)
+        ]
+    , testGroup "local height"
+        [ testCase "?height= reads at the block of that height, as the rewind depth to it does, and wins over the depth" (heightRead rdb)
+        , testCase "a height the chain has no block at is answered with 400, in a batch as each command's result" (heightOutOfRange rdb)
+        , testCase "calls that share an anchor read at one block, also after the chain grew" (anchorHolds rdb)
+        , testCase "all commands of a batch read at one block, also while the chain grows" (batchOneBlock rdb)
+        , testCase "a batch at ?height= reads every command at the block of that height" (batchAtHeight rdb)
+        , testCase "a command whose batch's block has left the chain fails, and reads nowhere else" (anchorGone rdb)
         ]
     , testCase "load: block latency under a /local flood (set CHAINWEB_READLANE_LOAD=1 to run)" (loadTest rdb)
     , testCase "load: a /local flood on every chain, with node read budgets (set CHAINWEB_READLANE_ALLCHAIN=1 to run)" (allChainLoad rdb)
@@ -553,7 +562,7 @@ data LocalCall = LocalCall
     Pact5.UnparsedTransaction
 
 runLocal :: PactExecutionService -> LocalCall -> IO Text
-runLocal pes (LocalCall pf sv rd tx) = J.encodeText <$> _pactLocal pes pf sv rd tx
+runLocal pes (LocalCall pf sv rd tx) = J.encodeText <$> _pactLocal pes pf sv (localReadAtDepth rd) tx
 
 -- -------------------------------------------------------------------------- --
 -- Read lane tests
@@ -1123,6 +1132,231 @@ runLimitBigNumber rdb = runResourceT $ do
         _readLaneStatsStopped s @?= 1
         _readLaneStatsBusy s @?= 0
         forM_ (readLaneConnections (theLane fx)) $ \c -> SQ3.getAutoCommit c >>= (@?= True)
+
+-- -------------------------------------------------------------------------- --
+-- /local at a height, and one block per batch
+
+-- | A read of the row "a" of 'seedHistory' and of the block height that Pact
+-- runs the command at (the height of the block read at, plus one).
+rowAndHeight :: Text -> IO (Wire.Command Text)
+rowAndHeight n = Wire.fromPact5Command <$> buildTextCmd v ((defaultCmd chain)
+    { _cbRPC = mkExec' "[(free.t8.get-row \"a\") (at 'block-height (chain-data))]"
+    , _cbNonce = Just n
+    , _cbGasLimit = GasLimit (Gas 20_000)
+    })
+
+-- | The row "a" and the block height of a 'rowAndHeight' result (of /local or
+-- of a command of a batch).
+rowHeight :: A.Value -> Maybe (Integer, Integer)
+rowHeight r = case r ^? A.key "result" . A.key "data" . A._Array of
+    Just xs | a : h : _ <- Vector.toList xs -> (,) <$> intOf a <*> intOf h
+    _ -> Nothing
+  where
+    intOf (A.Number n) = Just (round n)
+    intOf o = o ^? A.key "int" >>= intOf
+
+-- | The height of the chain's latest block.
+tipHeight :: Fixture -> IO BlockHeight
+tipHeight fx = view blockHeight <$> getParentTestBlockDb (_fxBlockDb fx) chain
+
+heightQuery :: String -> BS.ByteString
+heightQuery = T.encodeUtf8 . T.pack
+
+-- | @?height=H@ reads what @?rewindDepth=@ reads at the depth of H: the state
+-- after the block at H, in which the command runs as in the block after it;
+-- with preflight too. The latest block's height reads what no parameter
+-- reads, and the height wins over the depth. On the read lane and on the
+-- Pact service worker alike.
+heightRead :: RocksDb -> IO ()
+heightRead rdb = runResourceT $ do
+    fx <- mkFixture (laneConfig 2 16 2_000_000) rdb
+    liftIO $ do
+        seedHistory fx
+        logger <- getTestLogger
+        tip <- tipHeight fx
+        cmd <- rowAndHeight "g-row"
+        forM_ [("lane", _fxLaneService fx), ("worker", _fxQueueService fx)] $ \(path, pes) -> do
+            let app = batchApp logger pes 20_000_000
+                askAt q = WaiTest.runSession (postTo (apiPath ("local" <> heightQuery q)) (J.encode cmd)) app
+            -- the row "a" is 4 at the latest block, and 3, 2, 1 at the blocks before
+            forM_ [0 .. 3 :: Int] $ \d -> do
+                let h = tip - fromIntegral d
+                atDepth <- askAt ("?rewindDepth=" <> show d)
+                atHeight <- askAt ("?height=" <> show h)
+                WaiTest.simpleStatus atHeight @?= status200
+                assertEqual (path <> ": height " <> show h <> " reads what depth " <> show d <> " reads")
+                    (WaiTest.simpleBody atDepth) (WaiTest.simpleBody atHeight)
+                assertEqual (path <> ": the row and the block height at height " <> show h)
+                    (Just (4 - fromIntegral d, fromIntegral h + 1)) (rowHeight (jsonBody atHeight))
+            plain <- askAt ""
+            atTip <- askAt ("?height=" <> show tip)
+            assertEqual (path <> ": the latest block's height reads what no parameter reads")
+                (WaiTest.simpleBody plain) (WaiTest.simpleBody atTip)
+            heightAndDepth <- askAt ("?rewindDepth=2&height=" <> show tip)
+            assertEqual (path <> ": the height wins over the depth") (WaiTest.simpleBody plain) (WaiTest.simpleBody heightAndDepth)
+            pfDepth <- askAt "?preflight=true&rewindDepth=1"
+            pfHeight <- askAt ("?preflight=true&height=" <> show (tip - 1))
+            assertEqual (path <> ": with preflight") (WaiTest.simpleBody pfDepth) (WaiTest.simpleBody pfHeight)
+
+-- | A height above the latest block is answered with 400, and that text; in a
+-- batch, each command gets that answer as its result. A height that is not a
+-- number is answered with 400 too.
+heightOutOfRange :: RocksDb -> IO ()
+heightOutOfRange rdb = runResourceT $ do
+    fx <- mkFixture (laneConfig 2 16 2_000_000) rdb
+    liftIO $ do
+        seedHistory fx
+        logger <- getTestLogger
+        tip <- tipHeight fx
+        cmds <- forM ["g-above-1", "g-above-2"] rowAndHeight
+        firstCmd <- rowAndHeight "g-above-1"
+        forM_ [("lane", _fxLaneService fx), ("worker", _fxQueueService fx)] $ \(path, pes) -> do
+            let app = batchApp logger pes 20_000_000
+                above = heightQuery ("?height=" <> show (tip + 1))
+            singles <- forM cmds $ \c -> WaiTest.runSession (postTo (apiPath ("local" <> above)) (J.encode c)) app
+            forM_ singles $ \r -> do
+                assertEqual (path <> ": status") status400 (WaiTest.simpleStatus r)
+                assertEqual (path <> ": text")
+                    ("Metadata validation failed: [\"this chain has no block at height " <> sshow (tip + 1)
+                        <> " yet: its latest block is at height " <> sshow tip <> "\"]")
+                    (WaiTest.simpleBody r)
+            batch <- WaiTest.runSession (postTo (apiPath ("local/batch" <> above)) (batchBody cmds)) app
+            WaiTest.simpleStatus batch @?= status200
+            assertEqual (path <> ": in a batch") (expectedElement <$> singles) (batchResults batch)
+            forM_ ["?height=x", "?height=-1", "?height="] $ \q -> do
+                r <- WaiTest.runSession (postTo (apiPath ("local" <> q)) (J.encode firstCmd)) app
+                assertEqual (path <> ": " <> show q) status400 (WaiTest.simpleStatus r)
+
+-- | A batch whose first command runs for a while, during which the chain grows
+-- by two blocks that change the row "a": every command of the batch reads at
+-- the block that was the latest when the batch began, while /local after it
+-- reads at the new latest block.
+batchOneBlock :: RocksDb -> IO ()
+batchOneBlock rdb = runResourceT $ do
+    fx <- mkFixture (laneConfig 2 16 2_000_000) rdb
+    liftIO $ do
+        seedHistory fx
+        logger <- getTestLogger
+        tip <- tipHeight fx
+        slow <- Wire.fromPact5Command <$> buildTextCmd v ((defaultCmd chain)
+            { _cbRPC = mkExec' "[(free.t8.get-row \"a\") (at 'block-height (chain-data)) (fold (+) 0 (enumerate 0 4000000))]"
+            , _cbNonce = Just "g-slow"
+            , _cbGasLimit = GasLimit (Gas 2_000_000)
+            })
+        quick <- forM ["g-quick-1", "g-quick-2", "g-quick-3"] rowAndHeight
+        quickAgain <- rowAndHeight "g-quick-1"
+        let app = batchApp logger (_fxLaneService fx) 20_000_000
+        running <- async $ WaiTest.runSession (postTo (apiPath "local/batch") (batchBody (slow : quick))) app
+        waitUntil "the first command of the batch runs" $ (== 1) . _readLaneStatsBusy <$> readLaneStats (theLane fx)
+        threadDelay 200_000
+        forM_ [50, 51 :: Int] $ \val -> do
+            put <- buildCwCmd v (defaultCmd chain)
+                { _cbRPC = mkExec' ("(free.t8.put-row \"a\" " <> sshow val <> ")")
+                , _cbNonce = Just ("g-put-" <> sshow val)
+                , _cbGasLimit = GasLimit (Gas 10_000)
+                }
+            void $ advance fx [put]
+        grown <- tipHeight fx
+        grown @?= tip + 2
+        -- the first command still runs: the others run after the two blocks
+        pending <- poll running
+        assertBool "the batch still runs after the two blocks" (isNothing pending)
+        batch <- wait running
+        WaiTest.simpleStatus batch @?= status200
+        assertEqual "every command of the batch read at the block that was the latest when it began"
+            (replicate 4 (Just (4, fromIntegral tip + 1))) (rowHeight <$> batchResults batch)
+        latestRead <- WaiTest.runSession (postTo (apiPath "local") (J.encode quickAgain)) app
+        assertEqual "/local after the batch reads at the new latest block"
+            (Just (51, fromIntegral tip + 3)) (rowHeight (jsonBody latestRead))
+
+-- | Calls that share an anchor read at the block that the first of them read
+-- at, also after the chain has grown by two blocks; a call without the anchor
+-- reads at the new latest block. On the read lane and on the Pact service
+-- worker. (No timing involved: the blocks come between the calls.)
+anchorHolds :: RocksDb -> IO ()
+anchorHolds rdb = runResourceT $ do
+    fx <- mkFixture (laneConfig 2 16 2_000_000) rdb
+    liftIO $ do
+        seedHistory fx
+        cmd <- buildCwCmdNoParse v ((defaultCmd chain)
+            { _cbRPC = mkExec' "[(free.t8.get-row \"a\") (at 'block-height (chain-data))]"
+            , _cbNonce = Just "g-anchor"
+            , _cbGasLimit = GasLimit (Gas 20_000)
+            })
+        forM_ (zip [100, 200 :: Int] [("lane", _fxLaneService fx), ("worker", _fxQueueService fx)]) $ \(val, (via, pes)) -> do
+            let readWith anchor = do
+                    r <- _pactLocal pes Nothing Nothing (LocalReadAt Nothing Nothing anchor) cmd
+                    return $ rowHeight $ fromMaybe (error "not JSON") $ A.decode (J.encode r)
+            tip <- tipHeight fx
+            atLatest <- readWith Nothing
+            anchor <- newLocalAnchor
+            firstRead <- readWith (Just anchor)
+            assertEqual (via <> ": the first call reads at the latest block") atLatest firstRead
+            held <- fmap (view blockHeight . _parentHeader) <$> localAnchorBlock anchor
+            assertEqual (via <> ": the anchor holds the latest block") (Just tip) held
+            forM_ [val, val + 1] $ \x -> do
+                put <- buildCwCmd v (defaultCmd chain)
+                    { _cbRPC = mkExec' ("(free.t8.put-row \"a\" " <> sshow x <> ")")
+                    , _cbNonce = Just ("g-anchor-put-" <> sshow x)
+                    , _cbGasLimit = GasLimit (Gas 10_000)
+                    }
+                void $ advance fx [put]
+            later <- readWith (Just anchor)
+            assertEqual (via <> ": a later call with the anchor reads at the same block") firstRead later
+            unanchored <- readWith Nothing
+            assertEqual (via <> ": a call without it reads at the new latest block")
+                (Just (fromIntegral val + 1, fromIntegral tip + 3)) unanchored
+
+-- | A batch at @?height=@ reads every command at the block of that height, and
+-- the height wins over the depth; without a height, at the depth.
+batchAtHeight :: RocksDb -> IO ()
+batchAtHeight rdb = runResourceT $ do
+    fx <- mkFixture (laneConfig 2 16 2_000_000) rdb
+    liftIO $ do
+        seedHistory fx
+        logger <- getTestLogger
+        tip <- tipHeight fx
+        cmds <- forM ["g-at-1", "g-at-2", "g-at-3"] rowAndHeight
+        let app = batchApp logger (_fxLaneService fx) 20_000_000
+            batchAt q = WaiTest.runSession (postTo (apiPath ("local/batch" <> heightQuery q)) (batchBody cmds)) app
+        atHeight <- batchAt ("?height=" <> show (tip - 2))
+        assertEqual "at the height" (replicate 3 (Just (2, fromIntegral tip - 1))) (rowHeight <$> batchResults atHeight)
+        heightAndDepth <- batchAt ("?rewindDepth=1&height=" <> show (tip - 2))
+        assertEqual "the height wins over the depth" (batchResults atHeight) (batchResults heightAndDepth)
+        atDepth <- batchAt "?rewindDepth=1"
+        assertEqual "at the depth" (replicate 3 (Just (3, fromIntegral tip))) (rowHeight <$> batchResults atDepth)
+
+-- | A block that the block header database has but that Pact has not run:
+-- not on the chain that Pact reads.
+mineUnvalidated :: Fixture -> IO BlockHeader
+mineUnvalidated Fixture{..} = do
+    ph <- getParentTestBlockDb _fxBlockDb chain
+    creationTime <- getCurrentTimeIntegral
+    mempoolClear _fxMempool
+    bip <- throwIfNotPact5 =<< throwIfNoHistory =<<
+        newBlock noMiner NewBlockFill (ParentHeader ph) _fxQueue
+    added <- addTestBlockDb _fxBlockDb (succ $ view blockHeight ph) (Nonce 0) (\_ _ -> creationTime) chain (finalizeBlock bip)
+    unless added $ assertFailure "failed to mine block"
+    getParentTestBlockDb _fxBlockDb chain
+
+-- | A later command of a batch reads at the block that the batch's first
+-- command read at; if that block is no longer on the chain, it fails, and does
+-- not read at another block. On the read lane and on the Pact service worker.
+anchorGone :: RocksDb -> IO ()
+anchorGone rdb = runResourceT $ do
+    fx <- mkFixture (laneConfig 2 16 2_000_000) rdb
+    liftIO $ do
+        stray <- mineUnvalidated fx
+        cmd <- buildCwCmdNoParse v ((defaultCmd chain)
+            { _cbRPC = mkExec' "(at 'block-height (chain-data))", _cbNonce = Just "g-gone", _cbGasLimit = GasLimit (Gas 20_000) })
+        forM_ [("lane", _fxLaneService fx), ("worker", _fxQueueService fx)] $ \(path, pes) -> do
+            anchor <- newLocalAnchor
+            setLocalAnchorBlock anchor (ParentHeader stray)
+            r <- _pactLocal pes Nothing Nothing (LocalReadAt Nothing Nothing (Just anchor)) cmd
+            assertEqual path
+                (Just (pure ("the block that this batch reads at, at height " <> sshow (view blockHeight stray)
+                    <> ", is no longer on the chain; run the batch again")))
+                (r ^? _MetadataValidationFailure)
 
 -- | With the only reader held and no queue, a batch is answered with 429 and
 -- Retry-After; once the reader is free, with 200.
