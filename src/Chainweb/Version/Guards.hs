@@ -1,4 +1,3 @@
-{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE ImportQualifiedPost #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -24,45 +23,23 @@
 module Chainweb.Version.Guards
     (
     -- ** Payload Validation Guards
-    vuln797Fix
-    , pactBackCompat_v16
-    , skipTxTimingValidation
-    , enableModuleNameFix
-    , enableModuleNameFix2
-    , enablePactEvents
-    , enableSPVBridge
-    , pact4Coin3
-    , pact42
-    , enforceKeysetFormats
+    skipTxTimingValidation
     , doCheckTxHash
     , enforceStoaMinGasPrice
     , atOrAfterPact6
     , stoaAuditFix
-    , chainweb213Pact
-    , chainweb214Pact
-    , chainweb215Pact
-    , chainweb216Pact
-    , chainweb217Pact
-    , chainweb218Pact
     , chainweb219Pact
-    , chainweb220Pact
-    , chainweb221Pact
-    , chainweb222Pact
-    , chainweb223Pact
     , chainweb224Pact
     , chainweb225Pact
     , chainweb228Pact
     , chainweb230Pact
     , chainweb231Pact
-    , chainweb31
     , chainweb32
     , pact5
-    , pact44NewTrans
     , maxBlockGasLimit
     , minimumBlockHeaderHistory
     , activeInitialGasModel
     , pact5Serialiser
-    , pactVersionAt
 
     -- ** BlockHeader Validation Guards
     , slowEpochGuard
@@ -111,12 +88,6 @@ atOrAfter = (>=)
 
 before :: ForkHeight -> ForkHeight -> Bool
 before = (<)
-
--- Intended for forks that intend to run upgrades at exactly one height, and so
--- can't be "pre-activated" for genesis.
-atNotGenesis :: ForkHeight -> ForkHeight -> Bool
-atNotGenesis _ ForkAtGenesis = error "fork cannot be at genesis"
-atNotGenesis fh fh' = fh == fh'
 
 -- -------------------------------------------------------------------------- --
 -- Header Validation Guards
@@ -192,13 +163,6 @@ oldDaGuard = checkFork before OldDAGuard
 -----------------
 -- Payload validation guards
 
-vuln797Fix :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-vuln797Fix = checkFork atOrAfter Vuln797Fix
-
--- | Preserve Pact bugs pre-1.6 chainweb.
-pactBackCompat_v16 :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-pactBackCompat_v16 = checkFork before PactBackCompat_v16
-
 -- | Early versions of chainweb used the creation time of the current header
 -- for validation of pact tx creation time and TTL. Nowadays the time of
 -- the parent header is used.
@@ -207,28 +171,6 @@ pactBackCompat_v16 = checkFork before PactBackCompat_v16
 --
 skipTxTimingValidation :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
 skipTxTimingValidation = checkFork before SkipTxTimingValidation
-
--- | Checks height after which module name fix in effect.
---
-enableModuleNameFix :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-enableModuleNameFix = checkFork atOrAfter ModuleNameFix
-
--- | Related, later fix (Pact #801).
---
-enableModuleNameFix2 :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-enableModuleNameFix2 = checkFork atOrAfter ModuleNameFix2
-
--- | Turn on pact events in command output.
-enablePactEvents :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-enablePactEvents = checkFork atOrAfter PactEvents
-
--- | Bridge support: ETH and event SPV.
-enableSPVBridge :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-enableSPVBridge = checkFork atOrAfter SPVBridge
-
--- | Should Pact check that keysets have a legal format?
-enforceKeysetFormats :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-enforceKeysetFormats = checkFork atOrAfter EnforceKeysetFormats
 
 -- | Should Pact check that the `hash` included with a `Command` is correct?
 doCheckTxHash :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
@@ -264,62 +206,9 @@ atOrAfterPact6 = checkFork atOrAfter Pact6Fork
 stoaAuditFix :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
 stoaAuditFix = checkFork atOrAfter StoaAuditFix
 
--- | Fork for musl trans funs
-pact44NewTrans :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-pact44NewTrans = checkFork atOrAfter Pact44NewTrans
-
--- | Pact 4.0 features
-pact4Coin3 :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-pact4Coin3 = checkFork after Pact4Coin3
-
--- | Pact 4.2 features
-pact42 :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-pact42 = checkFork atOrAfter Pact42
-
--- | Pact charges gas for the size of transitive module dependencies
-chainweb213Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-chainweb213Pact = checkFork atOrAfter Chainweb213Pact
-
--- | Pact 4.3 features
-chainweb214Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-chainweb214Pact = checkFork after Chainweb214Pact
-
--- | Pact 4.3.1 features
-chainweb215Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-chainweb215Pact = checkFork after Chainweb215Pact
-
--- | Pact 4.4 features, including new expression parser
-chainweb216Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-chainweb216Pact = checkFork after Chainweb216Pact
-
--- | Pact 4.5 features, and considering all table names lowercase
-chainweb217Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-chainweb217Pact = checkFork after Chainweb217Pact
-
--- | Pact 4.6 features
-chainweb218Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-chainweb218Pact = checkFork atOrAfter Chainweb218Pact
-
 -- | Pact 4.7 features + new SPV errors without callstacks
 chainweb219Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
 chainweb219Pact = checkFork atOrAfter Chainweb219Pact
-
--- | Pact 4.8 features
-chainweb220Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-chainweb220Pact = checkFork atOrAfter Chainweb220Pact
-
--- Pact 4.9 features + new spv base64 errors that don't depend on legacy library
--- versions
-chainweb221Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-chainweb221Pact = checkFork atOrAfter Chainweb221Pact
-
--- | Pact 4.10 features, webauthn keys and signatures
-chainweb222Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-chainweb222Pact = checkFork atOrAfter Chainweb222Pact
-
--- | Pact 4.11 features, verifier plugins
-chainweb223Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-chainweb223Pact = checkFork atOrAfter Chainweb223Pact
 
 -- | Pact 4.12 features, optimized buy/redeem gas transactions reduce gas cost
 -- for all transactions
@@ -348,10 +237,6 @@ chainweb230Pact = checkFork atOrAfter Chainweb230Pact
 chainweb231Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
 chainweb231Pact = checkFork atOrAfter Chainweb231Pact
 
--- | Fork numbering and voting, continuation proof size gassed
-chainweb31 :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-chainweb31 = checkFork atOrAfter Chainweb31
-
 -- | Pact 5.4.1
 chainweb32 :: ChainwebVersion -> ChainId -> ForkNumber -> Bool
 chainweb32 = checkFork' atOrAfter Chainweb32
@@ -363,23 +248,6 @@ chainweb32 = checkFork' atOrAfter Chainweb32
 -- decoders. The arguments stay so that a height-keyed choice can return here.
 pact5Serialiser :: ChainwebVersion -> ChainId -> BlockHeight -> Pact5.PactSerialise Pact5.CoreBuiltin Pact5.LineInfo
 pact5Serialiser _ _ _ = Pact5.serialisePact_lineinfo_pact51
-
--- | The Pact engine arm that validates/executes a block at a given height, as
--- a runtime witness. This is the SINGLE place the fork precedence is written:
--- the Pact 6 guard is tested first (\"most recent fork first\", design section
--- 6.2), because 'atOrAfterPact6' implies 'pact5' and testing 'pact5' first
--- would route every post-Pact-6 block to the Pact 5 arm. Dispatch sites are
--- intended to route through this rather than re-writing the @|@ ladder.
---
--- 'Pact6Fork' is 'ForkNever' today, so this always returns the Pact 5 arm; the
--- Pact 6 branch exists for the stubbed arm and is wired for real in step 5.
--- @pact6Serialiser@ (the height-keyed Pact 6 row encoder) will join
--- 'pact5Serialiser' in this module when the arm is built (design decision:
--- one file lists every height-keyed encoder choice).
-pactVersionAt :: ChainwebVersion -> ChainId -> BlockHeight -> ForSomePactVersion PactVersionT
-pactVersionAt v cid h
-    | atOrAfterPact6 v cid h = ForPact6 Pact6T
-    | otherwise              = ForPact5 Pact5T
 
 maxBlockGasLimit :: ChainwebVersion -> ForkNumber -> BlockHeight -> Maybe Natural
 maxBlockGasLimit v fn bh = snd $ ruleZipperHere $ snd
