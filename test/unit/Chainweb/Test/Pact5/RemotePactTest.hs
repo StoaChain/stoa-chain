@@ -155,6 +155,7 @@ tests rdb = withResource' (evaluate httpManager >> evaluate cert) $ \_ ->
         , testCaseSteps "spvExpirationTest" (spvExpirationTest rdb)
         , testCaseSteps "spvTargetChainTest" (spvTargetChainTest rdb)
         , testCaseSteps "spv2ProofTest" (spv2ProofTest rdb)
+        , testCaseSteps "spv2SubjectChainTest" (spv2SubjectChainTest rdb)
         , sendInvalidTxsTest rdb
         , testCaseSteps "caplistTest" (caplistTest rdb)
         , testCaseSteps "pollingInvalidRequestKeyTest" (pollingInvalidRequestKeyTest rdb)
@@ -555,6 +556,41 @@ spv2ProofTest baseRdb step = runResourceT $ do
             & P.throws ? P.match _FailureResponse ? P.checkAll
                 [ P.fun responseStatusCode ? P.equals badRequest400
                 , P.fun responseBody ? textContains "SpvExceptionInsufficientProofDepth"
+                ]
+
+-- | @/spv2@ proves a transaction of the chain that serves the request. A
+-- subject on another chain gets a 400, for both subject types. Result proofs
+-- used to ignore the subject chain, and answered for the transaction on the
+-- serving chain.
+spv2SubjectChainTest :: RocksDb -> Step -> IO ()
+spv2SubjectChainTest baseRdb step = runResourceT $ do
+    let v = pact5InstantCpmTestVersion singletonChainGraph
+    let cid = unsafeChainId 0
+    let other = unsafeChainId 1
+    fx <- mkFixture v baseRdb
+
+    liftIO $ do
+        tx <- buildTextCmd v (defaultCmd cid)
+        send fx v cid [tx]
+        let wireRk = Wire.fromPact5RequestKey (cmdToRequestKey tx)
+        advanceAllChains_ fx
+
+        step "a result proof for a subject on the serving chain"
+        _ <- spv2Proof fx v cid
+            $ Spv2Request (SpvSubjectIdentifier SpvSubjectResult cid wireRk) Nothing SpvSHA512t_256
+
+        step "a result proof for a subject on another chain"
+        spv2Proof fx v cid (Spv2Request (SpvSubjectIdentifier SpvSubjectResult other wireRk) Nothing SpvSHA512t_256)
+            & P.throws ? P.match _FailureResponse ? P.checkAll
+                [ P.fun responseStatusCode ? P.equals badRequest400
+                , P.fun responseBody ? P.equals "Cross chain SPV proofs are not supported for Pact results: the subject is on chain 1, this is chain 0"
+                ]
+
+        step "an events proof for a subject on another chain"
+        spv2Proof fx v cid (Spv2Request (SpvSubjectIdentifier SpvSubjectEvents other wireRk) Nothing SpvSHA512t_256)
+            & P.throws ? P.match _FailureResponse ? P.checkAll
+                [ P.fun responseStatusCode ? P.equals badRequest400
+                , P.fun responseBody ? P.equals "Cross chain SPV proofs for are not supported for Pact events"
                 ]
 
 -- this test suite really wants you not to put any transactions into the final block.

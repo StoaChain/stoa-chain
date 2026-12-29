@@ -487,7 +487,16 @@ spv2Handler
         -- tx request.
     -> Handler SomePayloadProof
 spv2Handler l cdb cid r = case (_spvSubjectIdType sid, _spv2ReqAlgorithm r) of
-    (SpvSubjectResult, SpvSHA512t_256) -> proof createOutputProofDb
+    (SpvSubjectResult, SpvSHA512t_256)
+        -- A result proof runs to the payload hash in a block header of the
+        -- chain that serves the request, so its subject must be on that chain.
+        -- A subject on another chain asks for a cross chain proof, which /spv2
+        -- does not make. (The subject chain used to be ignored: the request key
+        -- was looked up on the serving chain whatever chain the subject named.)
+        | cid /= _spvSubjectIdChain sid -> toErr $ BSL.fromStrict $ encodeUtf8
+            $ "Cross chain SPV proofs are not supported for Pact results: the subject is on chain "
+            <> chainIdToText (_spvSubjectIdChain sid) <> ", this is chain " <> chainIdToText cid
+        | otherwise -> proof createOutputProofDb
     (SpvSubjectEvents, SpvSHA512t_256)
         | cid /= _spvSubjectIdChain sid ->
             toErr "Cross chain SPV proofs for are not supported for Pact events"
