@@ -16,9 +16,7 @@ module Chainweb.SPV.OutputProof
 (
 -- * Payload Output Proofs
   createOutputProof
-, createOutputProofKeccak256
 , createOutputProofDb
-, createOutputProofDbKeccak256
 
 -- * Proof Validation
 , runOutputProof
@@ -36,8 +34,6 @@ module Chainweb.SPV.OutputProof
 import Control.Lens (view)
 import Control.Monad
 import Control.Monad.Catch
-
-import Crypto.Hash.Algorithms
 
 import Data.Aeson (FromJSON(..), withObject, (.:))
 import qualified Data.List.NonEmpty as N
@@ -200,16 +196,6 @@ createOutputProof
 createOutputProof = createOutputProof_
 
 -- | Creates a witness that a transaction is included in a chain of a chainweb
--- at the given target header. The proof uses Keccak_256 as Merkle hash function.
---
-createOutputProofKeccak256
-    :: PayloadWithOutputs
-    -> RequestKey
-        -- ^ The index of the transaction in the block
-    -> IO (PayloadProof Keccak_256)
-createOutputProofKeccak256 = createOutputProof_
-
--- | Creates a witness that a transaction is included in a chain of a chainweb
 -- at the given target header.
 --
 createOutputProofDb_
@@ -261,23 +247,6 @@ createOutputProofDb
         -- ^ RequestKey of the transaction
     -> IO (PayloadProof ChainwebMerkleHashAlgorithm)
 createOutputProofDb = createOutputProofDb_
-
--- | Creates a witness that a transaction is included in a chain of a chainweb
--- at the given target header. The proof uses Keccak_256 as Merkle hash function.
---
-createOutputProofDbKeccak256
-    :: CanReadablePayloadCas tbl
-    => BlockHeaderDb
-    -> PayloadDb tbl
-    -> Natural
-        -- ^ minimum depth of the target header in the block chain. The current
-        -- header of the chain has depth 0.
-    -> BlockHash
-        -- ^ the target header of the proof
-    -> RequestKey
-        -- ^ RequestKey of the transaction
-    -> IO (PayloadProof Keccak_256)
-createOutputProofDbKeccak256 = createOutputProofDb_
 
 -- -------------------------------------------------------------------------- --
 -- Proof Validation

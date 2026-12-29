@@ -40,10 +40,6 @@ module Chainweb.Pact.RestAPI
 , PactSpv2Api
 , pactSpv2Api
 
--- * Eth Spv Api
-, EthSpvApi
-, ethSpvApi
-
 -- * Pact Service Api
 , PactServiceApi
 , pactServiceApi
@@ -64,7 +60,6 @@ import Servant
 
 import Chainweb.ChainId
 import Chainweb.Pact.RestAPI.Command (Command, SubmitBatch)
-import Chainweb.Pact.RestAPI.EthSpv
 import Chainweb.Pact.RestAPI.SPV
 import Chainweb.Pact.Types
 import Chainweb.RestAPI.Utils
@@ -211,30 +206,11 @@ pactSpv2Api
 pactSpv2Api = Proxy
 
 -- -------------------------------------------------------------------------- --
--- POST Eth Receipt SPV Proof
-
-type EthSpvApi_
-    = "pact"
-    :> "spv"
-    :> "eth"
-    :> ReqBody '[JSON] EthSpvRequest
-    :> Post '[JSON] EthSpvResponse
-
-type EthSpvApi (v :: ChainwebVersionT) (c :: ChainIdT)
-    = 'ChainwebEndpoint v :> ChainEndpoint c :> EthSpvApi_
-
-ethSpvApi
-    :: forall (v :: ChainwebVersionT) (c :: ChainIdT)
-    . Proxy (EthSpvApi v c)
-ethSpvApi = Proxy
-
--- -------------------------------------------------------------------------- --
 -- PactService Api
 
 type PactServiceApi v c
     = PactApi v c
     :<|> PactSpvApi v c
-    :<|> EthSpvApi v c
     :<|> PactSpv2Api v c
 
 pactServiceApi

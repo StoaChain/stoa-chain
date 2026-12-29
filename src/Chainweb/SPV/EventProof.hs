@@ -61,9 +61,7 @@ module Chainweb.SPV.EventProof
 
 -- * Create Events Proofs
 , createEventsProof
-, createEventsProofKeccak256
 , createEventsProofDb
-, createEventsProofDbKeccak256
 
 -- * Validate Events Proofs
 , runEventsProof
@@ -104,8 +102,6 @@ import Control.Exception (throw)
 import Control.Lens (view)
 import Control.Monad
 import Control.Monad.Catch
-
-import Crypto.Hash.Algorithms
 
 import Data.Aeson
 import qualified Data.ByteArray as BA
@@ -468,10 +464,10 @@ instance MerkleHashAlgorithm a => IsMerkleLogEntry a ChainwebHashTag (BlockEvent
 -- | This type represents all events within the output of a transaction.
 --
 -- Pact events are included in transaction outputs. We provide a separate Merkle
--- tree for events because they are more compact and have and encoding that is
--- easier to parse in Solidity code. The flip side is that the trees are not
--- included in the chainweb block chains and the roots of respective proof must
--- be authenticated by other means.
+-- tree for events because they are more compact and have an encoding that is
+-- easier to parse than the JSON of an output. The flip side is that the trees
+-- are not included in the chainweb block chains and the roots of respective
+-- proof must be authenticated by other means.
 --
 data OutputEvents = OutputEvents
     { _outputEventsRequestKey :: !RequestKey
@@ -617,13 +613,6 @@ createEventsProof
     -> IO (PayloadProof ChainwebMerkleHashAlgorithm)
 createEventsProof = createEventsProof_
 
-createEventsProofKeccak256
-    :: PayloadWithOutputs
-    -> RequestKey
-        -- ^ RequestKey of the transaction
-    -> IO (PayloadProof Keccak_256)
-createEventsProofKeccak256 = createEventsProof_
-
 -- -------------------------------------------------------------------------- --
 -- Create Events Proof using Payload Db and check header depth
 
@@ -671,20 +660,6 @@ createEventsProofDb
         -- ^ RequestKey of the transaction
     -> IO (PayloadProof ChainwebMerkleHashAlgorithm)
 createEventsProofDb = createEventsProofDb_
-
-createEventsProofDbKeccak256
-    :: CanReadablePayloadCas tbl
-    => BlockHeaderDb
-    -> PayloadDb tbl
-    -> Natural
-        -- ^ minimum depth of the target header in the block chain. The current
-        -- header of the chain has depth 0.
-    -> BlockHash
-        -- ^ the target header of the proof
-    -> RequestKey
-        -- ^ RequestKey of the transaction
-    -> IO (PayloadProof Keccak_256)
-createEventsProofDbKeccak256 = createEventsProofDb_
 
 -- -------------------------------------------------------------------------- --
 -- Proof Validation

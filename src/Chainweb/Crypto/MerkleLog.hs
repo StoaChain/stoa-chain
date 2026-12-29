@@ -290,15 +290,16 @@ tagVal = fromIntegral $ natVal (Proxy @(MerkleTagVal u t))
 
 type MerkleHashAlgorithm = HashAlgorithm
 
+-- | The name of a Merkle hash algorithm in the JSON encoding of a proof.
+--
+-- Only SHA-512/256 has one: chainweb's Merkle trees and proofs use no other
+-- hash. (Keccak-256, which 3.2.1 also offered for /spv2 proofs, is gone.)
+--
 class MerkleHashAlgorithmName a where
     merkleHashAlgorithmName :: T.Text
 
 instance MerkleHashAlgorithmName SHA512t_256 where
     merkleHashAlgorithmName = "SHA512t_256"
-    {-# INLINE merkleHashAlgorithmName #-}
-
-instance MerkleHashAlgorithmName Keccak_256 where
-    merkleHashAlgorithmName = "Keccak_256"
     {-# INLINE merkleHashAlgorithmName #-}
 
 -- -------------------------------------------------------------------------- --

@@ -54,7 +54,6 @@ import Control.Lens (view, (^?!))
 import Control.Monad
 import Control.Monad.Catch
 import Control.Monad.IO.Class
-import Crypto.Hash.Algorithms
 import Data.Aeson
 import Data.ByteString qualified as B
 import Data.ByteString.Lazy qualified as BL
@@ -132,12 +131,6 @@ properties = testGroup "merkle proof properties"
         , testProperty "prop_outputProof_run2" $ prop_outputProof_run2 @ChainwebMerkleHashAlgorithm
         , testProperty "prop_outputProof_subject" $ prop_outputProof_subject @ChainwebMerkleHashAlgorithm
         , testProperty "prop_outputProof_valid" $ prop_outputProof_valid
-        ]
-    , testGroup "ChainwebMerklehashAlgorithm"
-        [ testProperty "prop_merkleProof_run" $ prop_merkleProof_run @Keccak_256
-        , testProperty "prop_outputProof_run" $ prop_outputProof_run @Keccak_256
-        , testProperty "prop_outputProof_run2" $ prop_outputProof_run2 @Keccak_256
-        , testProperty "prop_outputProof_subject" $ prop_outputProof_subject @Keccak_256
         ]
     ]
 

@@ -64,8 +64,6 @@ import Control.Lens (view, set)
 import Control.Monad
 import Control.Monad.Catch
 
-import Crypto.Hash.Algorithms
-
 import Data.Aeson hiding (Error)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Short as BS
@@ -914,7 +912,7 @@ instance Arbitrary EventPactValue where
     arbitrary = EventPactValue <$> arbitraryEventPactValue
 
 instance Arbitrary SpvAlgorithm where
-    arbitrary = elements [SpvSHA512t_256, SpvKeccak_256]
+    arbitrary = pure SpvSHA512t_256
 
 instance Arbitrary Wire.RequestKey where
     arbitrary = Wire.RequestKey . Wire.Hash . BS.toShort . B.pack <$> vectorOf 32 arbitrary
@@ -941,10 +939,7 @@ instance Arbitrary (TransactionOutputProof ChainwebMerkleHashAlgorithm) where
     arbitrary = TransactionOutputProof <$> arbitrary <*> arbitrary
 
 instance Arbitrary SomePayloadProof where
-    arbitrary = oneof
-        [ SomePayloadProof <$> arbitrary @(PayloadProof ChainwebMerkleHashAlgorithm)
-        , SomePayloadProof <$> arbitrary @(PayloadProof Keccak_256)
-        ]
+    arbitrary = SomePayloadProof <$> arbitrary @(PayloadProof ChainwebMerkleHashAlgorithm)
 
 -- Equality for SomePayloadProof is only used for testing. Using 'unsafeCoerce'
 -- is a bit ugly, but efficient and doesn't require changing production code.

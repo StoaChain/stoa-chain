@@ -42,8 +42,6 @@ import Control.DeepSeq
 import Control.Monad
 import Control.Monad.Catch
 
-import Crypto.Hash.Algorithms
-
 import Data.Aeson
 import qualified Data.ByteString as B
 import Data.MerkleLog
@@ -172,14 +170,14 @@ instance ToJSON SomePayloadProof where
     {-# INLINE toJSON #-}
     {-# INLINE toEncoding #-}
 
+-- | Proofs use SHA-512/256 ('ChainwebMerkleHashAlgorithm') only.
+--
 instance FromJSON SomePayloadProof where
     parseJSON v = withObject "SomePayloadProof" (\o -> o .: "algorithm" >>= pick) v
       where
         pick a
             | a == merkleHashAlgorithmName @ChainwebMerkleHashAlgorithm =
                 SomePayloadProof @ChainwebMerkleHashAlgorithm <$> parseJSON v
-            | a == merkleHashAlgorithmName @Keccak_256 =
-                SomePayloadProof @Keccak_256 <$> parseJSON v
             | otherwise = fail $ "unsupported Merkle hash algorithm: " <> T.unpack a
     {-# INLINE parseJSON #-}
 

@@ -38,7 +38,6 @@ import Control.Lens hiding ((.=))
 import Control.Monad
 import Control.Monad.Catch hiding (Handler)
 import Control.Monad.Reader
-import Control.Monad.State.Strict
 import Control.Monad.Trans.Except (ExceptT, runExceptT, except)
 
 import Data.Aeson as Aeson
@@ -63,13 +62,6 @@ import Data.Text.Encoding
 import Data.Vector (Vector)
 import qualified Data.Vector as V
 
-import Ethereum.Block
-import Ethereum.Header hiding (blockHash)
-import Ethereum.Misc (bytes)
-import Ethereum.Receipt
-import Ethereum.Receipt.ReceiptProof
-import Ethereum.RLP (putRlpByteString)
-
 import GHC.Generics
 import GHC.Stack
 
@@ -78,8 +70,6 @@ import Numeric.Natural
 import Prelude hiding (init, lookup)
 
 import Servant
-
-import qualified Streaming.Prelude as S
 
 import System.LogLevel
 
@@ -99,7 +89,6 @@ import Chainweb.Mempool.Mempool
     (InsertError(..), InsertType(..), MempoolBackend(..), TransactionHash(..), pact5RequestKeyToTransactionHash)
 import Chainweb.Pact.RestAPI
 import Chainweb.Pact.RestAPI.Command
-import Chainweb.Pact.RestAPI.EthSpv
 import Chainweb.Pact.RestAPI.SPV
 import Chainweb.Pact.Types
 import Chainweb.Pact5.SPV qualified as Pact5SPV
@@ -175,7 +164,6 @@ pactServer
 pactServer d =
     pactApiHandlers
         :<|> pactSpvHandler
-        :<|> ethSpvHandler
         :<|> pactSpv2Handler
   where
     cid = FromSing (SChainId :: Sing c)
@@ -494,17 +482,12 @@ spv2Handler
         -- Also contains the request key of of the cross-chain transfer
         -- tx request.
     -> Handler SomePayloadProof
-spv2Handler l cdb cid r = case _spvSubjectIdType sid of
-    SpvSubjectResult
-        |  _spv2ReqAlgorithm r /= SpvSHA512t_256 ->
-            toErr $ "Algorithm " <> sshow r <> " is not supported with SPV result proofs."
-        | otherwise -> proof createOutputProofDb
-    SpvSubjectEvents
+spv2Handler l cdb cid r = case (_spvSubjectIdType sid, _spv2ReqAlgorithm r) of
+    (SpvSubjectResult, SpvSHA512t_256) -> proof createOutputProofDb
+    (SpvSubjectEvents, SpvSHA512t_256)
         | cid /= _spvSubjectIdChain sid ->
             toErr "Cross chain SPV proofs for are not supported for Pact events"
-        | otherwise -> case _spv2ReqAlgorithm r of
-            SpvSHA512t_256 -> proof createEventsProofDb
-            SpvKeccak_256 -> proof createEventsProofDbKeccak256
+        | otherwise -> proof createEventsProofDb
   where
     proof
         :: forall a
@@ -539,57 +522,6 @@ spv2Handler l cdb cid r = case _spvSubjectIdType sid of
 
     logg = logFunctionJson (setComponent "spv-handler" l) Info
       . PactCmdLogSpv
-
-    toErr e = throwError $ err400 { errBody = e }
-
--- -------------------------------------------------------------------------- --
--- Eth SPV Handler
-
-ethSpvHandler
-    :: EthSpvRequest
-    -> Handler EthSpvResponse
-ethSpvHandler req = do
-
-    -- find block with transaction
-    (block, rest) <- case evalState start Nothing of
-        Left () -> toErr $ "the transaction " <> sshow tx <> " is not contained in any of the provided blocks"
-        Right x -> return x
-
-    -- select and order set of receipts in the block
-    --
-    -- How big can blocks be? Should we create an index instead?
-    --
-    rcs <- forM (_rpcBlockTransactions block) $ \t -> do
-        case L.find (\r -> _rpcReceiptTransactionHash r == t) receipts of
-            Nothing -> toErr $ "missing receipt for tx " <> sshow t
-            Just x -> return x
-
-    -- select and order set of extra headers and create proof
-    case rpcReceiptProof (_rpcBlockHeader block) (hdrs block rest) rcs (TransactionIndex 28) of
-        Left e -> toErr $ "failed to create proof: " <> sshow e
-        Right proof -> return $ EthSpvResponse $
-            encodeB64UrlNoPaddingText (putRlpByteString proof)
-
-  where
-    receipts = _ethSpvReqReceipts req
-    blocks = _ethSpvReqBlocks req
-    orderedBlocks = L.sortOn (_hdrNumber . _rpcBlockHeader) blocks
-    tx = _ethSpvReqTransactionHash req
-
-    start = S.each orderedBlocks
-        & S.dropWhile (notElem tx . _rpcBlockTransactions)
-        & S.next
-
-    -- filter sequence consecutive headers
-    hdrs block rest = flip evalState (Just $ _rpcBlockHash block) $ rest
-        & S.filterM (\b -> do
-            c <- get
-            if Just (bytes $ _hdrParentHash $ _rpcBlockHeader b) == (bytes <$> c)
-                then True <$ put (Just $ _rpcBlockHash b)
-                else return False
-        )
-        & S.map _rpcBlockHeader
-        & S.toList_
 
     toErr e = throwError $ err400 { errBody = e }
 

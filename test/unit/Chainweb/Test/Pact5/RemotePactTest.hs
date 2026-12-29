@@ -60,9 +60,8 @@ import Data.HashSet qualified as HashSet
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
-import Crypto.Hash.Algorithms (Keccak_256)
+import Data.ByteString.Lazy qualified as BL
 import Data.Maybe (fromMaybe)
-import Data.Proxy (Proxy(..))
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
@@ -73,6 +72,7 @@ import Data.Vector qualified as V
 import GHC.Stack
 import Network.Connection qualified as HTTP
 import Network.HTTP.Client (Manager)
+import Network.HTTP.Client qualified as HTTPC
 import Network.HTTP.Client.TLS qualified as HTTP
 import Network.HTTP.Types.Status (notFound404, badRequest400)
 import Network.Socket qualified as Network
@@ -106,7 +106,6 @@ import Pact.Core.SPV
 
 import Chainweb.BlockHeader (blockHeight, blockPayloadHash)
 import Chainweb.ChainId
-import Chainweb.Crypto.MerkleLog (MerkleHashAlgorithm, MerkleHashAlgorithmName)
 import Chainweb.CutDB (cutDbBlockHeaderDb, cutDbPayloadDb)
 import Chainweb.CutDB.RestAPI.Server (someCutGetServer)
 import Chainweb.Graph (petersenChainGraph, singletonChainGraph, twentyChainGraph)
@@ -458,9 +457,9 @@ spvTargetChainTest baseRdb step = runResourceT $ do
 
 -- | @/spv2@ over a real block. The result proof runs to the payload hash in
 -- the header of the block that holds the transaction, and its subject is the
--- output of the transaction. The events proofs, with either hash algorithm,
--- run to the events root of the block, and their subject is the events of the
--- transaction.
+-- output of the transaction. The events proof runs to the events root of the
+-- block, and its subject is the events of the transaction. Keccak-256 is
+-- refused.
 spv2ProofTest :: RocksDb -> Step -> IO ()
 spv2ProofTest baseRdb step = runResourceT $ do
     let v = pact5InstantCpmTestVersion singletonChainGraph
@@ -511,33 +510,43 @@ spv2ProofTest baseRdb step = runResourceT $ do
         assertEqual "the subject of the result proof is the output of the transaction"
             txOut resultSubject
 
-        let eventsProof
-                :: forall a
-                . MerkleHashAlgorithm a
-                => MerkleHashAlgorithmName a
-                => Proxy a
-                -> SpvAlgorithm
-                -> IO ()
-            eventsProof _ alg = do
-                step $ "events proof " <> show alg
-                someEventsProof <- spv2Proof fx v cid
-                    $ Spv2Request (SpvSubjectIdentifier SpvSubjectEvents cid wireRk) Nothing alg
-                (eventsRoot, OutputEvents subjectRk subjectEvents) <- runEventsProof
-                    =<< decodeOrThrow @_ @(PayloadProof a) (A.encode someEventsProof)
-                BlockEvents expectedRoot _ <- getBlockEvents @_ @a pwo
-                assertEqual "the root of the events proof is the events root of the block"
-                    expectedRoot eventsRoot
-                assertEqual "the subject of the events proof is the transaction"
-                    wireRk subjectRk
-                assertEqual "the subject of the events proof holds the events of the transaction"
-                    (_crEvents cr) (V.toList subjectEvents)
-                assertBool "the transaction has events" (not (V.null subjectEvents))
-        eventsProof (Proxy @ChainwebMerkleHashAlgorithm) SpvSHA512t_256
-        eventsProof (Proxy @Keccak_256) SpvKeccak_256
+        step "events proof"
+        someEventsProof <- spv2Proof fx v cid
+            $ Spv2Request (SpvSubjectIdentifier SpvSubjectEvents cid wireRk) Nothing SpvSHA512t_256
+        (eventsRoot, OutputEvents subjectRk subjectEvents) <- runEventsProof
+            =<< decodeOrThrow @_ @(PayloadProof ChainwebMerkleHashAlgorithm) (A.encode someEventsProof)
+        BlockEvents expectedRoot _ <- getBlockEvents @_ @ChainwebMerkleHashAlgorithm pwo
+        assertEqual "the root of the events proof is the events root of the block"
+            expectedRoot eventsRoot
+        assertEqual "the subject of the events proof is the transaction"
+            wireRk subjectRk
+        assertEqual "the subject of the events proof holds the events of the transaction"
+            (_crEvents cr) (V.toList subjectEvents)
+        assertBool "the transaction has events" (not (V.null subjectEvents))
 
-        step "a result proof with Keccak_256 is refused"
-        spv2Proof fx v cid (Spv2Request (SpvSubjectIdentifier SpvSubjectResult cid wireRk) Nothing SpvKeccak_256)
-            & P.throws ? P.match _FailureResponse ? P.fun responseStatusCode ? P.equals badRequest400
+        -- Keccak-256 (Ethereum's hash) is no longer an algorithm of /spv2. The
+        -- request type cannot express it any more, so this sends the JSON.
+        forM_ ["result", "events" :: Text] $ \typ -> do
+            step $ "a " <> T.unpack typ <> " proof with Keccak_256 is refused"
+            clientEnv <- _serviceClientEnv <$> remotePactTestFixture fx
+            req <- HTTPC.parseRequest $ showBaseUrl (baseUrl clientEnv)
+                <> "/chainweb/0.0/" <> T.unpack (getChainwebVersionName (_versionName v))
+                <> "/chain/" <> T.unpack (chainIdToText cid) <> "/pact/spv2"
+            resp <- flip HTTPC.httpLbs httpManager req
+                { HTTPC.method = "POST"
+                , HTTPC.requestHeaders = [("Content-Type", "application/json")]
+                , HTTPC.requestBody = HTTPC.RequestBodyLBS $ A.encode $ A.object
+                    [ "subjectIdentifier" A..= A.object
+                        [ "type" A..= typ
+                        , "chain" A..= cid
+                        , "requestKey" A..= Wire.hashToText (Wire.unRequestKey wireRk)
+                        ]
+                    , "algorithm" A..= ("Keccak_256" :: Text)
+                    ]
+                }
+            assertEqual "the status" badRequest400 (HTTPC.responseStatus resp)
+            assertBool "the reason" $ "unrecognized SPV algorithm: Keccak_256"
+                `T.isInfixOf` T.decodeUtf8 (BL.toStrict (HTTPC.responseBody resp))
 
         step "a proof deeper than the chain is refused"
         spv2Proof fx v cid (Spv2Request (SpvSubjectIdentifier SpvSubjectResult cid wireRk) (Just 1000) SpvSHA512t_256)
