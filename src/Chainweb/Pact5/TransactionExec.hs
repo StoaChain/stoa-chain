@@ -113,6 +113,7 @@ import Chainweb.Pact5.InitialGasModel
 import Chainweb.Time
 import Chainweb.Pact5.Transaction
 import Chainweb.VerifierPlugin hiding (chargeGas)
+import qualified Chainweb.VerifierPlugin.Legacy as LegacyVerifiers
 import Chainweb.Utils
 import Chainweb.Version as V
 import Chainweb.Version.Guards as V
@@ -187,15 +188,21 @@ runVerifiers txCtx cmd = do
       let initGasRemaining = MilliGas $ case (gasToMilliGas (gasLimit ^. _GasLimit), gasUsed) of
             (MilliGas gasLimitMilliGasWord, MilliGas gasUsedMilliGasWord) -> gasLimitMilliGasWord - gasUsedMilliGasWord
       let allVerifiers = verifiersAt v (_chainId txCtx) (ctxParentForkNumber txCtx) (ctxCurrentBlockHeight txCtx)
-      -- The verifier plugin interface is now typed in Pact 5's own
-      -- 'Pact.Core' types, so the verifiers travel through unchanged: the
-      -- Pact-5 -> Pact-4 down-conversion that used to sit here (a lossy
-      -- JSON round-trip through 'fromJuste') is gone, along with its gas
-      -- round-trip through 'Int64'.
-      verifierResult <- liftIO $ runVerifierPlugins
+      -- From StoaAuditFix on, the verifier plugin interface is typed in Pact
+      -- 5's own 'Pact.Core' types, so the verifiers travel through unchanged.
+      -- Below the fork, blocks keep the pipeline they were validated with:
+      -- the Pact-5 -> Pact-4 down-conversion (a lossy JSON round-trip through
+      -- 'fromJuste'), the Pact-4-typed plugins and the gas round-trip through
+      -- 'Int64' (see "Chainweb.VerifierPlugin.Legacy").
+      verifierResult <- liftIO $ if guardCtx stoaAuditFix txCtx
+        then runVerifierPlugins
           (_chainwebVersion txCtx, _chainId txCtx, ctxCurrentBlockHeight txCtx) logger
           allVerifiers
           (milliGasToGas initGasRemaining)
+          (fromMaybe [] $ cmd ^. cmdPayload . pVerifiers)
+        else LegacyVerifiers.runLegacyVerifiers
+          (_chainwebVersion txCtx, _chainId txCtx, ctxCurrentBlockHeight txCtx) (ctxParentForkNumber txCtx) logger
+          initGasRemaining
           (fromMaybe [] $ cmd ^. cmdPayload . pVerifiers)
       case verifierResult of
         Left err -> do

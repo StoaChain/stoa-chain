@@ -52,8 +52,10 @@ import qualified Chainweb.Test.MinerReward (tests)
 import qualified Chainweb.Test.Stoa.AuditFixFork (tests)
 import qualified Chainweb.Test.Stoa.AuditFixTransition (tests)
 import qualified Chainweb.Test.Stoa.GasFloor (tests)
+import qualified Chainweb.Test.Stoa.LegacyVerifiers (tests)
 import qualified Chainweb.Test.Stoa.RetiredPactFlags (tests)
 import qualified Chainweb.Test.Stoa.VerifierGas (tests)
+import qualified Chainweb.Test.Stoa.VerifierTransition (tests)
 import qualified Chainweb.Test.Stoa.YinTransition (tests)
 import qualified Chainweb.Test.Mining (tests)
 import qualified Chainweb.Test.Misc (tests)
@@ -126,6 +128,7 @@ suite rdb =
         , Chainweb.Test.Pact5.SignedListPluginTests.tests rdb
         , Chainweb.Test.Stoa.YinTransition.tests rdb
         , Chainweb.Test.Stoa.AuditFixTransition.tests rdb
+        , Chainweb.Test.Stoa.VerifierTransition.tests rdb
         , Chainweb.Test.Pact5.TransactionTests.tests
         , Chainweb.Test.Pact4Reference.Wire.tests
         , Chainweb.Test.Pact4Reference.Gas.tests
@@ -144,6 +147,7 @@ suite rdb =
         , Chainweb.Test.Stoa.GasFloor.tests
         , Chainweb.Test.Stoa.RetiredPactFlags.tests
         , Chainweb.Test.Stoa.VerifierGas.tests
+        , Chainweb.Test.Stoa.LegacyVerifiers.tests
         , Chainweb.Test.Misc.tests
         , Chainweb.Test.Version.tests
         , testProperties "Chainweb.Test.Chainweb.Utils.Paging" Chainweb.Test.Chainweb.Utils.Paging.properties

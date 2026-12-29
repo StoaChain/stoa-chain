@@ -84,9 +84,10 @@ import System.LogLevel (LogLevel(..))
 -- Harness
 
 -- | The real Stoa context. Chain 0, at a height well past genesis so nothing
--- accidentally depends on a genesis special case. Stoa's verifier rule is
--- @Bottom (minBound, …)@, so the height does not change the enabled set — which
--- 'reachabilityTests' asserts rather than assumes.
+-- accidentally depends on a genesis special case. Stoa's verifier rule changes
+-- the enabled set only at StoaAuditFix (hyperlane_v3_message is not enabled
+-- from there on), far above this height — which 'reachabilityTests' asserts
+-- rather than assumes.
 stoaCtx :: (ChainwebVersion, ChainId, BlockHeight)
 stoaCtx = (stoa, unsafeChainId 0, BlockHeight 1_000)
 
