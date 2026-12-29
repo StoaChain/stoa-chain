@@ -222,7 +222,6 @@ mkPactServiceEnv ver chainwebLogger txFailuresCounter bhDb pdb config checkpoint
     , _psCheckpointer = checkpointer
     , _psPdb = pdb
     , _psBlockHeaderDb = bhDb
-    , _psMinerRewards = readRewards
     , _psReorgLimit = _pactReorgLimit config
     , _psPreInsertCheckTimeout = _pactPreInsertCheckTimeout config
     , _psOnFatalError = defaultOnFatalError (logFunctionText chainwebLogger)

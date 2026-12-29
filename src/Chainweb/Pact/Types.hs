@@ -43,7 +43,6 @@ module Chainweb.Pact.Types
   , psCheckpointer
   , psPdb
   , psBlockHeaderDb
-  , psMinerRewards
   , psReorgLimit
   , psPreInsertCheckTimeout
   , psOnFatalError
@@ -473,7 +472,6 @@ data PactServiceEnv logger tbl = PactServiceEnv
     , _psCheckpointer :: !(Checkpointer logger)
     , _psPdb :: !(PayloadDb tbl)
     , _psBlockHeaderDb :: !BlockHeaderDb
-    , _psMinerRewards :: !MinerRewards
     , _psPreInsertCheckTimeout :: !Micros
     -- ^ Maximum allowed execution time for the transactions validation.
     , _psReorgLimit :: !RewindLimit
