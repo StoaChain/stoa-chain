@@ -312,6 +312,7 @@ validateParsedChainwebTx _logger v cid db _blockHandle txValidationTime bh isGen
       checkTimes tx
       checkGasPrice tx
       checkEmptyCode tx
+      checkNetworkId tx
       return ()
   where
 
@@ -382,6 +383,22 @@ validateParsedChainwebTx _logger v cid db _blockHandle txValidationTime bh isGen
                 PactRPC.Exec (PactRPC.ExecMsg code _)
                     | null (Pact5._pcExps code) -> throwError InsertErrorEmptyCode
                 _ -> pure ()
+
+    -- | StoaChain, from 'StoaAuditFix' on: a transaction must carry this
+    -- network's id ('Pact5.assertNetworkId'); one made for another network,
+    -- or for none, is refused. The mempool already refuses such a
+    -- transaction (its pure pre-insert check), but that is admission policy;
+    -- this makes it a rule of block validation. Below the fork it is a no-op,
+    -- so every block before it validates exactly as before.
+    checkNetworkId :: Pact5.Transaction -> ExceptT InsertError IO ()
+    checkNetworkId t =
+        when (stoaAuditFix v cid bh) $
+            unless (Pact5.assertNetworkId v nid) $
+                throwError $ InsertErrorWrongNetwork
+                    (getChainwebVersionName (_versionName v))
+                    (maybe "(none)" _networkId nid)
+      where
+        nid = view (Pact5.cmdPayload . Pact5.payloadObj . Pact5.pNetworkId) t
 
     checkTxHash :: Pact5.Transaction -> ExceptT InsertError IO ()
     checkTxHash t = do

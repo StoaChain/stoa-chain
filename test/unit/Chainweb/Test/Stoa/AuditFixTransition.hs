@@ -293,6 +293,7 @@ tests baseRdb = testGroup "StoaAuditFix transition (test version)"
     , pact54FixTest baseRdb
     , emptyCodeTest baseRdb
     , emptyOutputTest baseRdb
+    , networkIdTest baseRdb
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -664,6 +665,69 @@ emptyCodeTest baseRdb = testCaseSteps "code without a Pact expression: admitted 
             validateAsNewestBlock fx [carried] >>= \case
                 Right () -> assertFailure "a block carrying code without a Pact expression was accepted"
                 Left e -> sshow e & textContains emptyCodeError
+
+-- -------------------------------------------------------------------------- --
+-- Network id
+
+-- | A transaction made for another network (here @mainnet01@), or for no
+-- network, next to one made for this network. The mempool refuses the first
+-- two at @/send@ on both sides of the height (its pure pre-insert check, which
+-- is admission policy), so they reach a block only through a mempool that
+-- holds them unchecked -- 'insertUnchecked' -- as another node's may.
+networkIdTest :: RocksDb -> TestTree
+networkIdTest baseRdb = testCaseSteps "a transaction for another network: accepted in a block below the height and refused from it" $ \step ->
+    runResourceT $ do
+        fx <- mkFixture v baseRdb
+        liftIO $ do
+            let txFor nonce nid = buildTextCmdWith nid
+                    $ set cbNonce (Just nonce)
+                    $ set cbRPC (mkExec' "(+ 1 2)")
+                    $ defaultCmd chain0
+                otherNetwork = Just (PCD.NetworkId "mainnet01")
+                ownName = getChainwebVersionName (_versionName v)
+                metadataMismatch = "conflicts with this endpoint"
+
+            step "mine until the newest blocks are at 18"
+            mineTo fx (forkHeight - 2)
+
+            step "/send refuses the other network's transaction and the one without a network id (admission policy)"
+            forM_ [("snd-other", otherNetwork), ("snd-none", Nothing)] $ \(nonce, nid) -> do
+                tx <- txFor nonce nid
+                send fx v chain0 [tx]
+                    & P.throws ? P.match _FailureResponse ? P.fun responseBody ? textContains metadataMismatch
+
+            step "the block at 19: all three pass the validation of a block and are mined"
+            preOther <- txFor "pre-other" otherNetwork
+            preNone <- txFor "pre-none" Nothing
+            preOwn <- txFor "pre-own" (Just ownNetworkId)
+            admission fx [preOther, preNone, preOwn] >>= P.list (replicate 3 (P.equals Nothing))
+            insertUnchecked fx [preOther, preNone]
+            send fx v chain0 [preOwn]
+            mineAndPoll fx [preOther, preNone, preOwn] >>= P.list (replicate 3 (okAt (forkHeight - 1)))
+
+            step "the block at 20: the validation of a block refuses the first two"
+            pstOther <- txFor "pst-other" otherNetwork
+            pstNone <- txFor "pst-none" Nothing
+            pstOwn <- txFor "pst-own" (Just ownNetworkId)
+            admission fx [pstOther, pstNone, pstOwn] >>= P.list
+                [ P.equals (Just (InsertErrorWrongNetwork ownName "mainnet01"))
+                , P.equals (Just (InsertErrorWrongNetwork ownName "(none)"))
+                , P.equals Nothing
+                ]
+            insertUnchecked fx [pstOther, pstNone]
+            send fx v chain0 [pstOwn]
+            mined <- CutFixture.advanceAllChains fx
+            assertEqual "the transactions of the block at 20 on chain 0"
+                [cmdToRequestKey pstOwn] (blockRequestKeys mined)
+            poll fx v chain0 (cmdToRequestKey <$> [pstOther, pstNone, pstOwn])
+                >>= P.list [notMined, notMined, okAt forkHeight]
+
+            -- Last: this stops the pact service of chain 0 in this fixture.
+            step "block validation refuses a block that carries one"
+            carried <- txFor "blk-other" otherNetwork
+            validateAsNewestBlock fx [carried] >>= \case
+                Right () -> assertFailure "a block carrying another network's transaction was accepted"
+                Left e -> sshow e & textContains "Wrong network"
 
 -- | 'applyCmd' on an evaluation that produced no output (the code above,
 -- reaching it directly): below the height its result never returns -- it is
