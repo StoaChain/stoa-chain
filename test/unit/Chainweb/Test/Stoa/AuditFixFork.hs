@@ -21,8 +21,10 @@
 --   3. Below the height every evaluation site ('ExecSite') runs with both of
 --      the engine's Stoa disable flags, and @/local@ and transactions with
 --      'FlagDisablePact54Fix' too, so replaying history keeps the engine's
---      pre-fork behaviour; at and after the height none of them is set, and
---      nothing else about a site's flags changes at the boundary.
+--      pre-fork behaviour; at and after the height none of them is set,
+--      every site carries 'FlagDisableRetiredNatives' instead (the retired
+--      natives no longer resolve), and nothing else about a site's flags
+--      changes at the boundary.
 --
 --   4. Every test version has 'StoaAuditFix' at 'ForkNever', so the test
 --      suite runs the pre-fork behaviour everywhere -- except the one
@@ -181,6 +183,11 @@ switchedFlags site
     | site `elem` pact54FixSites = Set.insert FlagDisablePact54Fix disableFlags
     | otherwise = disableFlags
 
+-- | Everything a site gains at the activation height:
+-- 'FlagDisableRetiredNatives', on every site.
+addedFlags :: Set ExecutionFlag
+addedFlags = Set.singleton FlagDisableRetiredNatives
+
 allSites :: [ExecSite]
 allSites = [minBound .. maxBound]
 
@@ -212,11 +219,24 @@ stoaFlagTests =
                 assertBool (show (site, cid, h))
                     (not (FlagDisablePact54Fix `Set.member` execSiteFlags site (ctxAt stoa cid h)))
 
-    , testCase "crossing the height changes exactly the switched flags" $
-        forM_ stoaChains $ \cid -> forM_ allSites $ \site ->
-            assertEqual (show (site, cid))
-                (execSiteFlags site (ctxAt stoa cid (auditFixActivation - 1)))
-                (execSiteFlags site (ctxAt stoa cid auditFixActivation) `Set.union` switchedFlags site)
+    , testCase "FlagDisableRetiredNatives: on no site below the height" $
+        forM_ stoaChains $ \cid -> forM_ preForkHeights $ \h -> forM_ allSites $ \site ->
+            assertBool (show (site, cid, h))
+                (Set.disjoint addedFlags (execSiteFlags site (ctxAt stoa cid h)))
+
+    , testCase "FlagDisableRetiredNatives: on every site at and after the height" $
+        forM_ stoaChains $ \cid -> forM_ postForkHeights $ \h -> forM_ allSites $ \site ->
+            assertBool (show (site, cid, h))
+                (addedFlags `Set.isSubsetOf` execSiteFlags site (ctxAt stoa cid h))
+
+    , testCase "crossing the height drops exactly the switched flags and adds FlagDisableRetiredNatives" $
+        forM_ stoaChains $ \cid -> forM_ allSites $ \site -> do
+            let flagsBelow = execSiteFlags site (ctxAt stoa cid (auditFixActivation - 1))
+                flagsAt = execSiteFlags site (ctxAt stoa cid auditFixActivation)
+            assertEqual (show (site, cid) <> ": below the height")
+                flagsBelow ((flagsAt `Set.difference` addedFlags) `Set.union` switchedFlags site)
+            assertEqual (show (site, cid) <> ": at the height")
+                flagsAt ((flagsBelow `Set.difference` switchedFlags site) `Set.union` addedFlags)
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -281,6 +301,13 @@ testVersionTests =
                     assertBool (show (_versionName v, cid, h, site))
                         (FlagDisablePact54Fix `Set.member` execSiteFlags site (ctxAt v cid h))
 
+    , testCase "and no site of any other test version carries FlagDisableRetiredNatives" $
+        forM_ (filter (not . isTransitionVersion) testVersionSample) $ \v -> forM_ (toList (chainIds v)) $ \cid ->
+            forM_ [BlockHeight 1, BlockHeight 20, BlockHeight 1_000, BlockHeight 10_000_000] $ \h ->
+                forM_ allSites $ \site ->
+                    assertBool (show (_versionName v, cid, h, site))
+                        (Set.disjoint addedFlags (execSiteFlags site (ctxAt v cid h)))
+
     , testCase "the name exemption covers exactly the transition version" $
         assertEqual "exempted versions"
             [ _versionName (auditFixTransitionCpmTestVersion g) | g <- [singletonChainGraph, petersenChainGraph] ]
@@ -301,6 +328,16 @@ testVersionTests =
                 forM_ [transitionHeight, transitionHeight + 1, BlockHeight 1_000, BlockHeight 10_000_000] $ \h ->
                     assertBool (show (_versionName v, cid, h, site) <> ": at or after the height")
                         (Set.disjoint (switchedFlags site) (execSiteFlags site (ctxAt v cid h)))
+
+    , testCase "the transition version: FlagDisableRetiredNatives at and after the height and not below it" $
+        forM_ (filter isTransitionVersion testVersionSample) $ \v -> forM_ (toList (chainIds v)) $ \cid ->
+            forM_ allSites $ \site -> do
+                forM_ [BlockHeight 1, BlockHeight 2, transitionHeight - 1] $ \h ->
+                    assertBool (show (_versionName v, cid, h, site) <> ": below the height")
+                        (Set.disjoint addedFlags (execSiteFlags site (ctxAt v cid h)))
+                forM_ [transitionHeight, transitionHeight + 1, BlockHeight 1_000, BlockHeight 10_000_000] $ \h ->
+                    assertBool (show (_versionName v, cid, h, site) <> ": at or after the height")
+                        (addedFlags `Set.isSubsetOf` execSiteFlags site (ctxAt v cid h))
 
     -- What a fork-number guard on 'Chainweb32' gives on the test versions:
     -- every one of them except the transition version has 'Chainweb32' at

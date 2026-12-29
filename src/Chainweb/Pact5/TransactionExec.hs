@@ -1010,11 +1010,14 @@ data ExecSite
 -- ('guardDisableStoaYieldFixFlags', 'guardDisableStoaRowGasFixFlags'). Every
 -- site carries those, so no evaluation of a block below the fork runs the
 -- engine's post-fork behaviour. @/local@ and transactions also carry
--- 'FlagDisablePact54Fix' below the fork ('guardDisablePact54FixFlags').
+-- 'FlagDisablePact54Fix' below the fork ('guardDisablePact54FixFlags'). At
+-- and after the fork every site carries 'FlagDisableRetiredNatives'
+-- ('guardDisableRetiredNativesFlags').
 execSiteFlags :: ExecSite -> TxContext -> Set ExecutionFlag
 execSiteFlags site txCtx = siteFlags site
     `Set.union` guardDisableStoaYieldFixFlags txCtx
     `Set.union` guardDisableStoaRowGasFixFlags txCtx
+    `Set.union` guardDisableRetiredNativesFlags txCtx
   where
   siteFlags = \case
     ExecLocal -> aggregateFlags txCtx
@@ -1060,6 +1063,16 @@ guardDisableStoaRowGasFixFlags :: TxContext -> Set ExecutionFlag
 guardDisableStoaRowGasFixFlags txCtx
   | guardCtx stoaAuditFix txCtx = Set.empty
   | otherwise = Set.singleton FlagDisableStoaRowGasFix
+
+-- | 'FlagDisableRetiredNatives' at and after 'StoaAuditFix': from the fork
+-- on, the natives StoaChain retires (Kadena's Hyperlane token-bridge
+-- natives) no longer resolve, on any evaluation site; absent below it, where
+-- they did. Unlike the flags above this one switches no engine fix off: it
+-- takes a feature away.
+guardDisableRetiredNativesFlags :: TxContext -> Set ExecutionFlag
+guardDisableRetiredNativesFlags txCtx
+  | guardCtx stoaAuditFix txCtx = Set.singleton FlagDisableRetiredNatives
+  | otherwise = Set.empty
 
 -- | 'FlagDisablePact54Fix' below 'StoaAuditFix' (the engine's pre-fork
 -- behaviour); absent at and after it. Used by @/local@ and transactions.

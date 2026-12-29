@@ -105,7 +105,7 @@ source-repository-package
 source-repository-package
     type: git
     location: https://github.com/StoaChain/pact-ultra
-    tag: b466336411e9e5f4cc777b4567d4e1ddb05fabba
+    tag: 62f343951e84cd8b49c55a592239c3f7c0fe4193
 
 source-repository-package
     type: git
