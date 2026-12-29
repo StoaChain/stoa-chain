@@ -122,8 +122,6 @@ import GHC.Stack
 import Hedgehog hiding (Update)
 import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
-import "pact" Pact.Types.Command qualified as Pact4
-import "pact" Pact.Types.Hash qualified as Pact4
 import Numeric.AffineSpace
 import Pact.Core.Builtin
 import Pact.Core.Capabilities

@@ -39,7 +39,6 @@ import Control.Monad.Except
 import Control.Monad.IO.Class
 import Control.Monad.Reader
 import Control.Monad.Trans.Resource
-import Data.Aeson qualified as Aeson
 import Data.Decimal
 import Data.HashMap.Strict qualified as HashMap
 import Data.IORef
@@ -65,14 +64,18 @@ import Pact.Core.Persistence hiding (pactDb)
 import Pact.Core.SPV (noSPVSupport)
 import Pact.Core.Verifiers
 import Chainweb.Pact.KeySet qualified as Pact4
+import Chainweb.Pact.RestAPI.Command qualified as Wire
+import Chainweb.Payload (TransactionOutput(..))
+import Chainweb.SPV.EventProof (OutputEvents(..), transactionOutputEvents)
+import Chainweb.SPV.OutputProof (transactionOutputRequestKey)
+import Data.ByteString.Short qualified as SBS
+import Data.Vector qualified as V
+import Data.Void (absurd)
 import Pact.JSON.Encode qualified as J
--- Pact 4 is only used by testCommandResult5To4, see 'toPact4CommandResult'.
-import Pact.Types.Command qualified as P4
-import Pact.Types.Hash qualified as P4
 import PropertyMatchers ((?), pattern (:=>))
 import PropertyMatchers qualified as P
 import Test.Tasty
-import Test.Tasty.HUnit (assertEqual, testCase)
+import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 import Text.Printf
 import Chainweb.Logger
 import Chainweb.Pact.Backend.InMemDb qualified as InMemDb
@@ -100,7 +103,7 @@ tests baseRdb = testGroup "Pact5 TransactionExecTest"
     , testCase "writes from failed transaction should not make it into the db" (testWritesFromFailedTxDontMakeItIn baseRdb)
     , testCase "quirk spec" (quirkSpec baseRdb)
     , testCase "test writes to nonexistent tables" (testWritesToNonExistentTables baseRdb)
-    , testCase "test CommandResult 5 is valid for 4" (testCommandResult5To4 baseRdb)
+    , testCase "test CommandResult 5 is read by the SPV proofs" (testCommandResultSpvDecoding baseRdb)
     , testCase "test hash-keccak256" (testKeccak256 baseRdb)
     ]
 
@@ -941,37 +944,57 @@ testKeccak256 rdb = readFromAfterGenesis v rdb $ do
                 , P.fun _crGas ? P.equals ? Gas 75
                 ]
 
-testCommandResult5To4 :: RocksDb -> IO ()
-testCommandResult5To4 rdb = readFromAfterGenesis v rdb $ do
-    txCtx <- TxContext <$> view psParentHeader <*> pure noMiner
-    pactTransaction Nothing $ \pactDb -> do
-        cmd <- buildCwCmd v
-            $ set cbRPC (mkExec' "(+ 1 'hello)")
-            $ defaultCmd cid
-
-        logger <- testLogger
-        applyCmd logger Nothing pactDb txCtx (TxBlockIdx 0) noSPVSupport (Gas 1) (view payloadObj <$> cmd)
-            >>= P.checkAll
-            [ P.match _Right
-                ? P.fun _crResult
-                ? P.match _PactResultErr
-                ? P.succeed
-            , P.match _Right
-                ? P.fun (fmap pactErrorToOnChainError)
-                ? P.fun hashPact5TxLogs
-                ? P.fun toPact4CommandResult
-                ? P.forced
+-- | The SPV payload proofs (@/spv2@) read two fields of a transaction output:
+-- its request key ('transactionOutputRequestKey') and its events
+-- ('transactionOutputEvents'). Check that they read back exactly what Pact 5
+-- wrote, encoded the way a block stores it, for a failed transaction and for
+-- a transfer with events.
+testCommandResultSpvDecoding :: RocksDb -> IO ()
+testCommandResultSpvDecoding rdb = do
+    checkSpvDecoding "failed transaction"
+        $ set cbRPC (mkExec' "(+ 1 'hello)")
+        $ defaultCmd cid
+    checkSpvDecoding "transfer"
+        $ set cbSigners
+            [ mkEd25519Signer' sender00
+                [ CapToken (QualifiedName "GAS" coinModuleName) []
+                , CapToken (QualifiedName "TRANSFER" coinModuleName) [PString "sender00", PString "sender01", PDecimal 1.0]
+                ]
             ]
-
--- | Re-read a Pact 5 command result with Pact 4's decoder. The SPV output
--- proof code (Chainweb.SPV.OutputProof) still decodes transaction outputs as
--- Pact 4 command results, which is what testCommandResult5To4 guards; this
--- helper (and the Pact 4 imports above) go when that code moves off Pact 4.
-toPact4CommandResult :: TestPact5CommandResult -> P4.CommandResult P4.Hash
-toPact4CommandResult cr5 =
-    case Aeson.eitherDecodeStrictText (J.encodeText cr5) of
-        Left err -> error $ "toPact4CommandResult: decode failed: " ++ err
-        Right cr4 -> cr4
+        $ set cbRPC (mkExec' "(coin.transfer 'sender00 'sender01 1.0)")
+        $ defaultCmd cid
+    -- a coinbase output: its request key is the UTF-8 of the parent block
+    -- hash's base64url text, 43 bytes, which Pact 5's decoder rejects
+    readFromAfterGenesis v rdb $ pactTransaction Nothing $ \pactDb -> do
+        let txCtx = TxContext {_tcParentHeader = ParentHeader (gh v cid), _tcMiner = noMiner}
+        logger <- testLogger
+        cr <- applyCoinbase logger pactDb 5 txCtx
+            >>= either (\e -> error $ "coinbase failed: " <> show e) return
+        let txOut = TransactionOutput $ J.encodeStrict $ pactErrorToOnChainError . absurd <$> hashPact5TxLogs cr
+        outRk <- transactionOutputRequestKey txOut
+        assertEqual "coinbase: request key" (Wire.fromPact5RequestKey (_crReqKey cr)) outRk
+        assertEqual "coinbase: request key length" 43 (SBS.length (Wire.unHash (Wire.unRequestKey outRk)))
+        OutputEvents eventsRk outEvents <- transactionOutputEvents txOut
+        assertEqual "coinbase: request key of the events" outRk eventsRk
+        assertEqual "coinbase: events" (_crEvents cr) (V.toList outEvents)
+  where
+    checkSpvDecoding :: String -> CmdBuilder -> IO ()
+    checkSpvDecoding testName cmdBuilder = readFromAfterGenesis v rdb $ do
+        txCtx <- TxContext <$> view psParentHeader <*> pure noMiner
+        pactTransaction Nothing $ \pactDb -> do
+            cmd <- buildCwCmd v cmdBuilder
+            logger <- testLogger
+            cr <- applyCmd logger Nothing pactDb txCtx (TxBlockIdx 0) noSPVSupport (Gas 1) (view payloadObj <$> cmd)
+                >>= either (\e -> error $ testName <> ": gas purchase failed: " <> show e) return
+            -- the bytes of the output, as 'toPayloadWithOutputs' stores them
+            let txOut = TransactionOutput $ J.encodeStrict $ pactErrorToOnChainError <$> hashPact5TxLogs cr
+            outRk <- transactionOutputRequestKey txOut
+            assertEqual (testName <> ": request key") (Wire.fromPact5RequestKey (_crReqKey cr)) outRk
+            OutputEvents eventsRk outEvents <- transactionOutputEvents txOut
+            assertEqual (testName <> ": request key of the events") outRk eventsRk
+            assertEqual (testName <> ": events") (_crEvents cr) (V.toList outEvents)
+            -- a failed transaction has events too: the transfer that pays its gas
+            assertBool (testName <> ": has events") (not (V.null outEvents))
 
 cid :: ChainId
 cid = unsafeChainId 0

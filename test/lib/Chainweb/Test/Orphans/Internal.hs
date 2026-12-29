@@ -88,10 +88,12 @@ import GHC.Stack
 import Numeric.Natural
 
 import qualified Pact.Core.ChainData as Pact5 (ChainId(..))
+import Pact.Core.Capabilities (PactEvent(..))
+import Pact.Core.Command.Types (CommandResult(..))
+import Pact.Core.Literal (Literal(..))
+import Pact.Core.PactValue (PactValue(..))
+import Pact.Core.StableEncoding (StableEncoding(..))
 import qualified Pact.JSON.Encode as J
-import Pact.Types.Command
-import Pact.Types.PactValue
-import Pact.Types.Runtime (PactEvent(..), Literal(..))
 
 import Prelude hiding (Applicative(..))
 
@@ -687,7 +689,10 @@ hasHeader mlog = case go (sing @N @i) mlog of
 -- -------------------------------------------------------------------------- --
 -- Output MerkleProofs / Netsted Merkle Proof
 
-arbitraryPayloadWithStructuredOutputs :: Gen (V.Vector RequestKey, PayloadWithOutputs)
+-- | A payload whose transaction outputs are Pact 5 command results with
+-- events, together with the request keys of its transactions.
+--
+arbitraryPayloadWithStructuredOutputs :: Gen (V.Vector Wire.RequestKey, PayloadWithOutputs)
 arbitraryPayloadWithStructuredOutputs = resize 10 $ do
     txs <- V.fromList . L.nubBy ((==) `on` _crReqKey . snd)
         <$> listOf ((,) <$> arbitrary @Transaction <*> genResult)
@@ -695,7 +700,7 @@ arbitraryPayloadWithStructuredOutputs = resize 10 $ do
         <$> arbitrary
         <*> arbitrary
         <*> pure (fmap (TransactionOutput . J.encodeStrict) <$> txs)
-    return (_crReqKey . snd <$> txs, payloads)
+    return (Wire.fromPact5RequestKey . _crReqKey . snd <$> txs, payloads)
   where
     genResult = arbitraryCommandResultWithEvents arbitraryProofPactEvent
 
@@ -735,7 +740,7 @@ mkTestOutputProof
     . MerkleHashAlgorithm a
     => HasCallStack
     => PayloadWithOutputs
-    -> RequestKey
+    -> Wire.RequestKey
     -> PayloadProof a
 mkTestOutputProof p reqKey = unsafePerformIO $ createOutputProof_ @a p reqKey
 
@@ -758,7 +763,7 @@ mkTestEventsProof
     . MerkleHashAlgorithm a
     => HasCallStack
     => PayloadWithOutputs
-    -> RequestKey
+    -> Wire.RequestKey
     -> PayloadProof a
 mkTestEventsProof p reqKey = unsafePerformIO $ createEventsProof_ @a p reqKey
 
@@ -861,12 +866,12 @@ arbitraryEventPactValue = oneof
 
 -- | Arbitrary Pact events that are supported in events proofs
 --
-arbitraryProofPactEvent :: Gen PactEvent
+arbitraryProofPactEvent :: Gen (PactEvent PactValue)
 arbitraryProofPactEvent = PactEvent
-    <$> arbitrary
-    <*> listOf arbitraryEventPactValue
-    <*> arbitrary
-    <*> arbitrary
+    <$> arbitrary -- name
+    <*> listOf arbitraryEventPactValue -- parameters
+    <*> arbitrary -- module
+    <*> arbitrary -- module hash
 
 arbitraryOutputEvents :: Gen OutputEvents
 arbitraryOutputEvents = OutputEvents
@@ -878,12 +883,16 @@ instance Arbitrary OutputEvents where
 
 -- | Events that are supported in proofs
 --
-newtype ProofPactEvent = ProofPactEvent { getProofPactEvent :: PactEvent }
+newtype ProofPactEvent = ProofPactEvent { getProofPactEvent :: PactEvent PactValue }
     deriving (Show)
-    deriving newtype (Eq, FromJSON)
+    deriving newtype (Eq)
+
+instance FromJSON ProofPactEvent where
+    parseJSON = fmap (ProofPactEvent . _stableEncoding) . parseJSON
+    {-# INLINEABLE parseJSON #-}
 
 instance ToJSON ProofPactEvent where
-    toJSON = J.toJsonViaEncode . getProofPactEvent
+    toJSON = J.toJsonViaEncode . StableEncoding . getProofPactEvent
     {-# INLINEABLE toJSON #-}
 
 instance Arbitrary ProofPactEvent where

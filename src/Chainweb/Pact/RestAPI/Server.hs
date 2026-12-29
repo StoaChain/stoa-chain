@@ -119,11 +119,6 @@ import Chainweb.WebPactExecutionService
 
 import qualified Pact.JSON.Encode as J
 
--- Pact 4 is only used to hand a request key to the SPV proof functions (see
--- 'spv2Handler'), which still take Pact 4's 'Pact4.RequestKey'.
-import qualified Pact.Types.Command as Pact4 (RequestKey(..))
-import qualified Pact.Types.Hash as Pact4 (Hash(..))
-
 import qualified Pact.Core.ChainData as Pact5 (ChainId(..))
 import qualified Pact.Core.Command.Types as Pact5
 import qualified Pact.Core.Pretty as Pact5
@@ -513,7 +508,7 @@ spv2Handler l cdb cid r = case _spvSubjectIdType sid of
         :: forall a
         . MerkleHashAlgorithm a
         => MerkleHashAlgorithmName a
-        => (BlockHeaderDb -> PayloadDb tbl -> Natural -> BlockHash -> Pact4.RequestKey -> IO (PayloadProof a))
+        => (BlockHeaderDb -> PayloadDb tbl -> Natural -> BlockHash -> RequestKey -> IO (PayloadProof a))
         -> Handler SomePayloadProof
     proof f = SomePayloadProof <$> do
         validateRequestKey rk
@@ -527,7 +522,7 @@ spv2Handler l cdb cid r = case _spvSubjectIdType sid of
 
         let confDepth = fromMaybe (diameter (chainGraphAt cdb bhe)) $ _spv2ReqMinimalProofDepth r
 
-        liftIO (tryAllSynchronous $ f bdb pdb confDepth bha (toPact4RequestKey rk)) >>= \case
+        liftIO (tryAllSynchronous $ f bdb pdb confDepth bha rk) >>= \case
             Left e -> toErr $ "SPV proof creation failed:" <> sshow e
             Right q -> return q
 
@@ -537,8 +532,6 @@ spv2Handler l cdb cid r = case _spvSubjectIdType sid of
     pe = _webPactExecutionService $ view CutDB.cutDbPactService cdb
     ph = unRequestKey rk
 
-    -- the SPV proof functions still take Pact 4's request key; same bytes
-    toPact4RequestKey (RequestKey (Hash h)) = Pact4.RequestKey (Pact4.Hash h)
     bdb = fromJuste $ preview (CutDB.cutDbBlockHeaderDb cid) cdb
     pdb = view CutDB.cutDbPayloadDb cdb
 

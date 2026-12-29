@@ -51,13 +51,12 @@ import qualified Data.Text as T
 
 import GHC.Generics
 
-import Pact.Types.Command
-
 -- internal modules
 
 import Chainweb.Crypto.MerkleLog
 import Chainweb.MerkleLogHash
 import Chainweb.MerkleUniverse
+import Chainweb.Pact.RestAPI.Command (RequestKey)
 import Chainweb.Utils
 
 -- -------------------------------------------------------------------------- --

@@ -60,7 +60,9 @@ import Data.HashSet qualified as HashSet
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
+import Crypto.Hash.Algorithms (Keccak_256)
 import Data.Maybe (fromMaybe)
+import Data.Proxy (Proxy(..))
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
@@ -84,7 +86,7 @@ import PropertyMatchers qualified as P
 import Servant.Client
 import System.IO.Unsafe (unsafePerformIO)
 import Test.Tasty
-import Test.Tasty.HUnit (testCaseSteps, testCase, assertFailure)
+import Test.Tasty.HUnit (testCaseSteps, testCase, assertBool, assertEqual, assertFailure)
 
 import Pact.Core.Capabilities
 import Pact.Core.ChainData (TxCreationTime(..))
@@ -102,15 +104,26 @@ import Pact.Core.Names
 import Pact.Core.PactValue
 import Pact.Core.SPV
 
+import Chainweb.BlockHeader (blockHeight, blockPayloadHash)
 import Chainweb.ChainId
+import Chainweb.Crypto.MerkleLog (MerkleHashAlgorithm, MerkleHashAlgorithmName)
+import Chainweb.CutDB (cutDbBlockHeaderDb, cutDbPayloadDb)
 import Chainweb.CutDB.RestAPI.Server (someCutGetServer)
 import Chainweb.Graph (petersenChainGraph, singletonChainGraph, twentyChainGraph)
 import Chainweb.Mempool.Mempool (TransactionHash (..))
+import Chainweb.MerkleUniverse (ChainwebMerkleHashAlgorithm)
 import Chainweb.Pact.RestAPI.Client
 import Chainweb.Pact.RestAPI.Command qualified as Wire
 import Chainweb.Pact.RestAPI.Server
+import Chainweb.Pact.RestAPI.SPV (Spv2Request(..), SpvAlgorithm(..), SpvSubjectIdentifier(..), SpvSubjectType(..))
 import Chainweb.Pact.Types
+import Chainweb.Payload (PayloadWithOutputs_(..), TransactionOutput(..))
+import Chainweb.Payload.PayloadStore (lookupPayloadWithHeight)
 import Chainweb.RestAPI.Utils (someServerApplication)
+import Chainweb.SPV.EventProof (BlockEvents_(..), OutputEvents(..), getBlockEvents, runEventsProof)
+import Chainweb.SPV.OutputProof (runOutputProof)
+import Chainweb.SPV.PayloadProof (PayloadProof, SomePayloadProof)
+import Chainweb.Storage.Table (casLookupM)
 import Chainweb.Storage.Table.RocksDB
 import Chainweb.Test.Pact5.CmdBuilder
 import Chainweb.Test.Pact5.CutFixture (advanceAllChains, advanceAllChains_)
@@ -141,6 +154,7 @@ tests rdb = withResource' (evaluate httpManager >> evaluate cert) $ \_ ->
     testGroup "Pact5 RemotePactTest"
         [ testCaseSteps "crosschainTest" (crosschainTest rdb)
         , testCaseSteps "spvExpirationTest" (spvExpirationTest rdb)
+        , testCaseSteps "spv2ProofTest" (spv2ProofTest rdb)
         , sendInvalidTxsTest rdb
         , testCaseSteps "caplistTest" (caplistTest rdb)
         , testCaseSteps "pollingInvalidRequestKeyTest" (pollingInvalidRequestKeyTest rdb)
@@ -413,6 +427,95 @@ spvExpirationTest baseRdb _step = runResourceT $ do
                 [ P.fun _crResult ? P.match _PactResultErr ? P.fun _peMsg ? P.equals "Continuation error: spv verification failed: target header is not in the chain or is out of bounds"
                 ]
 
+-- | @/spv2@ over a real block. The result proof runs to the payload hash in
+-- the header of the block that holds the transaction, and its subject is the
+-- output of the transaction. The events proofs, with either hash algorithm,
+-- run to the events root of the block, and their subject is the events of the
+-- transaction.
+spv2ProofTest :: RocksDb -> Step -> IO ()
+spv2ProofTest baseRdb step = runResourceT $ do
+    let v = pact5InstantCpmTestVersion singletonChainGraph
+    let cid = unsafeChainId 0
+    fx <- mkFixture v baseRdb
+
+    liftIO $ do
+        tx <- buildTextCmd v
+            $ set cbSigners
+                [ mkEd25519Signer' sender00
+                    [ CapToken (QualifiedName "GAS" (ModuleName "coin" Nothing)) []
+                    , CapToken (QualifiedName "TRANSFER" (ModuleName "coin" Nothing))
+                        [ PString "sender00", PString "sender01", PDecimal 1.0 ]
+                    ]
+                ]
+            $ set cbRPC (mkExec' "(coin.transfer \"sender00\" \"sender01\" 1.0)")
+            $ defaultCmd cid
+        send fx v cid [tx]
+        let rk = cmdToRequestKey tx
+        let wireRk = Wire.fromPact5RequestKey rk
+        advanceAllChains_ fx
+        cr <- poll fx v cid [rk] >>= \case
+            [Just r] -> return r
+            r -> assertFailure $ "the transaction was not mined: " <> show r
+
+        step "the block of the transaction"
+        let cutDb = _cutFixture fx ^. CutFixture.fixtureCutDb
+        bh <- case cr ^? crMetaData . _Just . A.key "blockHash" of
+            Just j | A.Success h <- A.fromJSON j -> return h
+            _ -> assertFailure "the poll result does not name the block of the transaction"
+        hdr <- casLookupM (cutDb ^?! cutDbBlockHeaderDb cid) bh
+        pwo <- lookupPayloadWithHeight (view cutDbPayloadDb cutDb) (Just (view blockHeight hdr)) (view blockPayloadHash hdr) >>= \case
+            Just p -> return p
+            Nothing -> assertFailure "the payload of the block is missing"
+        -- found with Pact 5's own decoder, not with the decoder of the proofs
+        let isTx (_, o) = (_crReqKey <$> A.decodeStrict @TestPact5CommandResult (_transactionOutputBytes o)) == Just rk
+        txOut <- case V.find isTx (_payloadWithOutputsTransactions pwo) of
+            Just (_, o) -> return o
+            Nothing -> assertFailure "the transaction is not in the payload of its block"
+
+        step "result proof"
+        resultProof <- spv2Proof fx v cid
+            $ Spv2Request (SpvSubjectIdentifier SpvSubjectResult cid wireRk) Nothing SpvSHA512t_256
+        (resultRoot, resultSubject) <- runOutputProof
+            =<< decodeOrThrow @_ @(PayloadProof ChainwebMerkleHashAlgorithm) (A.encode resultProof)
+        assertEqual "the root of the result proof is the payload hash of the block"
+            (view blockPayloadHash hdr) resultRoot
+        assertEqual "the subject of the result proof is the output of the transaction"
+            txOut resultSubject
+
+        let eventsProof
+                :: forall a
+                . MerkleHashAlgorithm a
+                => MerkleHashAlgorithmName a
+                => Proxy a
+                -> SpvAlgorithm
+                -> IO ()
+            eventsProof _ alg = do
+                step $ "events proof " <> show alg
+                someEventsProof <- spv2Proof fx v cid
+                    $ Spv2Request (SpvSubjectIdentifier SpvSubjectEvents cid wireRk) Nothing alg
+                (eventsRoot, OutputEvents subjectRk subjectEvents) <- runEventsProof
+                    =<< decodeOrThrow @_ @(PayloadProof a) (A.encode someEventsProof)
+                BlockEvents expectedRoot _ <- getBlockEvents @_ @a pwo
+                assertEqual "the root of the events proof is the events root of the block"
+                    expectedRoot eventsRoot
+                assertEqual "the subject of the events proof is the transaction"
+                    wireRk subjectRk
+                assertEqual "the subject of the events proof holds the events of the transaction"
+                    (_crEvents cr) (V.toList subjectEvents)
+                assertBool "the transaction has events" (not (V.null subjectEvents))
+        eventsProof (Proxy @ChainwebMerkleHashAlgorithm) SpvSHA512t_256
+        eventsProof (Proxy @Keccak_256) SpvKeccak_256
+
+        step "a result proof with Keccak_256 is refused"
+        spv2Proof fx v cid (Spv2Request (SpvSubjectIdentifier SpvSubjectResult cid wireRk) Nothing SpvKeccak_256)
+            & P.throws ? P.match _FailureResponse ? P.fun responseStatusCode ? P.equals badRequest400
+
+        step "a proof deeper than the chain is refused"
+        spv2Proof fx v cid (Spv2Request (SpvSubjectIdentifier SpvSubjectResult cid wireRk) (Just 1000) SpvSHA512t_256)
+            & P.throws ? P.match _FailureResponse ? P.checkAll
+                [ P.fun responseStatusCode ? P.equals badRequest400
+                , P.fun responseBody ? textContains "SpvExceptionInsufficientProofDepth"
+                ]
 
 -- this test suite really wants you not to put any transactions into the final block.
 sendInvalidTxsTest :: RocksDb -> TestTree
@@ -1325,6 +1428,17 @@ spvTxOutProof fx v trgChain srcChain reqKey = do
     let pactTrgChain = Pact5.ChainId $ toText trgChain
     let wireReqKey = Wire.fromPact5RequestKey reqKey
     r <- runClientM (pactSpvApiClient v srcChain (SpvRequest wireReqKey pactTrgChain)) clientEnv
+    either (throwM . ClientException callStack) return r
+
+spv2Proof :: (HasCallStack, HasFixture fx)
+    => fx
+    -> ChainwebVersion
+    -> ChainId
+    -> Spv2Request
+    -> IO SomePayloadProof
+spv2Proof fx v cid req = do
+    clientEnv <- _serviceClientEnv <$> remotePactTestFixture fx
+    r <- runClientM (pactSpv2ApiClient v cid req) clientEnv
     either (throwM . ClientException callStack) return r
 
 pactDeadBeef :: RequestKey

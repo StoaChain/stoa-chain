@@ -71,7 +71,7 @@ import qualified Chainweb.Test.ResponseSizeLimiter
 import qualified Chainweb.Test.RestAPI (tests)
 import qualified Chainweb.Test.Roundtrips (tests)
 import qualified Chainweb.Test.SPV (tests)
-import qualified Chainweb.Test.SPV.EventProof (properties)
+import qualified Chainweb.Test.SPV.EventProof (tests)
 import qualified Chainweb.Test.Sync.WebBlockHeaderStore (properties)
 import qualified Chainweb.Test.TreeDB (properties)
 import qualified Chainweb.Test.TreeDB.RemoteDB
@@ -133,7 +133,7 @@ suite rdb =
         , Chainweb.Test.RestAPI.tests rdb
         , testGroup "SPV"
             [ Chainweb.Test.SPV.tests rdb
-            , Chainweb.Test.SPV.EventProof.properties
+            , Chainweb.Test.SPV.EventProof.tests
             ]
         , Chainweb.Test.Mempool.InMem.tests
         , Chainweb.Test.Mempool.Sync.tests

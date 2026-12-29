@@ -23,12 +23,12 @@ module Chainweb.Test.SPV.EventProof
 , properties
 , PactEventDecimal(..)
 , PactEventModRef(..)
-, isSupportedModRef
 
 -- * Test Cases
 , testCases
 ) where
 
+import Control.Exception (evaluate)
 import Control.Monad.Catch
 
 import Crypto.Hash.Algorithms
@@ -37,13 +37,15 @@ import Data.Aeson
 import Data.Aeson.QQ.Simple
 import Data.Aeson.Types
 import Data.Bifunctor
+import qualified Data.ByteString as B
 import Data.Decimal
 import Data.MerkleLog
 import qualified Data.Text as T
 import qualified Data.Vector as V
 
-import Pact.Types.Info
-import Pact.Types.Runtime hiding (fromText)
+import Pact.Core.Capabilities (PactEvent(..))
+import Pact.Core.ModRefs (ModRef(..))
+import Pact.Core.Names (ModuleName(..), NamespaceName(..), renderModuleName)
 
 import Test.QuickCheck
 import Test.Tasty
@@ -60,6 +62,7 @@ import Chainweb.SPV.OutputProof
 import Chainweb.SPV.PayloadProof
 import Chainweb.Test.Orphans.Internal
 import Chainweb.Utils hiding ((==>))
+import Chainweb.Utils.Serialization (runPutS)
 
 -- -------------------------------------------------------------------------- --
 -- Tests
@@ -85,6 +88,9 @@ properties = testGroup "Properties"
     , testGroup "decimal"
         [ testProperty "supportedDecimal" prop_supportedDecimal
         , testProperty "decimal" prop_decimal
+        ]
+    , testGroup "modref"
+        [ testProperty "modRef_unsupported" prop_modRef_unsupported
         ]
     , proof_properties
     ]
@@ -116,18 +122,26 @@ prop_decimal (PactEventDecimal d)
 -- -------------------------------------------------------------------------- --
 -- Pact Event ModRef
 
+-- | A module reference as the events-proof format stores it: a module name,
+-- without interfaces.
+--
 newtype PactEventModRef = PactEventModRef { _getPactEventModRef :: ModRef }
     deriving (Show, Eq, Ord)
 
 instance Arbitrary PactEventModRef where
     arbitrary = fmap PactEventModRef $ ModRef
         <$> arbitrary
-        <*> pure Nothing
-        <*> pure (Info Nothing)
+        <*> pure mempty
 
-isSupportedModRef :: ModRef -> Bool
-isSupportedModRef (ModRef _ Nothing (Info Nothing)) = True
-isSupportedModRef _ = False
+-- | A module reference cannot be encoded: every Pact 5 module reference
+-- carries its interfaces, which the format cannot store, so the encoding
+-- fails with the name of the module, as it did in 3.2.1.
+--
+prop_modRef_unsupported :: PactEventModRef -> Property
+prop_modRef_unsupported (PactEventModRef r) = ioProperty $ do
+    result <- try $ evaluate $ B.length $ runPutS $ encodeModRef r
+    return $ (result :: Either PactEventEncodingException Int)
+        === Left (UnsupportedModRefWithSpec (renderModuleName (_mrModule r)))
 
 -- -------------------------------------------------------------------------- --
 -- Int256
@@ -262,19 +276,19 @@ test0 = testCase "eventProof_0" $ do
     assertEqual "proof subject has correct requestKey" expectedReqKey
         $ _outputEventsRequestKey events
     assertEqual "event 0 has correct event name" expectedEventName
-        $ _eventName (_outputEventsEvents events V.! 0)
+        $ _peName (_outputEventsEvents events V.! 0)
     assertEqual "event 0 has correct module name" expectedEventModule
-        $ _eventModule (_outputEventsEvents events V.! 0)
+        $ _peModule (_outputEventsEvents events V.! 0)
     assertEqual "event 0 has correct module hash" expectedEventModuleHash
-        $ _eventModuleHash (_outputEventsEvents events V.! 0)
+        $ _peModuleHash (_outputEventsEvents events V.! 0)
     assertEqual "event 0 has correct number of parameters" expectedParamsCount
-        $ length (_eventParams (_outputEventsEvents events V.! 0))
+        $ length (_peArgs (_outputEventsEvents events V.! 0))
   where
     expectedRoot = fromJuste $ fromText "YjoxLRFXZcxOPRBX3cbDgvYiTriWSzfU4cxvtKDbjek"
     expectedReqKey = fromJuste $ decode "\"QiX2nIzoq21HoA7Hiq2Rjkx5Nl7jD-l4nUGOjsz8aPA\""
     expectedEventCount = 4
     expectedEventName = "TRANSFER"
-    expectedEventModule = ModuleName "kpenny" (Just "kswap")
+    expectedEventModule = ModuleName "kpenny" (Just (NamespaceName "kswap"))
     expectedEventModuleHash = fromJuste $ decode "\"2VPgtQUE8OoIVNgNPa_sLVmWXaYac1pZrLwd4t1YwUM\""
     expectedParamsCount = 3
 

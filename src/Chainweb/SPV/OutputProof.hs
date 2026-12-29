@@ -30,6 +30,7 @@ module Chainweb.SPV.OutputProof
 , outputMerkleProof
 , findTxIdx
 , getRequestKey
+, transactionOutputRequestKey
 ) where
 
 import Control.Lens (view)
@@ -38,6 +39,7 @@ import Control.Monad.Catch
 
 import Crypto.Hash.Algorithms
 
+import Data.Aeson (FromJSON(..), withObject, (.:))
 import qualified Data.List.NonEmpty as N
 import Data.MerkleLog hiding (Expected, Actual)
 import qualified Data.Vector as V
@@ -46,9 +48,6 @@ import GHC.Stack
 
 import Numeric.Natural
 
-import Pact.Types.Command
-import Pact.Types.Runtime hiding (ChainId)
-
 -- internal modules
 
 import Chainweb.BlockHash
@@ -56,6 +55,7 @@ import Chainweb.BlockHeader
 import Chainweb.BlockHeaderDB
 import Chainweb.Crypto.MerkleLog
 import Chainweb.MerkleUniverse
+import Chainweb.Pact.RestAPI.Command (RequestKey)
 import Chainweb.Payload
 import Chainweb.Payload.PayloadStore
 import Chainweb.SPV
@@ -68,6 +68,25 @@ import Chainweb.Storage.Table
 -- -------------------------------------------------------------------------- --
 -- Utils
 
+-- | The request key of a transaction output.
+--
+-- A transaction output is the JSON encoding of a Pact command result. Only its
+-- request key (@reqKey@) is read here, and it is decoded the way the request
+-- key of a REST request is decoded ('RequestKey': unpadded base64url of any
+-- length). That is how Pact 4, whose decoder 3.2.1 used here, decoded it.
+-- Pact 5's own decoder only accepts a 32-byte hash, but the request key of a
+-- Stoa coinbase output is 43 bytes long.
+--
+transactionOutputRequestKey :: MonadThrow m => TransactionOutput -> m RequestKey
+transactionOutputRequestKey o =
+    _getOutputRequestKey <$> decodeStrictOrThrow (_transactionOutputBytes o)
+
+newtype OutputRequestKey = OutputRequestKey { _getOutputRequestKey :: RequestKey }
+
+instance FromJSON OutputRequestKey where
+    parseJSON = withObject "CommandResult" $ \o -> OutputRequestKey <$> o .: "reqKey"
+    {-# INLINE parseJSON #-}
+
 -- | Find the index of a transaction within a block payload.
 --
 findTxIdx
@@ -78,9 +97,8 @@ findTxIdx
     -> m Int
 findTxIdx p reqKey = do
     -- get request keys
-    reqKeys <- forM (_payloadWithOutputsTransactions p) $ \(_, o) -> do
-        result <- decodeStrictOrThrow @_ @(CommandResult Hash) $ _transactionOutputBytes o
-        return (_crReqKey result)
+    reqKeys <- forM (_payloadWithOutputsTransactions p) $ \(_, o) ->
+        transactionOutputRequestKey o
     -- find tx index
     case V.findIndex (== reqKey) reqKeys of
         Nothing -> throwM $ RequestKeyNotFoundException reqKey
@@ -99,8 +117,7 @@ getRequestKey
     -> m RequestKey
 getRequestKey p txIdx = case _payloadWithOutputsTransactions p V.!? txIdx of
     Nothing -> throwM $ TxIndexOutOfBoundsException txIdx
-    Just (_, o) -> _crReqKey
-        <$> decodeStrictOrThrow @_ @(CommandResult Hash) (_transactionOutputBytes o)
+    Just (_, o) -> transactionOutputRequestKey o
 
 -- -------------------------------------------------------------------------- --
 -- Transaction Output Proofs By Index
@@ -212,7 +229,9 @@ createOutputProofDb_
 createOutputProofDb_ headerDb payloadDb d h reqKey = do
     hdr <- casLookupM headerDb h
     Just pwo <- lookupPayloadWithHeight payloadDb (Just $ view blockHeight hdr) (view blockPayloadHash hdr)
-    unless (_payloadWithOutputsPayloadHash pwo /= view blockPayloadHash hdr) $
+    -- Up to 3.2.1 this test was inverted (@/=@), so that it rejected every
+    -- consistent payload and no result proof could ever be created.
+    unless (_payloadWithOutputsPayloadHash pwo == view blockPayloadHash hdr) $
         throwM $ SpvExceptionInconsistentPayloadData
             { _spvExceptionMsg = "The stored payload hash doesn't match the the db index"
             , _spvExceptionMsgPayloadHash = view blockPayloadHash hdr

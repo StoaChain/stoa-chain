@@ -31,6 +31,7 @@ import Data.Int
 import qualified Data.Text as T
 
 import qualified Pact.JSON.Encode as J
+import Pact.Core.ModRefs (ModRef(..))
 
 import Test.QuickCheck
 import Test.QuickCheck.Instances ()
@@ -174,9 +175,10 @@ encodeDecodeTests = testGroup "Encode-Decode roundtrips"
             $ prop_encodeDecode decodeString encodeString
         , testProperty "ModuleName"
             $ prop_encodeDecode decodeModuleName encodeModuleName
-        -- FIXME limit to empty spec and info
+        -- the format stores a module reference as its module name; this
+        -- node never encodes one ('encodeModRef' always fails)
         , testProperty "ModRef"
-            $ prop_encodeDecode (PactEventModRef <$> decodeModRef) (encodeModRef . _getPactEventModRef)
+            $ prop_encodeDecode (PactEventModRef <$> decodeModRef) (encodeModuleName . _mrModule . _getPactEventModRef)
         , testProperty "Integer"
             $ prop_encodeDecode decodeInteger encodeInteger
         , testProperty "Decimal"
