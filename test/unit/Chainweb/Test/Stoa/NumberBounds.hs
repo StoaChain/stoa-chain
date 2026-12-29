@@ -57,6 +57,7 @@ tests = testGroup "Stoa number work"
     , testGroup "the work of a request" requestTests
     , testGroup "from the StoaAuditFix fork on" forkTests
     , testGroup "the decoders" decoderTests
+    , testGroup "size gas before the parse" sizeTests
     , testCase "the constants are the documented ones" $ do
         nsPerGas @?= 2500
         maxNumberWorkGas @?= 2_000_000
@@ -220,7 +221,7 @@ requestTests =
         assertBool "three are refused" (isLeft (checkRequestNumbers [w, w, w]))
     , testCase "the work of an encoded command is that of its payload" $ do
         let p = payload ("{\"x\":" <> digits 3000 <> "}")
-        Just (commandNumberWork (command p)) @?= payloadNumberWork (encodeUtf8 p)
+        commandNumberWork (command p) @?= payloadRequestWork (encodeUtf8 p)
     , testCase "anything else counts nothing" $ do
         commandNumberWork "not json" @?= mempty
         commandNumberWork "{\"cmd\":1}" @?= mempty
@@ -319,4 +320,34 @@ decoderTests =
     , refusedFast "the Pact 5 parser refuses absurd work" pact5Parse (command (payload "{\"x\":1e1000000000}"))
     , refusedFast "the block payload codec refuses absurd work" (codecDecode Pact5.payloadCodec) (command (payload "{\"x\":1e1000000000}"))
     , refusedFast "the mempool codec refuses an absurd gas limit" (codecDecode Pact5.rawCommandCodec) (command (payloadWith "1e1000000000" "{}" "(+ 1 2)"))
+    ]
+
+-- -------------------------------------------------------------------------- --
+-- Size gas before the parse
+
+-- | A payload of about n bytes of code (a comment), with the gas limit given.
+sized :: ByteString -> Int -> Text
+sized gl n = payloadWith gl "{}" ("(+ 1 2) ;" <> B8.replicate n 'x')
+
+sizeTests :: [TestTree]
+sizeTests =
+    [ testCase "the size gas bound is 0.01 gas per byte plus the penalty" $ do
+        sizeGasLowerBound 1000 @?= 10 + (10 / 512) ^ (7 :: Int)
+        assertBool "a 400 KB payload is under a block" (sizeGasLowerBound 400_000 < 2_000_000)
+        assertBool "a 450 KB payload is over a block" (sizeGasLowerBound 450_000 > 2_000_000)
+    , refusedFast "a payload no block can pay for is refused before the parse"
+        (codecDecode Pact5.payloadCodec) (command (sized "2000000" 500_000))
+    , testCase "a large payload a block can pay for still decodes in a block" $
+        assertBool "refused" $ isRight (codecDecode Pact5.payloadCodec (command (sized "100" 100_000)))
+    , refusedFast "admission refuses a payload whose size gas passes its gas limit"
+        (codecDecode Pact5.rawCommandCodec) (command (sized "100" 100_000))
+    , testCase "admission admits it with a gas limit that pays" $
+        assertBool "refused" $ isRight (codecDecode Pact5.rawCommandCodec (command (sized "2000" 100_000)))
+    , testCase "the gas check of a command is that of its payload" $ do
+        assertBool "refused" $ isLeft (checkCommandGas (command (sized "100" 100_000)))
+        checkCommandGas (command (sized "2000" 100_000)) @?= Right ()
+        checkCommandGas "not json" @?= Right ()
+    , testCase "a request counts the parse of its payloads" $ do
+        let bs = encodeUtf8 (sized "2000" 100_000)
+        assertBool "parse work" (numberWorkGas (payloadRequestWork bs) >= 23)
     ]

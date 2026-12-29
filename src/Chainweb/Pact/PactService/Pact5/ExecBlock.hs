@@ -37,6 +37,7 @@ import Chainweb.Pact5.Types
 import Chainweb.Payload
 import Chainweb.Payload.PayloadStore
 import Chainweb.ForkState (ForkNumber(..))
+import Chainweb.Pact.NumberBounds (checkCommandGas)
 import Chainweb.Utils
 import Chainweb.Version
 import Chainweb.Version.Guards
@@ -125,7 +126,11 @@ execExistingBlock = Hub.execExistingBlock pact5BlockEngine
 pact5BlockEngine :: Logger logger => BlockEngine Pact5 logger tbl
 pact5BlockEngine = BlockEngine
   { bePactVersion = Pact5T
-  , beDecodeTransaction = \bs -> either (Left . T.pack) Right (codecDecode payloadCodec bs)
+  , beDecodeTransaction = \v cid bh bs -> either (Left . T.pack) Right $ do
+      -- from StoaAuditFix on, a transaction whose size and numbers cannot
+      -- fit its gas limit is refused before it is parsed
+      when (stoaAuditFix v cid bh) $ checkCommandGas bs
+      codecDecode payloadCodec bs
   , beValidateRaw = validateRawChainwebTx
   , beValidateParsed = validateParsedChainwebTx
   , beApplyCoinbase = \miner -> runCoinbase miner >>= \case

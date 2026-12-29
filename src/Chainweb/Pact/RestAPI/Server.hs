@@ -98,7 +98,7 @@ import Chainweb.Graph
 import Chainweb.Logger
 import Chainweb.Mempool.Mempool
     (InsertError(..), InsertType(..), MempoolBackend(..), MempoolFull(..), TransactionHash(..), pact5RequestKeyToTransactionHash)
-import Chainweb.Pact.NumberBounds (checkRequestNumbers, payloadNumberWork)
+import Chainweb.Pact.NumberBounds (checkRequestNumbers, payloadRequestWork)
 import Chainweb.Pact.RestAPI
 import Chainweb.Pact.RestAPI.Command
 import Chainweb.Pact.RestAPI.LocalBatch
@@ -573,7 +573,7 @@ localBatchHandler logger pact gasBudget preflight sigVerify rewindDepth height (
 --
 requestNumbers :: NonEmpty (Command Text) -> Either String ()
 requestNumbers cmds = checkRequestNumbers
-    [ fromMaybe mempty (payloadNumberWork (encodeUtf8 (_cmdPayload c))) | c <- NEL.toList cmds ]
+    [ payloadRequestWork (encodeUtf8 (_cmdPayload c)) | c <- NEL.toList cmds ]
 
 -- | The gas limit that a command declares.
 --

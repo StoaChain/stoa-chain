@@ -38,6 +38,12 @@
 --   size gas and number gas exceed its gas limit is refused; see
 --   "Chainweb.Pact5.TransactionExec".
 --
+-- * The size gas of a payload is known from its length before it is parsed
+--   ('sizeGasLowerBound'). At every height, a payload whose size gas passes
+--   the gas of a whole block is refused before it is parsed
+--   ('checkAbsurdPayload'); at admission, and in a block from the fork on, one
+--   whose size gas and number gas pass its own gas limit ('checkPayloadGas').
+--
 -- Admission is node policy and never decides whether a block is valid.
 --
 module Chainweb.Pact.NumberBounds
@@ -53,6 +59,11 @@ module Chainweb.Pact.NumberBounds
 , checkAbsurdNumbers
 , checkAdmissionNumbers
 , checkRequestNumbers
+, payloadRequestWork
+, sizeGasLowerBound
+, checkAbsurdPayload
+, checkPayloadGas
+, checkCommandGas
 ) where
 
 import qualified Data.Aeson as Aeson
@@ -63,7 +74,10 @@ import qualified Data.ByteString as B
 import Data.Char (isDigit)
 import Data.Foldable (toList)
 import Data.Maybe (fromMaybe, mapMaybe)
-import Data.Scientific (Scientific, base10Exponent, coefficient)
+import Data.Ratio ((%))
+import Data.Scientific (Scientific, base10Exponent, coefficient, toBoundedInteger)
+import Data.Int (Int64)
+import Text.Read (readMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
@@ -163,6 +177,80 @@ checkRequestNumbers ws
     g = numberWorkGas (mconcat ws)
 
 -- -------------------------------------------------------------------------- --
+-- Size gas, before the parse
+
+-- | A lower bound of the size gas of a payload of the given length, its
+-- continuation proof not counted, on every initial gas model of stoa: 0.01 gas
+-- per byte, plus the size penalty @(s / 512) ^ 7@ of that.
+--
+sizeGasLowerBound :: Int -> Rational
+sizeGasLowerBound raw = s + (s / 512) ^ (7 :: Int)
+  where
+    s = toInteger (max 0 raw) % 100
+
+-- | What the gas checks before the parse read of a payload: the length of its
+-- text less its continuation proof, its gas limit (when it is an integer), and
+-- its number work.
+--
+preParse :: ByteString -> Maybe (Int, Maybe Integer, NumberWork)
+preParse bs = do
+    v <- Aeson.decodeStrict' bs
+    let proofLen = case obj "proof" =<< obj "cont" =<< obj "payload" v of
+            Just (Aeson.String p) -> B.length (T.encodeUtf8 p)
+            _ -> 0
+        work = foldMap (valueWork Nothing . snd) ((bs, v) : [ (raw, pv) | (pv, raw) <- embeddedProofs v ])
+    return (B.length bs - proofLen, gasLimitOf =<< obj "gasLimit" =<< obj "meta" v, work)
+  where
+    obj k = \case
+        Aeson.Object o -> AKM.lookup k o
+        _ -> Nothing
+    gasLimitOf = \case
+        Aeson.Number n -> toInteger <$> (toBoundedInteger n :: Maybe Int64)
+        Aeson.String s | T.length s <= 20 -> readMaybe (T.unpack s)
+        Aeson.Object o | Just x <- AKM.lookup "int" o -> gasLimitOf x
+        _ -> Nothing
+
+-- | Refuse, at every height and before anything is parsed, a payload that no
+-- block can pay for: number work or size gas beyond the gas of a whole block.
+--
+checkAbsurdPayload :: ByteString -> Either String ()
+checkAbsurdPayload bs = case preParse bs of
+    Nothing -> Right ()
+    Just (raw, _, work) -> do
+        absurdWork work
+        let g = ceiling (sizeGasLowerBound raw) :: Integer
+        if g > maxNumberWorkGas
+            then Left $ "this transaction needs at least " <> show g <> " gas for its size, beyond the "
+                <> show maxNumberWorkGas <> " gas of a whole block"
+            else Right ()
+
+-- | Refuse, before anything is parsed, a payload whose size gas (a lower bound)
+-- and number gas beyond the free allowance exceed its gas limit. Payloads
+-- whose gas limit is not an integer pass, for the checks after the parse.
+--
+checkPayloadGas :: ByteString -> Either String ()
+checkPayloadGas bs = case preParse bs of
+    Just (raw, Just limit, work)
+        | needed > limit -> Left $ "this transaction needs at least " <> show needed
+            <> " gas for its size and its numbers, beyond its gas limit of " <> show limit
+      where
+        needed = ceiling (sizeGasLowerBound raw) + chargedNumberGas work
+    _ -> Right ()
+
+-- | 'checkPayloadGas' for an encoded command (@{"hash": …, "sigs": …, "cmd": …}@).
+--
+checkCommandGas :: ByteString -> Either String ()
+checkCommandGas bs = case Aeson.decodeStrict' bs of
+    Just (Aeson.Object o) | Just (Aeson.String p) <- AKM.lookup "cmd" o -> checkPayloadGas (T.encodeUtf8 p)
+    _ -> Right ()
+
+-- | The work a request takes for one payload: its number work, and its parse,
+-- at the parser's dearest measured rate (580 ns per byte, bracket-heavy code).
+--
+payloadRequestWork :: ByteString -> NumberWork
+payloadRequestWork bs = fromMaybe mempty (payloadNumberWork bs) <> NumberWork (580 * toInteger (B.length bs))
+
+-- -------------------------------------------------------------------------- --
 -- The work model
 --
 -- Prices in nanoseconds, measured on the trunk build (aeson 2.2.5, scientific
@@ -233,14 +321,14 @@ analysePayload bs = do
     return (foldMap (valueWork Nothing . snd) parts, foldMap (exponentTokensWork . fst) parts)
 
 -- | The number work of an encoded command (@{"hash": …, "sigs": …, "cmd": …}@,
--- as the mempool encodes it): that of its payload. Anything else counts
--- nothing.
+-- as the mempool encodes it): that of its payload ('payloadRequestWork').
+-- Anything else counts nothing.
 --
 commandNumberWork :: ByteString -> NumberWork
 commandNumberWork bs = case Aeson.decodeStrict' bs of
     Just (Aeson.Object o)
         | Just (Aeson.String p) <- AKM.lookup "cmd" o
-        -> fromMaybe mempty (payloadNumberWork (T.encodeUtf8 p))
+        -> payloadRequestWork (T.encodeUtf8 p)
     _ -> mempty
 
 valueWork :: Maybe Text -> Aeson.Value -> NumberWork
