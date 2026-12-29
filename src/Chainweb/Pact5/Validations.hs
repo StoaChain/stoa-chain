@@ -180,7 +180,7 @@ assertMinGasPrice v cid bh tx
     | not (enforceStoaMinGasPrice v cid bh) = True
     | otherwise = txGasPriceAnu tx >= fromIntegral (txMinGasPriceAnu tx)
 
--- | Check and assert that the 'GasLimit' of a transaction is less than or eqaul to
+-- | Check and assert that the 'GasLimit' of a transaction is less than or equal to
 -- the block gas limit
 --
 assertBlockGasLimit :: P.GasLimit -> P.GasLimit -> Bool

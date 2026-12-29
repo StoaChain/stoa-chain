@@ -317,11 +317,13 @@ Pact 6 runs new transactions; any row still in Pact 5 encoding is decoded by the
 legacy decoder, re-desugared into Pact 6 IR and written back on first touch. The
 hot path becomes Pact 6 without a big bang. You still cannot *delete* Pact 5
 (replay needs it), so this does not meet the goal — but note that
-`pact5Serialiser` ([Guards.hs:344](../../src/Chainweb/Version/Guards.hs:344))
-already does a miniature version of it, switching
-`serialisePact_lineinfo_pact50` → `_pact51` at `chainweb228Pact`. The mechanism
-for "storage format changes at a fork height" exists here and has been
-exercised. Useful as a stepping stone; not an endpoint.
+`pact5Serialiser` (in [Guards.hs](../../src/Chainweb/Version/Guards.hs)) did a
+miniature version of it, switching `serialisePact_lineinfo_pact50` → `_pact51`
+at `chainweb228Pact`. That switch is gone now: stoa has the fork at genesis, and
+the pact50 variant went with the engine's Pact 4 format decoders, so
+`pact5Serialiser` always returns `_pact51`, keeping its arguments for a future
+height-keyed choice. The mechanism for "storage format changes at a fork
+height" has been exercised. Useful as a stepping stone; not an endpoint.
 
 ---
 

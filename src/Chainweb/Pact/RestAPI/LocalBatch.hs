@@ -10,8 +10,9 @@
 --
 -- The request is the envelope of @/send@, @{"cmds": [...]}@
 -- ('Chainweb.Pact.RestAPI.Command.SubmitBatch'). The query parameters of
--- @/local@ (@preflight@, @signatureVerification@, @rewindDepth@) apply to every
--- command of the batch.
+-- @/local@ (@preflight@, @signatureVerification@, @rewindDepth@, @height@) apply
+-- to every command of the batch, and every command reads at the same block: the
+-- one that @height@, or else @rewindDepth@, gives when the first command runs.
 --
 -- The answer is @{"results": [...]}@ ('LocalBatchResult'): one result per
 -- command, in the order of the commands, never reordered. Each result is what
