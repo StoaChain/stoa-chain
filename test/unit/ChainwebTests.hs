@@ -59,6 +59,7 @@ import qualified Chainweb.Test.Stoa.GasFloor (tests)
 import qualified Chainweb.Test.Stoa.MempoolAdmission (tests)
 import qualified Chainweb.Test.Stoa.MempoolApi (tests)
 import qualified Chainweb.Test.Stoa.LegacyVerifiers (tests)
+import qualified Chainweb.Test.Stoa.NoQuirks (tests)
 import qualified Chainweb.Test.Stoa.ReadPathApi (tests)
 import qualified Chainweb.Test.Stoa.RetiredHeaderGuards (tests)
 import qualified Chainweb.Test.Stoa.RetiredPactFlags (tests)
@@ -178,6 +179,7 @@ suite rdb =
         , Chainweb.Test.Stoa.RetiredPayloadGuards.tests
         , Chainweb.Test.Stoa.VerifierGas.tests
         , Chainweb.Test.Stoa.LegacyVerifiers.tests
+        , Chainweb.Test.Stoa.NoQuirks.tests
         , Chainweb.Test.Misc.tests
         , Chainweb.Test.Version.tests
         , testProperties "Chainweb.Test.Chainweb.Utils.Paging" Chainweb.Test.Chainweb.Utils.Paging.properties

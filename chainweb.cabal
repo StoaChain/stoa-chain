@@ -695,6 +695,7 @@ test-suite chainweb-tests
         Chainweb.Test.Stoa.LegacyVerifiers
         Chainweb.Test.Stoa.MempoolAdmission
         Chainweb.Test.Stoa.MempoolApi
+        Chainweb.Test.Stoa.NoQuirks
         Chainweb.Test.Stoa.ReadPathApi
         Chainweb.Test.Stoa.RetiredHeaderGuards
         Chainweb.Test.Stoa.RetiredPactFlags
