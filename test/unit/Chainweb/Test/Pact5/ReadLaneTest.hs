@@ -146,6 +146,7 @@ tests rdb = testGroup "Chainweb.Test.Pact5.ReadLaneTest"
         , testCase "an empty or malformed batch is answered with 400" (batchMalformed rdb)
         , testCase "a batch over its gas budget is answered with 413 and runs nothing" (batchGasBudget rdb)
         , testCase "a saturated lane answers a batch with 429 and Retry-After" (batch429 rdb)
+        , testCase "a command out of gas, one that does not parse and an unreadable one are their own results; the others answer" (batchFailures rdb)
         ]
     , testGroup "local gas checks"
         [ testCase "a negative gas limit or gas price is refused, with the text 3.2.1 gave" (negativeGas rdb)
@@ -925,6 +926,31 @@ batchParity rdb = runResourceT $ do
         WaiTest.simpleBody rowAfter @?= WaiTest.simpleBody rowBefore
 
 -- | A batch must be @{"cmds": [...]}@ with at least one command.
+batchFailures :: RocksDb -> IO ()
+batchFailures rdb = runResourceT $ do
+    fx <- mkFixture (laneConfig 2 16 2_000_000) rdb
+    liftIO $ do
+        logger <- getTestLogger
+        let cmd n code g = Wire.fromPact5Command <$> buildTextCmd v
+                ((defaultCmd chain) { _cbRPC = mkExec' code, _cbNonce = Just n, _cbGasLimit = GasLimit (Gas g) })
+            app = batchApp logger (_fxLaneService fx) 20_000_000
+        before <- cmd "f-before" "(+ 1 2)" 1_000
+        outOfGas <- cmd "f-gas" "(fold (+) 0 (enumerate 0 1000000))" 1_000
+        noParse <- cmd "f-parse" "(+ 1" 1_000
+        after' <- cmd "f-after" "(+ 3 4)" 1_000
+        let unreadable = Wire.Command "not json" [] (Wire.Hash (Pact5.unHash (Pact5.hash "not json")))
+            cmds = [before, outOfGas, noParse, unreadable, after']
+        singles <- forM cmds $ \c -> WaiTest.runSession (postTo (apiPath "local") (J.encode c)) app
+        batch <- WaiTest.runSession (postTo (apiPath "local/batch") (batchBody cmds)) app
+        WaiTest.simpleStatus batch @?= status200
+        let rs = batchResults batch
+            status r = r ^? A.key "result" . A.key "status" . A._String
+        rs @?= (expectedElement <$> singles)
+        map status rs @?= [Just "success", Just "failure", Just "failure", Nothing, Just "success"]
+        -- out of gas: charged its whole gas limit, as on chain
+        (rs !! 1) ^? A.key "gas" . A._Integer @?= Just 1_000
+        isJust ((rs !! 3) ^? A.key "preflightValidationFailures") @? "the unreadable command is a failure result"
+
 batchMalformed :: RocksDb -> IO ()
 batchMalformed rdb = runResourceT $ do
     fx <- mkFixture (laneConfig 2 16 2_000_000) rdb
