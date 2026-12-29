@@ -75,6 +75,7 @@ import System.LogLevel
 
 -- internal modules
 
+import Chainweb.BlockCreationTime (BlockCreationTime(..))
 import Chainweb.BlockHash
 import Chainweb.BlockHeader
 import Chainweb.BlockHeaderDB
@@ -101,6 +102,7 @@ import Chainweb.SPV.CreateProof
 import Chainweb.SPV.EventProof
 import Chainweb.SPV.OutputProof
 import Chainweb.SPV.PayloadProof
+import Chainweb.Time (Micros, Time)
 import qualified Chainweb.TreeDB as TreeDB
 import Chainweb.Utils
 import Chainweb.Version
@@ -286,7 +288,10 @@ pollHandler
     -> Handler Pact5.PollResponse
 pollHandler logger cdb cid pact mem confDepth (Pact5.PollRequest request) = do
     liftIO $! logg Info $ PactCmdLogPoll $ fmap Pact5.requestKeyToB64Text request
-    Pact5.PollResponse <$!> liftIO (internalPoll logger pdb bdb mem pact confDepth request)
+    -- The chain's newest block, read once, before the lookup. The results say
+    -- how deep they are below it.
+    tip <- liftIO $ HM.lookup cid . _cutMap <$> CutDB._cut cdb
+    Pact5.PollResponse <$!> liftIO (internalPoll logger pdb bdb mem pact tip confDepth request)
   where
     pdb = view CutDB.cutDbPayloadDb cdb
     bdb = fromJuste $ preview (CutDB.cutDbBlockHeaderDb cid) cdb
@@ -328,7 +333,7 @@ listenHandler logger cdb cid pact mem (Pact5.ListenRequest key) = do
 
         poll :: BlockHeader -> Handler Pact5.ListenResponse
         poll bh = do
-          hm <- liftIO $ internalPoll logger pdb bdb mem pact Nothing (pure key)
+          hm <- liftIO $ internalPoll logger pdb bdb mem pact Nothing Nothing (pure key)
           if HM.null hm
           then go bh
           else pure $! Pact5.ListenResponse $ snd $ unsafeHead "Chainweb.Pact.RestAPI.Server.listenHandler.poll" $ HM.toList hm
@@ -535,10 +540,14 @@ internalPoll
     -> BlockHeaderDb
     -> MempoolBackend Pact5.UnparsedTransaction
     -> PactExecutionService
+    -> Maybe BlockHeader
+        -- ^ The newest block of the chain, if the results report how deep they
+        -- are below it and which transactions can no longer be mined (@\/poll@
+        -- does, @\/listen@ does not).
     -> Maybe ConfirmationDepth
     -> NonEmpty Pact5.RequestKey
     -> IO (HashMap Pact5.RequestKey (Pact5.CommandResult Pact5.Hash Pact5.PactOnChainError))
-internalPoll logger pdb bhdb mempool pactEx confDepth requestKeys0 = do
+internalPoll logger pdb bhdb mempool pactEx tip confDepth requestKeys0 = do
     let dbg txt = logFunctionText logger Debug txt
     -- get leaf block header for our chain from current best cut
     results0 <- _pactLookup pactEx cid confDepth (coerce requestKeys)
@@ -550,11 +559,14 @@ internalPoll logger pdb bhdb mempool pactEx confDepth requestKeys0 = do
     let present = V.map (second fromJuste) present0
     badlisted <- V.toList <$> checkBadList (V.map fst missing)
     dbg $ "internalPoll.badlisted: " <> sshow badlisted
+    let badlistedKeys = HS.fromList (fst <$> badlisted)
+    expired <- checkExpired $ V.filter (not . (`HS.member` badlistedKeys)) (V.map fst missing)
+    dbg $ "internalPoll.expired: " <> sshow expired
     vs <- mapM lookup present
     let (errs, notErrs) = partitionEithers $ V.toList vs
     let good = catMaybes notErrs
     logFunctionJson logger Warn errs
-    return $! HM.fromList (good ++ badlisted)
+    return $! HM.fromList (good ++ badlisted ++ expired)
   where
     cid = _chainId bhdb
     !requestKeysV = V.fromList $ NEL.toList requestKeys0
@@ -621,14 +633,78 @@ internalPoll logger pdb bhdb mempool pactEx confDepth requestKeys0 = do
             !cr = Pact5.CommandResult rk Nothing res (mempty :: Pact5.Gas) Nothing Nothing Nothing []
         in (rk, cr)
 
+    -- The keys, among those the lookup did not find, whose transactions can
+    -- no longer be mined: this node's mempool knows their expiry times (it
+    -- holds them, or dropped them when their time to live ran out), and each
+    -- expired by the deadline below. For a key the mempool never held it says
+    -- nothing, as before.
+    checkExpired :: Vector Pact5.RequestKey -> IO [(Pact5.RequestKey, Pact5.CommandResult Pact5.Hash Pact5.PactOnChainError)]
+    checkExpired rkeys
+        | V.null rkeys = return []
+        | otherwise = expiryDeadline >>= \case
+            Nothing -> return []
+            Just deadline -> do
+                let !hashes = V.map pact5RequestKeyToTransactionHash rkeys
+                out <- mempoolCheckExpired mempool deadline hashes
+                return $! V.toList $ V.map (hasExpired . fst) $ V.filter snd $ V.zip rkeys out
+
+    -- A block can hold a transaction only if the transaction's time to live
+    -- runs out after the creation time of the block's parent. Take the block at
+    -- the requested depth below the tip (the one the lookup read from) and its
+    -- parent: a transaction that expired by the parent's creation time is in
+    -- neither that block nor any later block of the chain, and the lookup did
+    -- not find it in an earlier one. Short of a reorganization deeper than the
+    -- requested depth, it can no longer be mined. Using the parent, not the
+    -- block itself, keeps that true when the lookup read one block more, or
+    -- one block fewer, than the tip read before it.
+    expiryDeadline :: IO (Maybe (Time Micros))
+    expiryDeadline = case tip of
+        Nothing -> return Nothing
+        Just t
+            | tipHeight < depth + 1 -> return Nothing
+            | otherwise -> do
+                r <- tryAllSynchronous $ TreeDB.seekAncestor bhdb t (tipHeight - depth - 1)
+                return $ case r of
+                    Right (Just p) -> Just (_bct (view blockCreationTime p))
+                    _ -> Nothing
+          where
+            tipHeight = int (view blockHeight t) :: Natural
+            depth = maybe 0 (int . _confirmationDepth) confDepth :: Natural
+
+    -- Like a badlisted transaction, a failure that is in no block.
+    hasExpired :: Pact5.RequestKey -> (Pact5.RequestKey, Pact5.CommandResult Pact5.Hash Pact5.PactOnChainError)
+    hasExpired rk =
+        let res = Pact5.PactResultErr err
+            err = Pact5.PactOnChainError
+              (Pact5.ErrorType "TxExpired")
+              (Pact5.mkBoundedText "Transaction time-to-live has elapsed; it can no longer be mined.")
+              (Pact5.LocatedErrorInfo Pact5.TopLevelErrorOrigin Pact5.noInfo)
+            !cr = Pact5.CommandResult rk Nothing res (mempty :: Pact5.Gas) Nothing Nothing Nothing []
+        in (rk, cr)
+
     enrichCR :: BlockHeader -> Pact5.CommandResult i e -> Pact5.CommandResult i e
     enrichCR bh = set Pact5.crMetaData
-      (Just $ object
+      (Just $ object $
        [ "blockHeight" .= view blockHeight bh
        , "blockTime" .= view blockCreationTime bh
        , "blockHash" .= view blockHash bh
        , "prevBlockHash" .= view blockParent bh
-       ])
+       ] <> depthBelowTip bh)
+
+    -- @currentBlockHeight@, the height of the chain's newest block, and
+    -- @confirmationDepth@, the number of blocks on top of the block @bh@ (0 if
+    -- it is the newest). It is the depth that @?confirmationDepth=@ asks for:
+    -- a request with @?confirmationDepth=n@ finds the transaction once this
+    -- number is @n@ or more. The lookup can see a block newer than the tip read
+    -- before it; then that block is the newest.
+    depthBelowTip :: BlockHeader -> [(Aeson.Key, Aeson.Value)]
+    depthBelowTip bh = case tip of
+        Nothing -> []
+        Just t ->
+            let current = max (view blockHeight t) (view blockHeight bh)
+            in [ "currentBlockHeight" .= current
+               , "confirmationDepth" .= (current - view blockHeight bh)
+               ]
 
 -- -------------------------------------------------------------------------- --
 -- Misc Utils

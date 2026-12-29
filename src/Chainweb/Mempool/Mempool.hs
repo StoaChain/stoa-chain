@@ -331,6 +331,12 @@ data MempoolBackend t = MempoolBackend {
     -- | Returns 'True' if the transaction is badlisted.
   , mempoolCheckBadList :: Vector TransactionHash -> IO (Vector Bool)
 
+    -- | Returns 'True' for a transaction whose expiry time is at or before the
+    -- given time, if this mempool holds the transaction or dropped it because
+    -- its time to live ran out (it remembers those for a while). 'False' for
+    -- any other transaction, among them every transaction it never held.
+  , mempoolCheckExpired :: Time Micros -> Vector TransactionHash -> IO (Vector Bool)
+
     -- | given maximum block size, produce a candidate block of transactions
     -- for mining.
     --
@@ -370,6 +376,7 @@ noopMempool = do
     , mempoolMarkValidated = noopMV
     , mempoolAddToBadList = noopAddToBadList
     , mempoolCheckBadList = noopCheckBadList
+    , mempoolCheckExpired = const noopCheckBadList
     , mempoolGetBlock = noopGetBlock
     , mempoolPrune = return ()
     , mempoolGetPendingTransactions = noopGetPending

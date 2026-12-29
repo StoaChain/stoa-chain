@@ -91,6 +91,9 @@ module Chainweb.Pact.Types
   , _Pact5LocalResultLegacy
   , pattern Pact5LocalResultWithWarns
   , _Pact5LocalResultWithWarns
+  , LocalCommandResult(..)
+  , localResultLegacy
+  , localResultWithWarns
   , LocalReq(..)
   , ReadOnlyReplayReq(..)
   , ConfirmationDepth(..)
@@ -246,6 +249,7 @@ import qualified Pact.Core.Names as Pact5
 import GHC.Stack
 import Streaming
 import qualified Pact.Core.Command.Types as Pact5
+import qualified Pact.Core.Gas as Pact5 (Gas(..), SatWord(..))
 import Chainweb.Pact.Gas (GasLimit)
 import Data.Int (Int64)
 import qualified Pact.JSON.Encode as J
@@ -854,6 +858,60 @@ instance FromJSON LocalResult where
             <$> (J.encodeJsonText @Value <$> o .: "preflightResult")
             <*> o .: "preflightWarnings"
         legacyFallbackParser _ = LocalResultLegacy $ J.encodeJsonText v
+
+-- | A command result as @\/local@ reports it: the command result exactly as
+-- Pact encodes it (the 'J.Encode' instance of 'Pact5.CommandResult'), followed
+-- by one more key, @gasConsumed@.
+--
+-- @gas@ is the gas the command is charged, as in a block: for a command that
+-- failed, that is its whole gas limit. @gasConsumed@ is the gas the meter
+-- counted before the command stopped
+-- ('Chainweb.Pact5.TransactionExec.readGasConsumed'): the same as @gas@ for a
+-- command that succeeded, at most the gas limit for one that failed, and 0 for
+-- one that failed before anything was metered. A client that does not know
+-- @gasConsumed@ reads the result exactly as before.
+--
+data LocalCommandResult = LocalCommandResult
+    { _lcrGasConsumed :: !Pact5.Gas
+    , _lcrCommandResult :: !(Pact5.CommandResult Pact5.Hash Pact5.PactOnChainError)
+    }
+
+instance J.Encode LocalCommandResult where
+    -- Pact's keys and values for a command result, in Pact's order, then
+    -- gasConsumed.
+    build (LocalCommandResult consumed o) = J.object
+        [ "gas" J..= J.Aeson (Pact5.unSatWord (Pact5._gas (Pact5._crGas o)))
+        , "result" J..= Pact5._crResult o
+        , "reqKey" J..= Pact5._crReqKey o
+        , "logs" J..= Pact5._crLogs o
+        , "events" J..??= J.Array (Pact5.StableEncoding <$> Pact5._crEvents o)
+        , "metaData" J..= Pact5._crMetaData o
+        , "continuation" J..= fmap Pact5.StableEncoding (Pact5._crContinuation o)
+        , "txId" J..= fmap (Number . fromIntegral . Pact5._txId) (Pact5._crTxId o)
+        , "gasConsumed" J..= J.Aeson (Pact5.unSatWord (Pact5._gas consumed))
+        ]
+    {-# INLINE build #-}
+
+-- | The @\/local@ result of a command run without preflight, with the gas its
+-- meter counted ('LocalCommandResult').
+--
+localResultLegacy
+    :: Pact5.Gas
+    -> Pact5.CommandResult Pact5.Hash Pact5.PactOnChainError
+    -> LocalResult
+localResultLegacy consumed cr =
+    LocalResultLegacy (J.encodeJsonText (LocalCommandResult consumed cr))
+
+-- | The @\/local@ result of a command run with preflight, with the gas its
+-- meter counted ('LocalCommandResult').
+--
+localResultWithWarns
+    :: Pact5.Gas
+    -> Pact5.CommandResult Pact5.Hash Pact5.PactOnChainError
+    -> [Text]
+    -> LocalResult
+localResultWithWarns consumed cr =
+    LocalResultWithWarns (J.encodeJsonText (LocalCommandResult consumed cr))
 
 
 -- | Used in tests for matching on JSON serialized pact exceptions

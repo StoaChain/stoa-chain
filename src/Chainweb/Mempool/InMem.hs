@@ -102,6 +102,7 @@ newInMemMempoolData =
                         <*> newIORef emptyRecentLog
                         <*> newIORef mempty
                         <*> newIORef newCurrentTxs
+                        <*> newIORef mempty
 
 ------------------------------------------------------------------------------
 toMempoolBackend
@@ -123,6 +124,7 @@ toMempoolBackend logger mempool = do
       , mempoolMarkValidated = markValidatedInMem logger tcfg lockMVar
       , mempoolAddToBadList = addToBadListInMem lockMVar
       , mempoolCheckBadList = checkBadListInMem lockMVar
+      , mempoolCheckExpired = checkExpiredInMem lockMVar
       , mempoolGetBlock = getBlockInMem logger cfg lockMVar
       , mempoolPrune = pruneInMem logger lockMVar
       , mempoolGetPendingTransactions = getPendingInMem cfg nonce lockMVar
@@ -920,6 +922,12 @@ pruneInternal logger mdata now = do
     logFunctionText logger Debug $ "pruneInternal: pending txs post-filter: " <> sshow (HashMap.keys pending')
     writeIORef pref pending'
 
+    -- remember the transactions whose time to live ran out, for @/poll@
+    let eref = _inmemExpired mdata
+    let !lapsed = _inmemPeExpires <$> HashMap.difference pending pending'
+    !expired <- evaluate . force . rememberExpired now lapsed =<< readIORef eref
+    writeIORef eref expired
+
     let bref = _inmemBadMap mdata
     badMapBefore <- readIORef bref
     logFunctionText logger Debug $ "pruneInternal: bad txs before prune: " <> sshow (HashMap.keys badMapBefore)
@@ -931,6 +939,48 @@ pruneInternal logger mdata now = do
     -- keep transactions that expire in the future.
     flt pe = _inmemPeExpires pe > now
     pruneBadMap = HashMap.filter (> now)
+
+------------------------------------------------------------------------------
+-- | For each hash, whether this mempool holds the transaction or dropped it
+-- because its time to live ran out ('_inmemExpired'), and its expiry time is
+-- at or before @deadline@.
+--
+checkExpiredInMem
+    :: MVar (InMemoryMempoolData t)
+    -> Time Micros
+    -> Vector TransactionHash
+    -> IO (Vector Bool)
+checkExpiredInMem lock deadline hashes = withMVarMasked lock $ \mdata -> do
+    !pending <- readIORef $ _inmemPending mdata
+    !expired <- readIORef $ _inmemExpired mdata
+    let expiry h = (_inmemPeExpires <$> HashMap.lookup h pending) <|> HashMap.lookup h expired
+    return $! V.map (maybe False (<= deadline) . expiry) hashes
+
+-- | How long the mempool remembers a transaction whose time to live ran out
+-- while it was pending, counted from its expiry time.
+--
+expiredRetention :: TimeSpan Micros
+expiredRetention = scaleTimeSpan @Int 2 hour
+
+-- | The most transactions the mempool remembers as expired. Past that, it
+-- forgets those that expired first.
+--
+maxNumExpired :: Int
+maxNumExpired = 10000
+
+-- | Add the transactions that just expired to those remembered, and forget the
+-- ones that expired more than 'expiredRetention' before @now@. If more than
+-- 'maxNumExpired' are left, keep those that expired last.
+--
+rememberExpired :: Time Micros -> ExpiredMap -> ExpiredMap -> ExpiredMap
+rememberExpired now lapsed remembered
+    | HashMap.size kept <= maxNumExpired = kept
+    | otherwise = HashMap.fromList
+        $ take maxNumExpired
+        $ List.sortOn (Down . snd)
+        $ HashMap.toList kept
+  where
+    kept = HashMap.filter (\e -> e .+^ expiredRetention > now) (HashMap.union lapsed remembered)
 
 -- | Log, at level info, that a transaction failed a mempool check. The
 -- transaction is named by the first 8 characters of its request key (the

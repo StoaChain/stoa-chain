@@ -19,6 +19,7 @@ module Chainweb.Mempool.InMemTypes
   , RecentLog(..)
   , MempoolStats(..)
   , BadMap
+  , ExpiredMap
   ) where
 
 ------------------------------------------------------------------------------
@@ -107,7 +108,18 @@ data InMemoryMempoolData t = InMemoryMempoolData {
     -- are added to a block. This set is used to prevent transactions from being
     -- re-inserts when synchronizing with nodes that haven't yet validated the
     -- block.
+
+  , _inmemExpired :: !(IORef ExpiredMap)
+    -- ^ Transactions dropped from the pending set because their time to live
+    -- ran out, with their expiry times, kept for a while after that
+    -- ("Chainweb.Mempool.InMem", 'mempoolCheckExpired'): @\/poll@ reports them
+    -- as expired.
 }
+
+------------------------------------------------------------------------------
+-- | Transactions that expired while pending, by hash, with their expiry
+-- times.
+type ExpiredMap = HashMap TransactionHash (Time Micros)
 
 ------------------------------------------------------------------------------
 type RecentItem = T2 MempoolTxId TransactionHash
