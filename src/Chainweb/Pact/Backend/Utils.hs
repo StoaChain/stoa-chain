@@ -84,7 +84,7 @@ import System.LogLevel
 
 -- pact
 
-import qualified Pact.Types.SQLite as Pact4
+import qualified Chainweb.Pact.Backend.SQLite.Types as Pact4
 import qualified Pact.Core.Persistence as Pact5
 import Pact.Types.Util (AsString(..))
 

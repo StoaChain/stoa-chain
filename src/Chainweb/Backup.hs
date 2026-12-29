@@ -31,7 +31,7 @@ import System.Directory
 import System.FilePath
 import System.LogLevel
 
-import Pact.Types.SQLite
+import Chainweb.Pact.Backend.SQLite.Types
 import Servant
 
 import Chainweb.ChainId

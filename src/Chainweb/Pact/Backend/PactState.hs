@@ -85,8 +85,8 @@ import Database.SQLite3.Direct qualified as Direct
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 
-import Pact.Types.SQLite (SType(..), RType(..))
-import Pact.Types.SQLite qualified as Pact
+import Chainweb.Pact.Backend.SQLite.Types (SType(..), RType(..))
+import Chainweb.Pact.Backend.SQLite.Types qualified as Pact
 import Streaming.Prelude (Stream, Of)
 import Streaming.Prelude qualified as S
 import Chainweb.Pact.Backend.Types

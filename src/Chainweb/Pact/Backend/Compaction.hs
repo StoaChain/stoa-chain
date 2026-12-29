@@ -56,8 +56,8 @@ import "lens" Control.Lens (set, over, (^.), _3, view)
 import "loglevel" System.LogLevel qualified as LL
 import "monad-control" Control.Monad.Trans.Control (MonadBaseControl, liftBaseOp)
 import "optparse-applicative" Options.Applicative qualified as O
-import "pact" Pact.Types.SQLite (SType(..), RType(..))
-import "pact" Pact.Types.SQLite qualified as Pact
+import Chainweb.Pact.Backend.SQLite.Types (SType(..), RType(..))
+import Chainweb.Pact.Backend.SQLite.Types qualified as Pact
 import "rocksdb-haskell-kadena" Database.RocksDB.Types (Options(..), Compression(..))
 import "streaming" Streaming qualified as S
 import "streaming" Streaming.Prelude qualified as S

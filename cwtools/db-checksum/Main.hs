@@ -37,7 +37,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
 import Database.SQLite3.Direct (Database, Utf8(..))
 import GHC.Generics
-import Pact.Types.SQLite
+import Chainweb.Pact.Backend.SQLite.Types
 import System.Directory
 import Text.Printf
 
