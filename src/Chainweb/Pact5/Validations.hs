@@ -24,7 +24,6 @@ module Chainweb.Pact5.Validations
 , txGasPriceAnu
 , assertNetworkId
 , assertSigSize
-, assertTxSize
 , assertValidateSigs
 , assertTxTimeRelativeToParent
 , assertTxNotInFuture
@@ -198,12 +197,6 @@ assertNetworkId v (Just (P.NetworkId nid)) = ChainwebVersionName nid == _version
 --
 assertSigSize :: [P.UserSig] -> Bool
 assertSigSize sigs = length sigs <= defaultMaxCommandUserSigListSize
-
--- | Check and assert that the initial 'Gas' cost of a transaction
--- is less than the specified 'GasLimit'.
---
-assertTxSize :: P.Gas -> P.GasLimit -> Bool
-assertTxSize initialGas gasLimit = P.GasLimit initialGas < gasLimit
 
 -- | Check and assert that signers and user signatures are valid for a given
 -- transaction hash.
