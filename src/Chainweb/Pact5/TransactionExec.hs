@@ -989,7 +989,8 @@ data ExecSite
 -- site's own flags, plus the engine's Stoa disable flags below 'StoaAuditFix'
 -- ('guardDisableStoaYieldFixFlags', 'guardDisableStoaRowGasFixFlags'). Every
 -- site carries those, so no evaluation of a block below the fork runs the
--- engine's post-fork behaviour.
+-- engine's post-fork behaviour. @/local@ and transactions also carry
+-- 'FlagDisablePact54Fix' below the fork ('guardDisablePact54FixFlags').
 execSiteFlags :: ExecSite -> TxContext -> Set ExecutionFlag
 execSiteFlags site txCtx = siteFlags site
     `Set.union` guardDisableStoaYieldFixFlags txCtx
@@ -1040,7 +1041,13 @@ guardDisableStoaRowGasFixFlags txCtx
   | guardCtx stoaAuditFix txCtx = Set.empty
   | otherwise = Set.singleton FlagDisableStoaRowGasFix
 
+-- | 'FlagDisablePact54Fix' below 'StoaAuditFix' (the engine's pre-fork
+-- behaviour); absent at and after it. Used by @/local@ and transactions.
+--
+-- A block-height guard, as every flag here must be: a guard on the parent's
+-- fork number cannot change on stoa, whose headers always carry fork number 0
+-- ("Chainweb.Test.Stoa.ActivationProof" checks this file for one).
 guardDisablePact54FixFlags :: TxContext -> Set ExecutionFlag
 guardDisablePact54FixFlags txCtx
-  | guardCtx' chainweb32 txCtx = Set.empty
+  | guardCtx stoaAuditFix txCtx = Set.empty
   | otherwise = Set.singleton FlagDisablePact54Fix
