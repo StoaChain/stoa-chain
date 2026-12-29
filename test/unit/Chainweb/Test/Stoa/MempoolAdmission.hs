@@ -16,6 +16,10 @@
 --   checks ('PureCheckedInsert'), and @--disable-tx-reintro@ turns the
 --   reintroduction off.
 --
+-- * A transaction that fails a mempool check is refused with the reason, also
+--   at log level info, where logging the failure used to throw (and @\/send@
+--   answered 500 instead of 400).
+--
 -- None of this is consensus: the mempool decides what this node accepts and
 -- puts into its own blocks, never whether a block is valid.
 --
@@ -38,7 +42,7 @@ import Chainweb.Storage.Table.RocksDB (RocksDb)
 import Chainweb.Test.Pact5.CmdBuilder
 import Chainweb.Test.TestVersions (pact5InstantCpmTestVersion)
 import Chainweb.Time
-import Chainweb.Utils (codecEncode)
+import Chainweb.Utils (T2(..), codecEncode, sshow, toText)
 import Chainweb.Version
 import Chainweb.WebPactExecutionService (PactExecutionService(..), emptyPactExecutionService)
 
@@ -47,8 +51,12 @@ import Control.Exception (evaluate)
 import Control.Lens (set)
 import Control.Monad (void)
 
+import Data.ByteString qualified as BS
+import Data.ByteString.Short qualified as SB
+import Data.Either (isLeft)
 import Data.IORef
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as T
 import Data.Vector qualified as V
 
 import Pact.Core.Gas.Types qualified as Pact5Gas
@@ -67,6 +75,7 @@ tests _rdb = testGroup "Chainweb.Test.Stoa.MempoolAdmission"
         , reintroSwitchTest True
         , reintroSwitchTest False
         ]
+    , infoLevelFailureTest
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -98,19 +107,22 @@ isPending mp txs =
 withMockMempool :: (IORef Int -> MempoolBackend MockTx -> IO a) -> IO a
 withMockMempool f = do
     batchCalls <- newIORef (0 :: Int)
-    mp <- startInMemoryMempoolTest InMemConfig
-        { _inmemTxCfg = mockTxConfig
-        , _inmemTxBlockSizeLimit = mockBlockGasLimit
-        , _inmemTxMinGasPrice = 0.001
-        , _inmemMaxRecentItems = 2048
-        , _inmemPreInsertPureChecks = \tx ->
-            if mockNonce tx == 13 then Left (InsertErrorOther "pure check") else Right tx
-        , _inmemPreInsertBatchChecks = \txs -> do
-            modifyIORef' batchCalls (+ 1)
-            pure (V.map Right txs)
-        , _inmemCurrentTxsSize = 1024 * 10
-        }
+    mp <- startInMemoryMempoolTest (mockConfig batchCalls)
     f batchCalls mp
+
+mockConfig :: IORef Int -> InMemConfig MockTx
+mockConfig batchCalls = InMemConfig
+    { _inmemTxCfg = mockTxConfig
+    , _inmemTxBlockSizeLimit = mockBlockGasLimit
+    , _inmemTxMinGasPrice = 0.001
+    , _inmemMaxRecentItems = 2048
+    , _inmemPreInsertPureChecks = \tx ->
+        if mockNonce tx == 13 then Left (InsertErrorOther "pure check") else Right tx
+    , _inmemPreInsertBatchChecks = \txs -> do
+        modifyIORef' batchCalls (+ 1)
+        pure (V.map Right txs)
+    , _inmemCurrentTxsSize = 1024 * 10
+    }
 
 mockTxConfig :: TransactionConfig MockTx
 mockTxConfig = TransactionConfig
@@ -238,3 +250,49 @@ reintroSwitchTest reintro = testCase name $ withPactMempool $ \mp -> do
     name
         | reintro = "--tx-reintro: the clean transaction is reintroduced, the failing ones are not"
         | otherwise = "--disable-tx-reintro: nothing is reintroduced"
+
+-- -------------------------------------------------------------------------- --
+-- Check failures at log level info
+
+-- | A transaction that fails a mempool check, at the node's default log level,
+-- through the three ways in: the @\/send@ check ('mempoolInsertCheckVerbose'),
+-- the short-circuiting check ('mempoolInsertCheck') and gossip
+-- ('CheckedInsert'). The first 6 bytes of its hash are not UTF-8, which is
+-- what made the failure's log line throw.
+--
+infoLevelFailureTest :: TestTree
+infoLevelFailureTest = testCase "a failing transaction at log level info: the reason comes back, the batch is kept" $ do
+    logged <- newIORef []
+    let logger = genericLogger Info $ \t -> do
+            void (evaluate (T.length t))
+            atomicModifyIORef' logged (\ls -> (t : ls, ()))
+    batchCalls <- newIORef (0 :: Int)
+    withInMemoryMempool logger (mockConfig batchCalls) v $ \mp -> do
+        now <- getCurrentTimeIntegral
+        let tx nonce price = MockTx nonce price 100
+                (TransactionMetadata now (add (secondsToTimeSpan (Seconds 600)) now))
+            hash = txHasher mockTxConfig
+            hashStartIsNotUtf8 t =
+                isLeft (T.decodeUtf8' (BS.take 6 (SB.fromShort (unTransactionHash (hash t)))))
+            clean = tx 0 0.01
+            refusal = InsertErrorUndersized 0.0001 0.001
+        cheap <- case filter hashStartIsNotUtf8 [ tx n 0.0001 | n <- [1 .. 1000] ] of
+            t : _ -> return t
+            [] -> assertFailure "no transaction whose hash does not start with UTF-8"
+
+        r <- mempoolInsertCheckVerbose mp (V.fromList [clean, cheap])
+        assertEqual "mempoolInsertCheckVerbose (/send)"
+            [(hash clean, Right clean), (hash cheap, Left refusal)]
+            [ (h, e) | T2 h e <- V.toList r ]
+
+        r' <- mempoolInsertCheck mp (V.fromList [cheap])
+        assertEqual "mempoolInsertCheck"
+            (Left (hash cheap, refusal))
+            (either (\(T2 h e) -> Left (h, e)) Right r')
+
+        mempoolInsert mp CheckedInsert (V.fromList [cheap, clean])
+        isPending mp [clean, cheap] >>= assertEqual "CheckedInsert (gossip)" [True, False]
+
+        let line = T.take 8 (toText (hash cheap)) <> "... failed mempool check. " <> sshow refusal
+        ls <- readIORef logged
+        assertBool ("the log names the request key: " <> T.unpack line) (any (line `T.isInfixOf`) ls)

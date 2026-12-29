@@ -932,6 +932,16 @@ pruneInternal logger mdata now = do
     flt pe = _inmemPeExpires pe > now
     pruneBadMap = HashMap.filter (> now)
 
+-- | Log, at level info, that a transaction failed a mempool check. The
+-- transaction is named by the first 8 characters of its request key (the
+-- first 6 bytes of its hash).
+--
+-- The hash is raw bytes, not text. Decoding them as UTF-8, as this did
+-- before, fails for almost every hash, and the logger raises that error in
+-- the caller as soon as it renders the line, which it does at level info: at
+-- that level a @\/send@ with a failing transaction got a 500 instead of its
+-- 400, and a gossiped batch with one failing transaction was not inserted.
+--
 logValidateOneFailure :: (Logger logger)
   => logger
   -> T.Text -- ^ location
@@ -939,5 +949,5 @@ logValidateOneFailure :: (Logger logger)
   -> InsertError
   -> IO ()
 logValidateOneFailure logger loc (TransactionHash hsb) insertErr = do
-  let abbrevReqKey = T.decodeUtf8 (BS.take 6 (SB.fromShort hsb))
+  let abbrevReqKey = encodeB64UrlNoPaddingText (BS.take 6 (SB.fromShort hsb))
   logFunctionText logger Info $ loc <> ": " <> abbrevReqKey <> "... failed mempool check. " <> sshow insertErr
