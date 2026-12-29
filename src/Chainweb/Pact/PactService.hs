@@ -38,6 +38,7 @@ module Chainweb.Pact.PactService
     , execSyncToBlock
     , runPactService
     , withPactService
+    , mkPactServiceEnv
     , execNewGenesisBlock
     ) where
 
@@ -163,25 +164,7 @@ withPactService
     -> IO (T2 a PactServiceState)
 withPactService ver cid chainwebLogger txFailuresCounter bhDb pdb sqlenv config act = do
     Checkpointer.withCheckpointerResources checkpointerLogger (_pactModuleCacheLimit config) sqlenv (_pactPersistIntraBlockWrites config) ver cid $ \checkpointer -> do
-        let !rs = readRewards
-        let !pse = PactServiceEnv
-                    { _psMempoolAccess = Nothing
-                    , _psCheckpointer = checkpointer
-                    , _psPdb = pdb
-                    , _psBlockHeaderDb = bhDb
-                    , _psMinerRewards = rs
-                    , _psReorgLimit = _pactReorgLimit config
-                    , _psPreInsertCheckTimeout = _pactPreInsertCheckTimeout config
-                    , _psOnFatalError = defaultOnFatalError (logFunctionText chainwebLogger)
-                    , _psVersion = ver
-                    , _psAllowReadsInLocal = _pactAllowReadsInLocal config
-                    , _psLogger = pactServiceLogger
-                    , _psGasLogger = gasLogger <$ guard (_pactLogGas config)
-                    , _psBlockGasLimit = _pactNewBlockGasLimit config
-                    , _psEnableLocalTimeout = _pactEnableLocalTimeout config
-                    , _psTxFailuresCounter = txFailuresCounter
-                    , _psTxTimeLimit = _pactTxTimeLimit config
-                    }
+        let !pse = mkPactServiceEnv ver chainwebLogger txFailuresCounter bhDb pdb config checkpointer
             !pst = PactServiceState
 
         runPactServiceM pst pse $ do
@@ -218,6 +201,42 @@ withPactService ver cid chainwebLogger txFailuresCounter bhDb pdb sqlenv config 
   where
     pactServiceLogger = setComponent "pact" chainwebLogger
     checkpointerLogger = addLabel ("sub-component", "checkpointer") pactServiceLogger
+
+-- | The environment of a Pact service, built from its configuration and its
+-- checkpointer. The block path ('withPactService') and the @/local@ read lane
+-- ("Chainweb.Pact.Service.ReadLane") both build it here, so that @/local@ runs
+-- under the same settings on either.
+--
+mkPactServiceEnv
+    :: Logger logger
+    => ChainwebVersion
+    -> logger
+    -> Maybe (Counter "txFailures")
+    -> BlockHeaderDb
+    -> PayloadDb tbl
+    -> PactServiceConfig
+    -> Checkpointer logger
+    -> PactServiceEnv logger tbl
+mkPactServiceEnv ver chainwebLogger txFailuresCounter bhDb pdb config checkpointer = PactServiceEnv
+    { _psMempoolAccess = Nothing
+    , _psCheckpointer = checkpointer
+    , _psPdb = pdb
+    , _psBlockHeaderDb = bhDb
+    , _psMinerRewards = readRewards
+    , _psReorgLimit = _pactReorgLimit config
+    , _psPreInsertCheckTimeout = _pactPreInsertCheckTimeout config
+    , _psOnFatalError = defaultOnFatalError (logFunctionText chainwebLogger)
+    , _psVersion = ver
+    , _psAllowReadsInLocal = _pactAllowReadsInLocal config
+    , _psLogger = pactServiceLogger
+    , _psGasLogger = gasLogger <$ guard (_pactLogGas config)
+    , _psBlockGasLimit = _pactNewBlockGasLimit config
+    , _psEnableLocalTimeout = _pactEnableLocalTimeout config
+    , _psTxFailuresCounter = txFailuresCounter
+    , _psTxTimeLimit = _pactTxTimeLimit config
+    }
+  where
+    pactServiceLogger = setComponent "pact" chainwebLogger
     gasLogger = addLabel ("transaction", "GasLogs") pactServiceLogger
 
 initializeLatestBlock :: (Logger logger) => CanReadablePayloadCas tbl => Bool -> PactServiceM logger tbl ()

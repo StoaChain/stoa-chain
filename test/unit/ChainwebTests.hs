@@ -73,6 +73,7 @@ import qualified Chainweb.Test.Pact5.CheckpointerTest
 import qualified Chainweb.Test.Pact5.HyperlanePluginTests
 import qualified Chainweb.Test.Pact5.SignedListPluginTests
 import qualified Chainweb.Test.Pact5.PactServiceTest
+import qualified Chainweb.Test.Pact5.ReadLaneTest
 import qualified Chainweb.Test.Pact5.RemotePactTest
 import qualified Chainweb.Test.Pact5.SPVTest
 import qualified Chainweb.Test.Pact5.TransactionExecTest
@@ -135,6 +136,7 @@ suite rdb =
         , Chainweb.Test.Pact5.CheckpointerTest.tests
         , Chainweb.Test.Pact5.TransactionExecTest.tests rdb
         , Chainweb.Test.Pact5.PactServiceTest.tests rdb
+        , Chainweb.Test.Pact5.ReadLaneTest.tests rdb
         , Chainweb.Test.Pact5.SPVTest.tests rdb
         , Chainweb.Test.Pact5.RemotePactTest.tests rdb
         , Chainweb.Test.Pact5.HyperlanePluginTests.tests rdb

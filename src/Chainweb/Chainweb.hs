@@ -167,6 +167,7 @@ import Chainweb.Pact5.Validations
 import Chainweb.Payload.PayloadStore
 import Chainweb.Payload.PayloadStore.RocksDB
 import Chainweb.RestAPI
+import Chainweb.RestAPI.Backpressure (mkServiceReadThrottle, serviceReadThrottleMiddleware)
 import Chainweb.RestAPI.NetworkID
 import qualified Chainweb.Pact5.Transaction as Pact5
 import Chainweb.Utils
@@ -494,6 +495,7 @@ withChainwebInternal conf logger peer serviceSock rocksDb pactDbDir backupDir re
           then PersistIntraBlockWrites
           else DoNotPersistIntraBlockWrites
       , _pactTxTimeLimit = Nothing
+      , _pactReadLane = _configReadLane conf
       }
 
     pruningLogger :: T.Text -> logger
@@ -783,8 +785,11 @@ runChainweb cw nowServing = do
 
         -- 3. Start serving local API
         , threadDelay 500000 >> do
+            serviceReadThrottle <- mkServiceReadThrottle
+                (_serviceApiReadRateLimit $ _configServiceApi $ _chainwebConfig cw)
             serveServiceApi
                 $ serviceHttpLog
+                . serviceReadThrottleMiddleware serviceReadThrottle
                 . serviceRequestSizeLimiter
                 . serviceApiValidationMiddleware
         ]

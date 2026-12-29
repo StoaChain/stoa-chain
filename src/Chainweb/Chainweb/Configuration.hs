@@ -71,6 +71,7 @@ module Chainweb.Chainweb.Configuration
 , configOnlySyncPact
 , configSyncPactChains
 , configEnableLocalTimeout
+, configReadLane
 , defaultChainwebConfiguration
 , pChainwebConfiguration
 , validateChainwebConfiguration
@@ -118,6 +119,7 @@ import qualified Chainweb.Mempool.Mempool as Mempool
 import Chainweb.Mempool.P2pConfig
 import Chainweb.Miner.Config
 import Chainweb.Pact.Gas (ParsedDecimal(..), ParsedInteger(..))
+import Chainweb.Pact.Service.ReadLane.Config
 import Chainweb.Pact.Types (defaultReorgLimit, defaultModuleCacheLimit, defaultPreInsertCheckTimeout)
 import Chainweb.Pact.Types (RewindLimit(..))
 import Chainweb.Payload.RestAPI (PayloadBatchLimit(..), defaultServicePayloadBatchLimit)
@@ -281,6 +283,13 @@ data ServiceApiConfig = ServiceApiConfig
     , _serviceApiPayloadBatchLimit :: PayloadBatchLimit
         -- ^ maximum size for payload batches on the service API. Default is
         -- 'Chainweb.Payload.RestAPI.defaultServicePayloadBatchLimit'.
+
+    , _serviceApiReadRateLimit :: !Double
+        -- ^ Requests per second that one client address may make to the read
+        -- paths of the service API (bursts of up to four times as many); more
+        -- are answered with HTTP 429 and @Retry-After@. 0 (the default) means
+        -- no limit. Behind a reverse proxy all clients share the proxy's
+        -- address, and so one limit.
     }
     deriving (Show, Eq, Generic)
 
@@ -292,6 +301,7 @@ defaultServiceApiConfig = ServiceApiConfig
     , _serviceApiConfigInterface = "*"
     , _serviceApiConfigValidateSpec = False
     , _serviceApiPayloadBatchLimit = defaultServicePayloadBatchLimit
+    , _serviceApiReadRateLimit = 0
     }
 
 instance ToJSON ServiceApiConfig where
@@ -300,6 +310,7 @@ instance ToJSON ServiceApiConfig where
         , "interface" .= hostPreferenceToText (_serviceApiConfigInterface o)
         , "validateSpec" .= _serviceApiConfigValidateSpec o
         , "payloadBatchLimit" .= _serviceApiPayloadBatchLimit o
+        , "readRateLimit" .= _serviceApiReadRateLimit o
         ]
 
 instance FromJSON (ServiceApiConfig -> ServiceApiConfig) where
@@ -308,6 +319,7 @@ instance FromJSON (ServiceApiConfig -> ServiceApiConfig) where
         <*< setProperty serviceApiConfigInterface "interface" (parseJsonFromText "interface") o
         <*< serviceApiConfigValidateSpec ..: "validateSpec" % o
         <*< serviceApiPayloadBatchLimit ..: "payloadBatchLimit" % o
+        <*< serviceApiReadRateLimit ..: "readRateLimit" % o
 
 pServiceApiConfig :: MParser ServiceApiConfig
 pServiceApiConfig = id
@@ -322,6 +334,9 @@ pServiceApiConfig = id
     <*< serviceApiConfigValidateSpec .:: enableDisableFlag
         % prefixLong service "validate-spec"
         <> internal -- hidden option, for expert use
+    <*< serviceApiReadRateLimit .:: option auto
+        % prefixLong service "read-rate-limit"
+        <> suffixHelp service "requests per second one client address may make to the read paths of the service API, more get 429 with Retry-After (0: no limit)"
   where
     service = Just "service"
 
@@ -412,6 +427,9 @@ data ChainwebConfiguration = ChainwebConfiguration
     , _configModuleCacheLimit :: !DbCacheLimitBytes
         -- ^ module cache size limit in bytes
     , _configEnableLocalTimeout :: !Bool
+    , _configReadLane :: !ReadLaneConfig
+        -- ^ the /local read lane: read-only readers that serve /local next to,
+        -- not on, the Pact service worker of each chain
     } deriving (Show, Eq, Generic)
 
 makeLenses ''ChainwebConfiguration
@@ -424,6 +442,8 @@ validateChainwebConfiguration :: ConfigValidation ChainwebConfiguration []
 validateChainwebConfiguration c = do
     validateMinerConfig (_configChainwebVersion c) (_configMining c)
     validateBackupConfig (_configBackup c)
+    validateReadLaneConfig (_configReadLane c)
+    validateServiceApiConfig (_configServiceApi c)
     unless (c ^. chainwebVersion . versionDefaults . disablePeerValidation) $
         validateP2pConfiguration (_configP2p c)
     validateChainwebVersion (_configChainwebVersion c)
@@ -438,6 +458,20 @@ validateChainwebVersion v = do
             ]
     where
     isDevelopment = _versionCode v `elem` [_versionCode dv | dv <- [stoa]]
+
+validateReadLaneConfig :: ConfigValidation ReadLaneConfig []
+validateReadLaneConfig c = do
+    unless (_readLaneMaxWait c > 0) $
+        throwError "readLane.maxWait (--read-lane-max-wait) must be a positive number of microseconds"
+    unless (_readLaneRetryAfter c > 0) $
+        throwError "readLane.retryAfter (--read-lane-retry-after) must be a positive number of seconds"
+    unless (_readLanePauseEvery c == 0 || _readLanePauseEvery c >= 50_000) $
+        throwError "readLane.pauseEvery (--read-lane-pause-every) must be 0 (never) or at least 50000 microseconds"
+
+validateServiceApiConfig :: ConfigValidation ServiceApiConfig []
+validateServiceApiConfig c =
+    unless (_serviceApiReadRateLimit c >= 0) $
+        throwError "serviceApi.readRateLimit (--service-read-rate-limit) must not be negative"
 
 validateBackupConfig :: ConfigValidation BackupConfig []
 validateBackupConfig c =
@@ -472,6 +506,7 @@ defaultChainwebConfiguration v = ChainwebConfiguration
     , _configBackup = defaultBackupConfig
     , _configModuleCacheLimit = defaultModuleCacheLimit
     , _configEnableLocalTimeout = False
+    , _configReadLane = defaultReadLaneConfig
     }
 
 instance ToJSON ChainwebConfiguration where
@@ -499,6 +534,7 @@ instance ToJSON ChainwebConfiguration where
         , "backup" .= _configBackup o
         , "moduleCacheLimit" .= _configModuleCacheLimit o
         , "enableLocalTimeout" .= _configEnableLocalTimeout o
+        , "readLane" .= _configReadLane o
         ]
 
 instance FromJSON ChainwebConfiguration where
@@ -530,6 +566,7 @@ instance FromJSON (ChainwebConfiguration -> ChainwebConfiguration) where
         <*< configBackup %.: "backup" % o
         <*< configModuleCacheLimit ..: "moduleCacheLimit" % o
         <*< configEnableLocalTimeout ..: "enableLocalTimeout" % o
+        <*< configReadLane %.: "readLane" % o
 
 pChainwebConfiguration :: MParser ChainwebConfiguration
 pChainwebConfiguration = id
@@ -590,6 +627,7 @@ pChainwebConfiguration = id
     <*< configEnableLocalTimeout .:: option auto
         % long "enable-local-timeout"
         <> help "Enable timeout support on /local endpoints"
+    <*< configReadLane %:: pReadLaneConfig
 
 -- | The gas settings of the node configuration: the minimum gas price
 -- (@minGasPrice@, @--min-gas-price@) and the block gas limit
