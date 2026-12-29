@@ -432,10 +432,14 @@ spvHandler l cdb cid (SpvRequest rk (Pact5.ChainId ptid)) = do
         <> sshow e
       Right i -> return i
 
-    -- The target must be a chain of this network. Anything else (a number
-    -- outside the chain graph, or no number at all) is the client's error.
+    -- The target must be a chain of this network, written the way chainweb
+    -- writes a chain id: the plain decimal number. Anything else is the
+    -- client's error: a number outside the chain graph, no number at all, and
+    -- also the other spellings that the number parser reads (" 1", "01",
+    -- "0x1", "(1)", "-0") or a number past 2^32 that wraps around to a chain
+    -- id ("4294967296"), which used to name a chain.
     tid <- case chainIdFromText ptid of
-      Just t | HS.member t (chainIds cdb) -> return t
+      Just t | chainIdToText t == ptid, HS.member t (chainIds cdb) -> return t
       _ -> toErr $ "Invalid target chain: " <> ptid
     p <- liftIO (try $ createTransactionOutputProof cdb tid cid bhe idx) >>= \case
       Left e@SpvExceptionTargetNotReachable{} ->

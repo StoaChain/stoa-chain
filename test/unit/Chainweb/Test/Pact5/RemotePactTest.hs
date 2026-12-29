@@ -429,7 +429,8 @@ spvExpirationTest baseRdb _step = runResourceT $ do
 
 -- | @/spv@ answers a target chain that is not a chain of the network with a
 -- 400 that names it (this used to fail with a 500), and still makes the proof
--- for a valid target chain.
+-- for a valid target chain. Only the plain decimal name of a chain names it:
+-- the other spellings of a number are refused the same way.
 spvTargetChainTest :: RocksDb -> Step -> IO ()
 spvTargetChainTest baseRdb step = runResourceT $ do
     let v = pact5InstantCpmTestVersion singletonChainGraph
@@ -442,8 +443,9 @@ spvTargetChainTest baseRdb step = runResourceT $ do
         let rk = cmdToRequestKey tx
         advanceAllChains_ fx
 
-        -- the graph has the single chain 0
-        forM_ ["1", "99", "abc", ""] $ \target -> do
+        -- The graph has the single chain 0, and only "0" names it. The
+        -- spellings after "" all read as chain 0 or 1 and used to be accepted.
+        forM_ ["1", "99", "abc", "", " 0", "0 ", "00", "(0)", "-0", "0x0", "0o0", "4294967296", " 1", "01", "0x1"] $ \target -> do
             step $ "target chain " <> show target
             spvTxOutProofTo fx v target cid rk
                 & P.throws ? P.match _FailureResponse ? P.checkAll
