@@ -121,6 +121,7 @@ tests rdb = testGroup "Chainweb.Test.Pact5.ReadLaneTest"
         , testCase "a held gate gives out nothing until the hold ends" gateHold
         , testCase "waiting requests are served first come, first served" gateOrder
         , testCase "many requests at once on two resources are all served" gateManyWaiters
+        , testCase "gates that share a budget give out at most its units together" gateBudget
         ]
     , testCase "block work counts submitted block messages until they finish, and only those" (blockWorkCount rdb)
     , testGroup "read lane"
@@ -155,13 +156,14 @@ tests rdb = testGroup "Chainweb.Test.Pact5.ReadLaneTest"
         , testCase "while a long read runs the WAL cannot be checkpointed; once it is stopped, it can" (runLimitWal rdb)
         ]
     , testCase "load: block latency under a /local flood (set CHAINWEB_READLANE_LOAD=1 to run)" (loadTest rdb)
+    , testCase "load: a /local flood on every chain, with node read budgets (set CHAINWEB_READLANE_ALLCHAIN=1 to run)" (allChainLoad rdb)
     ]
 
 -- -------------------------------------------------------------------------- --
 -- Gate
 
 gateAdmission :: IO ()
-gateAdmission = withNewGate (return False) [1 :: Int] 1 $ \gate -> do
+gateAdmission = withNewGate unlimitedBudget (return False) [1 :: Int] 1 $ \gate -> do
     holding <- newEmptyMVar
     letGo <- newEmptyMVar
     -- the only resource is taken and held
@@ -193,7 +195,7 @@ gateAdmission = withNewGate (return False) [1 :: Int] 1 $ \gate -> do
 -- | Many requests, some cancelled while they wait and some while they run:
 -- afterwards every resource is free again and nobody is left waiting.
 gateCancellation :: IO ()
-gateCancellation = withNewGate (return False) [1 .. 3 :: Int] 8 $ \gate -> do
+gateCancellation = withNewGate unlimitedBudget (return False) [1 .. 3 :: Int] 8 $ \gate -> do
     done <- newIORef (0 :: Int)
     threads <- forM [1 .. 200 :: Int] $ \i -> async $
         void $ withGate gate 2_000_000 $ \_ -> do
@@ -217,7 +219,7 @@ gateCancellation = withNewGate (return False) [1 .. 3 :: Int] 8 $ \gate -> do
 -- they wait and are served when the pause ends. A pause during which a
 -- resource stays in use is given up after its drain limit.
 gatePause :: IO ()
-gatePause = withNewGate (return False) [1, 2 :: Int] 4 $ \gate -> do
+gatePause = withNewGate unlimitedBudget (return False) [1, 2 :: Int] 4 $ \gate -> do
     -- an idle gate: the pause drains at once and holds for its length
     pausing <- async $ pauseGate gate 50_000 300_000
     waitUntil "the gate paused" (gatePaused gate)
@@ -252,7 +254,7 @@ gatePause = withNewGate (return False) [1, 2 :: Int] 4 $ \gate -> do
 gateHold :: IO ()
 gateHold = do
     held <- newTVarIO True
-    withNewGate (readTVar held) [1 :: Int] 4 $ \gate -> do
+    withNewGate unlimitedBudget (readTVar held) [1 :: Int] 4 $ \gate -> do
         withGate gate 30_000 return >>= (@?= Left GateTimeout)
         waiter <- async $ withGate gate 5_000_000 return
         waitUntil "one request waiting" $ (== 1) <$> gateWaiting gate
@@ -264,7 +266,7 @@ gateHold = do
 -- | First come, first served: requests that wait are served in the order in
 -- which they arrived.
 gateOrder :: IO ()
-gateOrder = withNewGate (return False) [()] 16 $ \gate -> do
+gateOrder = withNewGate unlimitedBudget (return False) [()] 16 $ \gate -> do
     holding <- newEmptyMVar
     letGo <- newEmptyMVar
     holder <- async $ withGate gate 5_000_000 $ \_ -> putMVar holding () >> takeMVar letGo
@@ -284,7 +286,7 @@ gateOrder = withNewGate (return False) [()] 16 $ \gate -> do
 -- | Many requests at once on two resources: each is served once, none is
 -- rejected.
 gateManyWaiters :: IO ()
-gateManyWaiters = withNewGate (return False) [1, 2 :: Int] 64 $ \gate -> do
+gateManyWaiters = withNewGate unlimitedBudget (return False) [1, 2 :: Int] 64 $ \gate -> do
     served <- newIORef (0 :: Int)
     ws <- forM [1 .. 64 :: Int] $ \_ -> async $
         withGate gate 10_000_000 $ \_ -> atomicModifyIORef' served (\n -> (n + 1, ()))
@@ -295,6 +297,30 @@ gateManyWaiters = withNewGate (return False) [1, 2 :: Int] 64 $ \gate -> do
     _gcAdmitted c @?= 64
     _gcRejectedFull c @?= 0
     _gcRejectedTimeout c @?= 0
+
+-- | Two gates share a budget of one unit: while one gate's resource holds the
+-- unit, the other gate gives out nothing, though its resources are free; its
+-- request waits and is served once the unit is back.
+gateBudget :: IO ()
+gateBudget = do
+    budget <- newBudget 1
+    withNewGate budget (return False) [1, 2 :: Int] 4 $ \a ->
+        withNewGate budget (return False) [3, 4 :: Int] 4 $ \b -> do
+            holding <- newEmptyMVar
+            letGo <- newEmptyMVar
+            holder <- async $ withGate a 5_000_000 $ \_ -> putMVar holding () >> takeMVar letGo
+            takeMVar holding
+            budgetFree budget >>= (@?= Just 0)
+            withGate b 30_000 return >>= (@?= Left GateTimeout)
+            waiter <- async $ withGate b 5_000_000 return
+            waitUntil "one request waiting at the other gate" $ (== 1) <$> gateWaiting b
+            gateBusy b >>= (@?= 0)
+            putMVar letGo ()
+            _ <- wait holder
+            wait waiter >>= \r -> either (const False) (const True) r @? "served once the unit is back"
+            budgetFree budget >>= (@?= Just 1)
+    -- no limit
+    budgetFree unlimitedBudget >>= (@?= Nothing)
 
 -- | 'pactQueueBlockWork': true from the submission of a block message until
 -- its caller is done with it, and not for other messages. No Pact service
@@ -352,7 +378,11 @@ laneConfig workers depth maxWait = defaultReadLaneConfig
     }
 
 mkFixture :: ReadLaneConfig -> RocksDb -> ResourceT IO Fixture
-mkFixture rlc baseRdb = do
+mkFixture = mkFixtureWith unlimitedBudget
+
+-- | 'mkFixture' whose lane takes its reads from the given budget.
+mkFixtureWith :: Budget -> ReadLaneConfig -> RocksDb -> ResourceT IO Fixture
+mkFixtureWith budget rlc baseRdb = do
     tdb <- mkTestBlockDb v baseRdb
     dir <- withTempDir "chainweb-readlane-test"
     let dbFile = dir <> "/" <> chainDbFileName chain
@@ -375,7 +405,7 @@ mkFixture rlc baseRdb = do
     laneVar <- liftIO newEmptyMVar
     doneVar <- liftIO newEmptyMVar
     (_, laneThread) <- allocate
-        (async $ withReadLane logger v chain bhdb (_bdbPayloadDb tdb) dbFile psConfig (pactQueueBlockWork queue) $ \ml ->
+        (async $ withReadLane logger v chain bhdb (_bdbPayloadDb tdb) dbFile psConfig (pactQueueBlockWork queue) budget $ \ml ->
             putMVar laneVar ml >> takeMVar doneVar)
         (\a -> putMVar doneVar () >> void (waitCatch a))
     lane <- liftIO $ either (\_ -> error "withReadLane failed") id
@@ -543,7 +573,7 @@ openingTouchesNothing rdb = runResourceT $ do
     bhdb <- liftIO $ getWebBlockHeaderDb (_bdbWebBlockHeaderDb tdb) chain
     logger <- liftIO getTestLogger
     let psConfig = testPactServiceConfig { _pactReadLane = laneConfig 4 4 1_000_000 }
-    liftIO $ withReadLane logger v chain bhdb (_bdbPayloadDb tdb) dbFile psConfig (return False) $ \case
+    liftIO $ withReadLane logger v chain bhdb (_bdbPayloadDb tdb) dbFile psConfig (return False) unlimitedBudget $ \case
         Nothing -> assertFailure "the read lane did not open"
         Just lane -> do
             length (readLaneConnections lane) @?= 4
@@ -1169,6 +1199,7 @@ configTests = do
     _readLaneBatchGasLimit defaultReadLaneConfig @?= 20_000_000
     _readLaneMaxRunTime defaultReadLaneConfig @?= defaultReadLaneMaxRunTime
     defaultReadLaneMaxRunTime @?= 10_000_000
+    _readLaneNodeReaders defaultReadLaneConfig @?= 8
     let rlc = defaultReadLaneConfig
             { _readLaneWorkers = 5
             , _readLaneQueueDepth = 7
@@ -1177,6 +1208,7 @@ configTests = do
             , _readLanePauseEvery = 77_000
             , _readLaneBatchGasLimit = 1_234_567
             , _readLaneMaxRunTime = 4_321
+            , _readLaneNodeReaders = 3
             }
         update :: A.Value -> Maybe ReadLaneConfig
         update j = AT.parseMaybe A.parseJSON j <*> pure defaultReadLaneConfig
@@ -1259,6 +1291,95 @@ summary label rs = printf
   where
     med f = pct 50 (map f rs)
     mx f = maximum (0 : concatMap f rs)
+
+-- | A /local flood on many chains at once while every chain produces and
+-- validates blocks, with the lane off (the 3.2.1 path) and with the lane
+-- under node-wide read budgets: block latency, CPU, /local answered, and the
+-- largest WAL. Each chain is a fixture of its own (its own Pact service,
+-- database and lane) in this process; their lanes share the budget. Prints
+-- the numbers, rounds interleaved. Runs only with CHAINWEB_READLANE_ALLCHAIN
+-- set; CHAINWEB_READLANE_ALLCHAIN_ CHAINS, _BLOCKS, _CLIENTS, _CAPS, _ROUNDS,
+-- _HEAVY and _BUDGETS (a list, 0: no budget) set its parameters.
+allChainLoad :: RocksDb -> IO ()
+allChainLoad rdb = lookupEnv "CHAINWEB_READLANE_ALLCHAIN" >>= \case
+    Nothing -> return ()
+    Just _ -> do
+        let env :: String -> Int -> IO Int
+            env name d = maybe d read <$> lookupEnv ("CHAINWEB_READLANE_ALLCHAIN_" <> name)
+        nChains <- env "CHAINS" 10
+        blocks <- env "BLOCKS" 60
+        clients <- env "CLIENTS" 8
+        caps <- env "CAPS" 16
+        rounds <- env "ROUNDS" 3
+        heavyN <- env "HEAVY" 20000
+        -- milliseconds each chain waits between its blocks (0: back to back)
+        gap <- env "GAP" 0
+        budgets <- maybe [0, 10, 6] (\s -> read ("[" <> s <> "]")) <$> lookupEnv "CHAINWEB_READLANE_ALLCHAIN_BUDGETS"
+        caps0 <- getNumCapabilities
+        setNumCapabilities caps
+        flip finally (setNumCapabilities caps0) $ do
+            Text.putStrLn $ T.pack $ printf
+                "\nall-chain load: %d chains, %d blocks each %d ms apart, %d clients per chain, %d capabilities, heavy call (enumerate 0 %d), %d interleaved rounds"
+                nChains blocks gap clients caps heavyN rounds
+            let lane = (laneConfig 2 64 2_000_000) { _readLanePauseEvery = _readLanePauseEvery defaultReadLaneConfig }
+                modes = ("3.2.1 (lane off)", disabledReadLaneConfig, 0 :: Int)
+                    : [ (if b <= 0 then "lane, no node budget" else printf "lane, node budget %d reads" b, lane, b) | b <- budgets ]
+            results <- forM [1 .. rounds] $ \_ -> forM modes $ \(_, rlc, b) ->
+                allChainRun rdb heavyN gap nChains blocks clients rlc b
+            forM_ (zip [0 :: Int ..] modes) $ \(i, (name, _, _)) ->
+                Text.putStrLn $ T.pack $ summary name (map (!! i) results)
+
+allChainRun :: RocksDb -> Int -> Int -> Int -> Int -> Int -> ReadLaneConfig -> Int -> IO LoadResult
+allChainRun rdb heavyN gap nChains blocks clients rlc budgetUnits = runResourceT $ do
+    budget <- liftIO $ newBudget budgetUnits
+    fxs <- replicateM nChains (mkFixtureWith budget rlc rdb)
+    liftIO $ do
+        mapM_ seedHistory fxs
+        heavy <- buildCwCmdNoParse v ((defaultCmd chain)
+            { _cbRPC = mkExec' $ "(fold (+) 0 (enumerate 0 " <> sshow heavyN <> "))"
+            , _cbNonce = Just "heavy"
+            , _cbGasLimit = GasLimit (Gas 2_000_000)
+            })
+        battery <- (("heavy", LocalCall Nothing Nothing Nothing heavy) :) <$> localBattery
+        stop <- newIORef False
+        served <- newIORef (0 :: Int)
+        busyN <- newIORef (0 :: Int)
+        localTimes <- newIORef ([] :: [Double])
+        let flooder fx = forever' stop $ forM_ battery $ \(_, call) -> readIORef stop >>= \s -> unless s $ do
+                (r, t) <- timed $ try (runLocal (_fxLaneService fx) call)
+                counting <- not <$> readIORef stop
+                when counting $ case r of
+                    Left (_ :: ReadLaneBusy) -> atomicModifyIORef' busyN (\n -> (n + 1, ()))
+                    Right _ -> do
+                        atomicModifyIORef' served (\n -> (n + 1, ()))
+                        atomicModifyIORef' localTimes (\ts -> (t : ts, ()))
+            producer fx = forM [1 .. blocks] $ \i -> do
+                when (gap > 0) $ threadDelay (gap * 1_000)
+                xfer <- buildCwCmd v ((transfer (fromIntegral (i `mod` 50 + 1))) { _cbNonce = Just ("all-" <> sshow i) })
+                timedAdvance fx [xfer]
+        cpu0 <- getCPUTime
+        (res, elapsed) <- withAsync (mapConcurrently_ (replicateConcurrently_ clients . flooder) fxs) $ \flood -> do
+            (r, el) <- timed $ mapConcurrently producer fxs
+            writeIORef stop True
+            wait flood
+            return (r, el)
+        cpu1 <- getCPUTime
+        n <- readIORef served
+        b <- readIORef busyN
+        lts <- readIORef localTimes
+        wals <- forM fxs $ \fx -> either (\(_ :: IOException) -> 0) id
+            <$> try (withBinaryFile (_fxDbFile fx <> "-wal") ReadMode hFileSize)
+        return LoadResult
+            { _lrNewBlock = concatMap (map fst) res
+            , _lrValidate = concatMap (map snd) res
+            , _lrServed = n
+            , _lrBusy = b
+            , _lrPerSecond = fromIntegral n / elapsed
+            , _lrLocal = lts
+            , _lrWal = maximum (0 : wals)
+            , _lrCpu = fromIntegral (cpu1 - cpu0) / 1e12
+            , _lrElapsed = elapsed
+            }
 
 loadRun :: RocksDb -> Int -> ReadLaneConfig -> Int -> Maybe Int -> Int -> IO LoadResult
 loadRun rdb heavyN rlc flooders pace blocks = runResourceT $ do

@@ -66,6 +66,11 @@
 -- running, so that constant @/local@ load cannot keep the block path's WAL
 -- checkpoints from completing (see 'withReadLane').
 --
+-- The lanes of all chains share one budget of reads ('readLaneNodeReaders'):
+-- with the two readers of each of the ten chains, a flood on every chain
+-- would otherwise run twenty reads at once next to the block work of all
+-- chains.
+--
 -- With 'readLaneWorkers' 0 there is no lane and @/local@ is served by the Pact
 -- service worker, as in Chainweb 3.2.1.
 --
@@ -80,6 +85,9 @@ module Chainweb.Pact.Service.ReadLane
   -- * The read lane
 , ReadLane
 , withReadLane
+, Budget
+, newReadBudget
+, unlimitedBudget
 , readLaneLocal
 , readLaneService
 , readLaneChainId
@@ -197,6 +205,15 @@ readLaneConfig = _readLaneConfig
 readLaneLocal :: ReadLane -> LocalFn -> LocalFn
 readLaneLocal = _readLaneLocalFn
 
+-- | The node's budget of lane reads, which the lanes of all chains share
+-- ('withReadLane'): 'readLaneNodeReaders' units, or no limit if that is 0 or
+-- the lane is off.
+--
+newReadBudget :: ReadLaneConfig -> IO Budget
+newReadBudget rlc
+    | readLaneEnabled rlc = newBudget (int (_readLaneNodeReaders rlc))
+    | otherwise = return unlimitedBudget
+
 -- | Serve @/local@ of a 'PactExecutionService' from the read lane, if there is
 -- one. Everything else is left as it is.
 --
@@ -250,15 +267,19 @@ withReadLane
         -- ^ whether the chain's Pact service has block work submitted or
         -- running ('Chainweb.Pact.Service.PactQueue.pactQueueBlockWork'):
         -- while it has, the lane starts no new read
+    -> Budget
+        -- ^ the node's budget of lane reads, shared by the lanes of all
+        -- chains ('readLaneNodeReaders'): a read runs only while it has a
+        -- unit free
     -> (Maybe ReadLane -> IO a)
     -> IO a
-withReadLane logger v cid bhdb pdb dbFile config blockWork inner
+withReadLane logger v cid bhdb pdb dbFile config blockWork budget inner
     | not (readLaneEnabled rlc) = do
         logg Info "read lane off: /local is served by the Pact service worker"
         inner Nothing
     | otherwise = withReaders (int (_readLaneWorkers rlc)) [] $ \case
         [] -> inner Nothing
-        readers -> withNewGate blockWork readers (int (_readLaneQueueDepth rlc)) $ \gate -> do
+        readers -> withNewGate budget blockWork readers (int (_readLaneQueueDepth rlc)) $ \gate -> do
             walRef <- newIORef Nothing
             walLock <- newMVar ()
             stopped <- newIORef 0
