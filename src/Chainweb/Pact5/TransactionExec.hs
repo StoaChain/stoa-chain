@@ -393,8 +393,13 @@ applyCmd logger maybeGasLogger db txCtx txIdxInBlock spv initialGas cmd = do
                 { _crReqKey = RequestKey $ _cmdHash cmd
                 , _crTxId = _erTxId payloadResult
                 , _crResult =
-                    -- TODO: don't use `last` here for GHC 9.10 compat
-                    PactResultOk $ compileValueToPactValue $ last $ _erOutput payloadResult
+                    -- From 'StoaAuditFix' on, an evaluation that produced no
+                    -- output has the unit result; below the fork the result
+                    -- stays exactly as it was ('last').
+                    PactResultOk $ compileValueToPactValue $
+                      if guardCtx stoaAuditFix txCtx
+                      then lastOutputOrUnit (_erOutput payloadResult)
+                      else last (_erOutput payloadResult)
                 , _crGas = gasUsed
                 , _crLogs = Just $ _erLogs buyGasResult <> _erLogs payloadResult <> _erLogs redeemGasResult
                 , _crContinuation = _erExec payloadResult
@@ -403,6 +408,13 @@ applyCmd logger maybeGasLogger db txCtx txIdxInBlock spv initialGas cmd = do
                 }
   where
     !gasLimit = view (cmdPayload . pMeta . pmGasLimit) cmd
+
+-- | The result of an evaluation: its last output, or unit when it produced
+-- none. Unlike 'last', it always returns.
+lastOutputOrUnit :: [CompileValue Info] -> CompileValue Info
+lastOutputOrUnit outputs = case reverse outputs of
+    output : _ -> output
+    [] -> InterpretValue PUnit noInfo
 
 -- | Convert context to datatype for Pact environment using the
 -- current blockheight, referencing the parent header (not grandparent!)
@@ -473,8 +485,8 @@ applyCoinbase logger db reward txCtx = do
         { _crReqKey = RequestKey coinbaseHash
         , _crTxId = _erTxId coinbaseTxResult
         , _crResult =
-          -- TODO: don't use `last` for GHC 9.10 compat
-          PactResultOk $ compileValueToPactValue $ last $ _erOutput coinbaseTxResult
+          -- A coinbase always has output, so this is what 'last' gave.
+          PactResultOk $ compileValueToPactValue $ lastOutputOrUnit $ _erOutput coinbaseTxResult
         , _crGas = _erGas coinbaseTxResult
         , _crLogs = Just $ _erLogs coinbaseTxResult
         , _crContinuation = _erExec coinbaseTxResult
@@ -566,7 +578,9 @@ runGenesisPayload logger db spv ctx cmd = do
             CommandResult
               { _crReqKey = RequestKey (_cmdHash cmd)
               , _crTxId = _erTxId evalResult
-              , _crResult = PactResultOk (compileValueToPactValue $ last $ _erOutput evalResult)
+              -- Genesis transactions always have output, so this is what
+              -- 'last' gave.
+              , _crResult = PactResultOk (compileValueToPactValue $ lastOutputOrUnit $ _erOutput evalResult)
               , _crGas = _erGas evalResult
               , _crLogs = Just $ _erLogs evalResult
               , _crContinuation = _erExec evalResult
@@ -996,7 +1010,8 @@ data ExecSite
 -- site's own flags, plus the engine's Stoa disable flags below 'StoaAuditFix'
 -- ('guardDisableStoaYieldFixFlags', 'guardDisableStoaRowGasFixFlags'). Every
 -- site carries those, so no evaluation of a block below the fork runs the
--- engine's post-fork behaviour.
+-- engine's post-fork behaviour. @/local@ and transactions also carry
+-- 'FlagDisablePact54Fix' below the fork ('guardDisablePact54FixFlags').
 execSiteFlags :: ExecSite -> TxContext -> Set ExecutionFlag
 execSiteFlags site txCtx = siteFlags site
     `Set.union` guardDisableStoaYieldFixFlags txCtx
@@ -1047,7 +1062,13 @@ guardDisableStoaRowGasFixFlags txCtx
   | guardCtx stoaAuditFix txCtx = Set.empty
   | otherwise = Set.singleton FlagDisableStoaRowGasFix
 
+-- | 'FlagDisablePact54Fix' below 'StoaAuditFix' (the engine's pre-fork
+-- behaviour); absent at and after it. Used by @/local@ and transactions.
+--
+-- A block-height guard, as every flag here must be: a guard on the parent's
+-- fork number cannot change on stoa, whose headers always carry fork number 0
+-- ("Chainweb.Test.Stoa.ActivationProof" checks this file for one).
 guardDisablePact54FixFlags :: TxContext -> Set ExecutionFlag
 guardDisablePact54FixFlags txCtx
-  | guardCtx' chainweb32 txCtx = Set.empty
+  | guardCtx stoaAuditFix txCtx = Set.empty
   | otherwise = Set.singleton FlagDisablePact54Fix

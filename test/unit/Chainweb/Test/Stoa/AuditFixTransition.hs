@@ -1,73 +1,120 @@
 {-# LANGUAGE ImportQualifiedPost #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE TypeApplications #-}
 
 -- |
 -- Module: Chainweb.Test.Stoa.AuditFixTransition
 -- License: MIT
 -- Stability: experimental
 --
--- Mines an in-process network ACROSS the 'StoaAuditFix' activation height of
+-- Mines in-process networks ACROSS the 'StoaAuditFix' activation height of
 -- 'auditFixTransitionCpmTestVersion' (block height 20 on every chain) and
--- shows that what the fork switches changes in exactly the block at that
--- height: not a block early, not a block late, and on real blocks.
+-- shows, through real transactions in real blocks, what changes at the
+-- height: the old behaviour below it, the new one from the block at the
+-- height on. "Chainweb.Test.Stoa.AuditFixFork" checks the flag decisions on
+-- synthetic contexts; this checks them on the blocks the network mines.
 --
--- This is the smoke test of the transition version, and the pattern for the
--- fork's per-fix transition tests: set up below the height, mine across it,
--- compare. "Chainweb.Test.Stoa.AuditFixFork" checks the flag decision on
--- synthetic contexts; this checks it on the headers and the transaction
--- results of the blocks the network actually mined.
+-- Each test sets up below the height, mines across it, and compares.
 --
--- The behaviour it watches: below the fork every evaluation runs with the
--- engine's 'FlagDisableStoaRowGasFix', so a row write does not pay for
--- re-encoding the row; from the fork on it does. Two transactions go into each
--- of the blocks at 18, 19 and 20, identical in every block but for the name of
--- an account: one creates a coin account (a row write of a fixed size), the
--- other writes nothing of its own. Below the height each pays the same in both
--- blocks. In the block at the height both pay more -- every transaction does,
--- because buying gas writes the payer's coin account and that write counts in
--- the transaction's own gas -- and the account creation, one row write more,
--- rises by more.
+-- * The smoke test of the transition version itself. Below the fork every
+--   evaluation runs with the engine's 'FlagDisableStoaRowGasFix', so a row
+--   write does not pay for re-encoding the row; from the fork on it does. Two
+--   transactions go into each of the blocks at 18, 19 and 20, identical in
+--   every block but for the name of an account: one creates a coin account (a
+--   row write of a fixed size), the other writes nothing of its own. Below the
+--   height each pays the same in both blocks. In the block at the height both
+--   pay more -- every transaction does, because buying gas writes the payer's
+--   coin account and that write counts in the transaction's own gas -- and the
+--   account creation, one row write more, rises by more. The flags computed
+--   from the real mined headers flip between the blocks at 19 and 20.
+--
+-- * The Pact 5.4.1 fixes ('FlagDisablePact54Fix' cleared from the height on):
+--   a signer whose address names a key it does not hold, and capabilities
+--   composed across module boundaries, behave as before in the block at 19
+--   and are refused in the block at 20; the honest forms of the same things
+--   keep working, and pay what they paid before.
+--
+-- * Code without a Pact expression (empty, blank, comments only): admitted
+--   below the height; from it refused at admission, left out by the block
+--   producer, and a block that carries it fails validation. And an evaluation
+--   that produced no output has no result below the height (as before) and
+--   the unit result from it.
 --
 module Chainweb.Test.Stoa.AuditFixTransition
 ( tests
 ) where
 
-import Chainweb.BlockHeader (BlockHeader, ParentHeader(..), blockHeight)
+import Chainweb.BlockHeader (BlockHeader, ParentHeader(..), blockHeight, blockPayloadHash, genesisBlockHeader)
+import Chainweb.BlockHeader.Internal qualified as BH
 import Chainweb.BlockHeight
 import Chainweb.Cut (Cut, _cutMap, _cutMaxHeight)
 import Chainweb.CutDB (cut)
 import Chainweb.Graph (petersenChainGraph)
+import Chainweb.Logger (genericLogger)
+import Chainweb.Mempool.Mempool (InsertError(..), InsertType(..), MempoolBackend(..))
 import Chainweb.Miner.Pact (noMiner)
-import Chainweb.Pact5.TransactionExec (ExecSite(..), execSiteFlags)
-import Chainweb.Pact5.Types (TxContext(..))
+import Chainweb.Pact.PactService (initialPayloadState, withPactService)
+import Chainweb.Pact.PactService.Checkpointer (readFrom, SomeBlockM(..))
+import Chainweb.Pact.Service.BlockValidation (pactPreInsertCheck, validateBlock)
+import Chainweb.Pact.Types (testPactServiceConfig, throwIfNoHistory)
+import Chainweb.Pact5.Transaction qualified as Pact5
+import Chainweb.Pact5.TransactionExec (ExecSite(..), applyCmd, execSiteFlags)
+import Chainweb.Pact5.Types (TxContext(..), pactTransaction)
+import Chainweb.Payload
+    ( CheckablePayload(..), PayloadWithOutputs_(..), Transaction(..), TransactionOutput(..)
+    , newPayloadWithOutputs, payloadWithOutputsToPayloadData
+    )
+import Chainweb.Payload.PayloadStore (lookupPayloadWithHeight)
 import Chainweb.Storage.Table.RocksDB (RocksDb)
+import Chainweb.Test.Cut.TestBlockDb (TestBlockDb(..), mkTestBlockDb)
 import Chainweb.Test.Pact5.CmdBuilder
 import Chainweb.Test.Pact5.CutFixture qualified as CutFixture
 import Chainweb.Test.Pact5.RemotePactTest hiding (tests)
-import Chainweb.Test.Pact5.Utils (successfulTx)
+import Chainweb.Test.Pact5.Utils (getTestLogLevel, successfulTx)
 import Chainweb.Test.TestVersions (auditFixTransitionCpmTestVersion)
-import Chainweb.Test.Utils (TestPact5CommandResult)
-import Chainweb.Utils (int)
+import Chainweb.Test.Utils (TestPact5CommandResult, withTempSQLiteResource)
+import Chainweb.Time
+import Chainweb.Utils (T2(..), int, sshow)
 import Chainweb.Version
+import Chainweb.WebBlockHeaderDB (getWebBlockHeaderDb)
 
+import Control.Exception (ErrorCall, SomeException, evaluate, try)
 import Control.Lens
-import Control.Monad (forM_, replicateM_, when)
+import Control.Monad (forM_, replicateM_, void, when)
 import Control.Monad.IO.Class
 import Control.Monad.Trans.Resource (runResourceT)
 
 import Data.Aeson.Lens qualified as A
+import Data.Decimal (Decimal)
+import Data.Either (isLeft)
 import Data.HashMap.Strict qualified as HM
+import Data.Maybe (fromMaybe, isNothing)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as T
+import Data.Text.IO qualified as T
+import Data.Vector qualified as V
 
+import Pact.Core.ChainData qualified as PCD
+import Pact.Core.Command.Client (mkCommandWithDynKeys')
 import Pact.Core.Command.Types hiding (ChainId)
 import Pact.Core.Environment (ExecutionFlag(..))
-import Pact.Core.Gas.Types (Gas)
+import Pact.Core.Errors (_boundedText, _peMsg)
+import Pact.Core.Gas.Types (Gas(..), GasLimit(..))
+import Pact.Core.Names (ModuleName(..))
+import Pact.Core.PactValue
+import Pact.Core.SPV (noSPVSupport)
+import Pact.JSON.Encode qualified as J
 
 import PropertyMatchers ((?))
 import PropertyMatchers qualified as P
+
+import Servant.Client (responseBody)
 
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -84,10 +131,15 @@ chain0 = unsafeChainId 0
 forkHeight :: BlockHeight
 forkHeight = BlockHeight 20
 
--- | What the fork clears at its height, on every evaluation site: the engine's
--- two Stoa disable flags.
+-- | What the fork clears at its height: the engine's two Stoa disable flags on
+-- every evaluation site, and 'FlagDisablePact54Fix' on @/local@ and
+-- transactions.
 switchedFlags :: ExecSite -> Set ExecutionFlag
-switchedFlags _ = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaRowGasFix]
+switchedFlags site
+    | site `elem` [ExecLocal, ExecCmd] = Set.insert FlagDisablePact54Fix stoaFlags
+    | otherwise = stoaFlags
+  where
+    stoaFlags = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaRowGasFix]
 
 allSites :: [ExecSite]
 allSites = [minBound .. maxBound]
@@ -99,6 +151,104 @@ ctxOnTopOf parent = TxContext
     , _tcMiner = noMiner
     }
 
+-- -------------------------------------------------------------------------- --
+-- Fixture helpers
+
+latestCut :: Fixture -> IO Cut
+latestCut fx = do
+    cf <- CutFixture.cutFixture fx
+    cf ^. CutFixture.fixtureCutDb . cut
+
+-- | Mine until the newest block on every chain is at @h@.
+mineTo :: Fixture -> BlockHeight -> IO ()
+mineTo fx h = do
+    cur <- _cutMaxHeight <$> latestCut fx
+    when (cur > h) $
+        assertFailure ("already at " <> show cur <> ", past " <> show h)
+    replicateM_ (int (h - cur)) (CutFixture.advanceAllChains_ fx)
+
+-- | Put commands into chain 0's mempool WITHOUT the admission checks, the way
+-- another node's mempool may hold them. Block building and block validation
+-- are then the only checks they meet, which is what a consensus rule is
+-- about.
+insertUnchecked :: Fixture -> [Command Text] -> IO ()
+insertUnchecked fx cmds = do
+    cf <- CutFixture.cutFixture fx
+    let mempool = cf ^?! CutFixture.fixtureMempools . atChain chain0
+    txs <- traverse (either (assertFailure . ("unparsedCommand: " <>)) pure . Pact5.unparsedCommand) cmds
+    mempoolInsert mempool UncheckedInsert (V.fromList txs)
+
+-- | Mine one block on every chain and poll chain 0 for the commands.
+mineAndPoll :: Fixture -> [Command Text] -> IO [Maybe TestPact5CommandResult]
+mineAndPoll fx cmds = do
+    CutFixture.advanceAllChains_ fx
+    poll fx v chain0 (cmdToRequestKey <$> cmds)
+
+-- | Send through @/send@, mine one block on every chain, poll.
+sendMineAndPoll :: Fixture -> [Command Text] -> IO [Maybe TestPact5CommandResult]
+sendMineAndPoll fx cmds = do
+    send fx v chain0 cmds
+    mineAndPoll fx cmds
+
+-- | The admission check chain 0 runs on these commands now (the pact half of
+-- the mempool's pre-insert check: the same validation as a block's, plus
+-- buying gas), without inserting them. It validates for the block on top of
+-- the newest one.
+admission :: Fixture -> [Command Text] -> IO [Maybe InsertError]
+admission fx cmds = do
+    cf <- CutFixture.cutFixture fx
+    let pactQueue = cf ^?! CutFixture.fixturePactQueues . atChain chain0
+    txs <- traverse (either (assertFailure . ("unparsedCommand: " <>)) pure . Pact5.unparsedCommand) cmds
+    V.toList <$> pactPreInsertCheck (V.fromList txs) pactQueue
+
+-- | Validate the newest block of chain 0 again, but with these commands as
+-- its transactions: the verdict of block validation on a block that carries
+-- them, at that block's height. A refused block throws; the test logger
+-- fails on the error log that follows, which stops the pact service of chain
+-- 0 in this fixture, so this has to be the LAST step of a test.
+validateAsNewestBlock :: Fixture -> [Command Text] -> IO (Either SomeException ())
+validateAsNewestBlock fx cmds = do
+    cf <- CutFixture.cutFixture fx
+    c <- latestCut fx
+    let hdr = _cutMap c HM.! chain0
+        pactQueue = cf ^?! CutFixture.fixturePactQueues . atChain chain0
+    pwo <- lookupPayloadWithHeight (cf ^. CutFixture.fixturePayloadDb) (Just (view blockHeight hdr)) (view blockPayloadHash hdr)
+        >>= maybe (assertFailure "the newest payload is not in the payload db") pure
+    let crafted = newPayloadWithOutputs (_payloadWithOutputsMiner pwo) (_payloadWithOutputsCoinbase pwo)
+            (V.fromList [ (Transaction (J.encodeStrict cmd), TransactionOutput mempty) | cmd <- cmds ])
+    try (void (validateBlock hdr (CheckablePayload (payloadWithOutputsToPayloadData crafted)) pactQueue))
+
+-- | Like 'buildTextCmd', but the payload keeps every signer's '_siAddress'
+-- ('buildTextCmd' goes through 'mkCommandWithDynKeys', which always writes
+-- 'Nothing' there), carries the given network id, and the nonce defaults to
+-- a fixed text: set one per command.
+buildTextCmdWith :: Maybe PCD.NetworkId -> CmdBuilder -> IO (Command Text)
+buildTextCmdWith nid cb = do
+    kps <- traverse mkDynKeyPairs (_cbSigners cb)
+    now <- do
+        Time ts <- getCurrentTimeIntegral @Integer
+        pure (PCD.TxCreationTime (fromIntegral (timeSpanToSeconds ts)))
+    let pm = PCD.PublicMeta
+            { PCD._pmChainId = PCD.ChainId (_cbChainId cb)
+            , PCD._pmSender = _cbSender cb
+            , PCD._pmGasLimit = _cbGasLimit cb
+            , PCD._pmGasPrice = _cbGasPrice cb
+            , PCD._pmTTL = _cbTTL cb
+            , PCD._pmCreationTime = fromMaybe now (_cbCreationTime cb)
+            }
+        payload = Payload
+            (_cbRPC cb)
+            (fromMaybe "t1-nonce" (_cbNonce cb))
+            (StableEncoding pm)
+            (_csSigner <$> _cbSigners cb)
+            Nothing
+            nid
+    fmap T.decodeUtf8 <$> mkCommandWithDynKeys' kps (J.encodeStrict payload)
+
+-- | The network id of the test version, as 'buildTextCmd' writes it.
+ownNetworkId :: PCD.NetworkId
+ownNetworkId = PCD.NetworkId (sshow v)
+
 -- | Mined in the block at height @h@, as @/poll@ reports it.
 minedAt :: BlockHeight -> P.Prop TestPact5CommandResult
 minedAt h = P.fun _crMetaData
@@ -109,113 +259,512 @@ minedAt h = P.fun _crMetaData
 okAt :: BlockHeight -> P.Prop (Maybe TestPact5CommandResult)
 okAt h = P.match _Just ? P.checkAll [successfulTx, minedAt h]
 
+-- | Not in any block: @/poll@ has no result for it, or only the note that
+-- the node left it out (badlisted), which carries no block metadata.
+notMined :: P.Prop (Maybe TestPact5CommandResult)
+notMined = \case
+    Nothing -> pure ()
+    Just cr -> assertBool ("in a block: " <> show cr) (isNothing (_crMetaData cr))
+
+-- | The request keys of the transactions in the block just mined on chain 0.
+blockRequestKeys :: (Cut, ChainMap (V.Vector TestPact5CommandResult)) -> [RequestKey]
+blockRequestKeys (_, results) = V.toList (_crReqKey <$> (results ^?! atChain chain0))
+
+-- | Mined in the block at height @h@, and failed with a message containing
+-- @msg@.
+failedAt :: BlockHeight -> Text -> P.Prop (Maybe TestPact5CommandResult)
+failedAt h msg = P.match _Just ? P.checkAll
+    [ P.fun _crResult ? P.match _PactResultErr ? P.fun _peMsg ? P.fun _boundedText ? textContains msg
+    , minedAt h
+    ]
+
 gasOf :: Maybe TestPact5CommandResult -> IO Gas
 gasOf = maybe (assertFailure "no command result") (pure . _crGas)
 
 gasInt :: Gas -> Int
 gasInt = fromEnum
 
+coinCap :: Text -> [PactValue] -> CapToken QualifiedName PactValue
+coinCap n = CapToken (QualifiedName n (ModuleName "coin" Nothing))
+
 tests :: RocksDb -> TestTree
 tests baseRdb = testGroup "StoaAuditFix transition (test version)"
-    [ testCaseSteps "the fork switches in exactly the block at its height" $ \step ->
-        runResourceT $ do
-            fx <- mkFixture v baseRdb
-            liftIO $ do
-                let latestCut :: IO Cut
-                    latestCut = do
-                        cf <- CutFixture.cutFixture fx
-                        cf ^. CutFixture.fixtureCutDb . cut
-                    -- Mine until the newest block on every chain is at h.
-                    mineTo :: BlockHeight -> IO ()
-                    mineTo h = do
-                        cur <- _cutMaxHeight <$> latestCut
-                        when (cur > h) $
-                            assertFailure ("already at " <> show cur <> ", past " <> show h)
-                        replicateM_ (int (h - cur)) (CutFixture.advanceAllChains_ fx)
-                    -- One row write of a fixed size: the account names have
-                    -- the same length, and the guard is the same keyset.
-                    createAccountTx :: Text -> IO (Command Text)
-                    createAccountTx name = buildTextCmd v
-                        $ set cbRPC (mkExec
-                            ("(coin.create-account \"" <> name <> "\" (read-keyset \"ks\"))")
-                            (mkKeySetData "ks" [sender00]))
-                        $ defaultCmd chain0
-                    -- Writes nothing.
-                    noWriteTx :: IO (Command Text)
-                    noWriteTx = buildTextCmd v
-                        $ set cbRPC (mkExec' "(+ 1 2)")
-                        $ defaultCmd chain0
-                    -- Send a row write and a no-write transaction, mine one
-                    -- block on every chain, and return the new cut and the
-                    -- two results.
-                    mineBatch :: Text -> IO (Cut, [Maybe TestPact5CommandResult])
-                    mineBatch suffix = do
-                        create <- createAccountTx ("t1-row-" <> suffix)
-                        noWrite <- noWriteTx
-                        let txs = [create, noWrite]
-                        send fx v chain0 txs
-                        CutFixture.advanceAllChains_ fx
-                        c <- latestCut
-                        rs <- poll fx v chain0 (cmdToRequestKey <$> txs)
-                        return (c, rs)
-
-                step "the version has StoaAuditFix at block height 20 on every chain"
-                forM_ (chainIds v) $ \cid ->
-                    assertEqual (show cid)
-                        (Just (ForkAtBlockHeight forkHeight))
-                        (v ^? versionForks . at StoaAuditFix . _Just . atChain cid)
-
-                step "mine until the newest blocks are at 17"
-                mineTo (forkHeight - 3)
-                c17 <- latestCut
-
-                step "the same two transactions in the blocks at 18 and 19 (below the height) and at 20 (the height)"
-                (c18, rs18) <- mineBatch "0"
-                (c19, rs19) <- mineBatch "1"
-                (c20, rs20) <- mineBatch "2"
-
-                rs18 & P.list [okAt (forkHeight - 2), okAt (forkHeight - 2)]
-                rs19 & P.list [okAt (forkHeight - 1), okAt (forkHeight - 1)]
-                rs20 & P.list [okAt forkHeight, okAt forkHeight]
-
-                step "gas: from the block at the height on, every row write pays for its re-encoding"
-                [create18, noWrite18] <- traverse gasOf rs18
-                [create19, noWrite19] <- traverse gasOf rs19
-                [create20, noWrite20] <- traverse gasOf rs20
-                let gasNumbers = "row write 18/19/20: " <> show (create18, create19, create20)
-                        <> "; no write 18/19/20: " <> show (noWrite18, noWrite19, noWrite20)
-                step gasNumbers
-                -- Below the height the same transactions pay the same.
-                assertEqual "row write, 18 and 19" create18 create19
-                assertEqual "no write, 18 and 19" noWrite18 noWrite19
-                -- At the height every transaction pays more, because buying
-                -- gas writes the payer's coin account (and that write is
-                -- metered in the transaction's own gas) ...
-                assertBool ("no write: more gas at 20 than at 19; " <> gasNumbers)
-                    (noWrite20 > noWrite19)
-                -- ... and a transaction that writes one more row pays more
-                -- still.
-                assertBool ("row write: a larger rise than the no-write transaction; " <> gasNumbers)
-                    (gasInt create20 - gasInt create19 > gasInt noWrite20 - gasInt noWrite19)
-
-                step "flags: on every chain, the block at 19 ran with the disable flags, the block at 20 without"
-                forM_ (HM.toList (_cutMap c18)) $ \(cid, hdr18) -> do
-                    let hdr19 = _cutMap c19 HM.! cid
-                    assertEqual (show cid <> ": parent of the block at 19")
-                        (forkHeight - 2) (view blockHeight hdr18)
-                    assertEqual (show cid <> ": parent of the block at 20")
-                        (forkHeight - 1) (view blockHeight hdr19)
-                    forM_ allSites $ \site -> do
-                        let flags19 = execSiteFlags site (ctxOnTopOf hdr18)
-                            flags20 = execSiteFlags site (ctxOnTopOf hdr19)
-                        assertBool (show (cid, site) <> ": block at 19 carries the disable flags")
-                            (switchedFlags site `Set.isSubsetOf` flags19)
-                        assertBool (show (cid, site) <> ": block at 20 carries none of them")
-                            (Set.disjoint (switchedFlags site) flags20)
-                        assertEqual (show (cid, site) <> ": nothing else changes at the height")
-                            flags19 (flags20 `Set.union` switchedFlags site)
-
-                step "and the newest blocks are where the test says they are"
-                assertEqual "cut at 17" (forkHeight - 3) (_cutMaxHeight c17)
-                assertEqual "cut at 20" forkHeight (_cutMaxHeight c20)
+    [ smokeTest baseRdb
+    , pact54FixTest baseRdb
+    , emptyCodeTest baseRdb
+    , emptyOutputTest baseRdb
+    , networkIdTest baseRdb
     ]
+
+-- -------------------------------------------------------------------------- --
+-- The transition version itself
+
+smokeTest :: RocksDb -> TestTree
+smokeTest baseRdb = testCaseSteps "the fork switches in exactly the block at its height" $ \step ->
+    runResourceT $ do
+        fx <- mkFixture v baseRdb
+        liftIO $ do
+            let -- One row write of a fixed size: the account names have the
+                -- same length, and the guard is the same keyset.
+                createAccountTx :: Text -> IO (Command Text)
+                createAccountTx name = buildTextCmd v
+                    $ set cbRPC (mkExec
+                        ("(coin.create-account \"" <> name <> "\" (read-keyset \"ks\"))")
+                        (mkKeySetData "ks" [sender00]))
+                    $ defaultCmd chain0
+                -- Writes nothing.
+                noWriteTx :: IO (Command Text)
+                noWriteTx = buildTextCmd v
+                    $ set cbRPC (mkExec' "(+ 1 2)")
+                    $ defaultCmd chain0
+                -- Send a row write and a no-write transaction, mine one block
+                -- on every chain, and return the new cut and the two results.
+                mineBatch :: Text -> IO (Cut, [Maybe TestPact5CommandResult])
+                mineBatch suffix = do
+                    create <- createAccountTx ("t1-row-" <> suffix)
+                    noWrite <- noWriteTx
+                    rs <- sendMineAndPoll fx [create, noWrite]
+                    c <- latestCut fx
+                    return (c, rs)
+
+            step "the version has StoaAuditFix at block height 20 on every chain"
+            forM_ (chainIds v) $ \cid ->
+                assertEqual (show cid)
+                    (Just (ForkAtBlockHeight forkHeight))
+                    (v ^? versionForks . at StoaAuditFix . _Just . atChain cid)
+
+            step "mine until the newest blocks are at 17"
+            mineTo fx (forkHeight - 3)
+            c17 <- latestCut fx
+
+            step "the same two transactions in the blocks at 18 and 19 (below the height) and at 20 (the height)"
+            (c18, rs18) <- mineBatch "0"
+            (c19, rs19) <- mineBatch "1"
+            (c20, rs20) <- mineBatch "2"
+
+            rs18 & P.list [okAt (forkHeight - 2), okAt (forkHeight - 2)]
+            rs19 & P.list [okAt (forkHeight - 1), okAt (forkHeight - 1)]
+            rs20 & P.list [okAt forkHeight, okAt forkHeight]
+
+            step "gas: from the block at the height on, every row write pays for its re-encoding"
+            [create18, noWrite18] <- traverse gasOf rs18
+            [create19, noWrite19] <- traverse gasOf rs19
+            [create20, noWrite20] <- traverse gasOf rs20
+            let gasNumbers = "row write 18/19/20: " <> show (create18, create19, create20)
+                    <> "; no write 18/19/20: " <> show (noWrite18, noWrite19, noWrite20)
+            step gasNumbers
+            -- Below the height the same transactions pay the same.
+            assertEqual "row write, 18 and 19" create18 create19
+            assertEqual "no write, 18 and 19" noWrite18 noWrite19
+            -- At the height every transaction pays more, because buying gas
+            -- writes the payer's coin account (and that write is metered in
+            -- the transaction's own gas) ...
+            assertBool ("no write: more gas at 20 than at 19; " <> gasNumbers)
+                (noWrite20 > noWrite19)
+            -- ... and a transaction that writes one more row pays more still.
+            assertBool ("row write: a larger rise than the no-write transaction; " <> gasNumbers)
+                (gasInt create20 - gasInt create19 > gasInt noWrite20 - gasInt noWrite19)
+
+            step "flags: on every chain, the block at 19 ran with the switched flags, the block at 20 without"
+            forM_ (HM.toList (_cutMap c18)) $ \(cid, hdr18) -> do
+                let hdr19 = _cutMap c19 HM.! cid
+                assertEqual (show cid <> ": parent of the block at 19")
+                    (forkHeight - 2) (view blockHeight hdr18)
+                assertEqual (show cid <> ": parent of the block at 20")
+                    (forkHeight - 1) (view blockHeight hdr19)
+                forM_ allSites $ \site -> do
+                    let flags19 = execSiteFlags site (ctxOnTopOf hdr18)
+                        flags20 = execSiteFlags site (ctxOnTopOf hdr19)
+                    assertBool (show (cid, site) <> ": block at 19 carries the switched flags")
+                        (switchedFlags site `Set.isSubsetOf` flags19)
+                    assertBool (show (cid, site) <> ": block at 20 carries none of them")
+                        (Set.disjoint (switchedFlags site) flags20)
+                    assertEqual (show (cid, site) <> ": nothing else changes at the height")
+                        flags19 (flags20 `Set.union` switchedFlags site)
+
+            step "and the newest blocks are where the test says they are"
+            assertEqual "cut at 17" (forkHeight - 3) (_cutMaxHeight c17)
+            assertEqual "cut at 20" forkHeight (_cutMaxHeight c20)
+
+-- -------------------------------------------------------------------------- --
+-- The Pact 5.4.1 fixes
+
+-- | sender00, signing for gas and for exactly one coin transfer to @receiver@.
+transferSigner :: Text -> Decimal -> CmdSigner
+transferSigner receiver amount = mkEd25519Signer' sender00
+    [ coinCap "GAS" []
+    , coinCap "TRANSFER" [PString "sender00", PString receiver, PDecimal amount]
+    ]
+
+-- | Two modules. @t1-outer@'s defcap composes a capability declared in
+-- @t1-inner@; @t1-inner@ also composes its own capability, the control. The
+-- shape of upstream Pact's @compose-caps-bug.repl@.
+deployComposeCode :: Text
+deployComposeCode = T.unlines
+    [ "(namespace 'free)"
+    , "(module t1-inner G"
+    , "  (defcap G () true)"
+    , "  (defcap INNER () true)"
+    , "  (defcap LOCAL-OUTER () (compose-capability (INNER)))"
+    , "  (defun guarded:string () (require-capability (INNER)) \"inner\")"
+    , "  (defun local-call:string () (with-capability (LOCAL-OUTER) (guarded))))"
+    , "(module t1-outer G"
+    , "  (defcap G () true)"
+    , "  (defcap OUTER () (compose-capability (free.t1-inner.INNER)))"
+    , "  (defun call:string () (with-capability (OUTER) (free.t1-inner.guarded))))"
+    ]
+
+-- | Two more modules, for the shapes in which a capability guards value
+-- rather than a plain function:
+--
+-- * @t1-vault.GATE@: an argument-less capability with body @true@ that a
+--   function requires before it acts;
+-- * @t1-vault.VAULT@: an argument-less capability with body @true@ whose
+--   capability guard guards a real coin account.
+--
+-- @t1-other@ composes both from outside their module. @t1-vault@ itself pays
+-- out of its account by acquiring its OWN capability and installing the
+-- managed capability @coin.TRANSFER@ of another module -- once through a
+-- module reference, once directly. That is the honest pattern and must keep
+-- working on both sides of the height.
+--
+-- The deployment also creates the vault's coin account and returns its name.
+deployVaultCode :: Text
+deployVaultCode = T.unlines
+    [ "(namespace 'free)"
+    , "(module t1-vault G"
+    , "  (defcap G () true)"
+    , "  (defcap GATE () true)"
+    , "  (defcap VAULT () true)"
+    , "  (defun gated:string () (require-capability (GATE)) \"gated\")"
+    , "  (defun vault-guard:guard () (create-capability-guard (VAULT)))"
+    , "  (defun vault-account:string () (create-principal (vault-guard)))"
+    , "  (defun pay-out:string (receiver:string amount:decimal)"
+    , "    (let ((ref-coin:module{fungible-v2} coin))"
+    , "      (with-capability (VAULT)"
+    , "        (install-capability (ref-coin::TRANSFER (vault-account) receiver amount))"
+    , "        (ref-coin::transfer (vault-account) receiver amount))))"
+    , "  (defun pay-out-direct:string (receiver:string amount:decimal)"
+    , "    (with-capability (VAULT)"
+    , "      (install-capability (coin.TRANSFER (vault-account) receiver amount))"
+    , "      (coin.transfer (vault-account) receiver amount))))"
+    , "(module t1-other G"
+    , "  (defcap G () true)"
+    , "  (defcap OTHER-GATE () (compose-capability (free.t1-vault.GATE)))"
+    , "  (defcap OTHER-VAULT () (compose-capability (free.t1-vault.VAULT)))"
+    , "  (defun use-gate:string () (with-capability (OTHER-GATE) (free.t1-vault.gated)))"
+    , "  (defun pay-from-vault:string (receiver:string amount:decimal)"
+    , "    (with-capability (OTHER-VAULT)"
+    , "      (install-capability (coin.TRANSFER (free.t1-vault.vault-account) receiver amount))"
+    , "      (coin.transfer (free.t1-vault.vault-account) receiver amount))))"
+    , "(coin.create-account (free.t1-vault.vault-account) (free.t1-vault.vault-guard))"
+    , "(free.t1-vault.vault-account)"
+    ]
+
+pact54FixTest :: RocksDb -> TestTree
+pact54FixTest baseRdb = testCaseSteps "the Pact 5.4.1 fixes: as before in the block at 19 and applied from the block at 20" $ \step ->
+    runResourceT $ do
+        fx <- mkFixture v baseRdb
+        liftIO $ do
+            let payer = mkEd25519Signer' sender00 []
+                -- A WebAuthn signer whose addr names sender01's ED25519 key,
+                -- a key it does not hold.
+                addrSigner = mkWebAuthnSigner' sender02WebAuthn []
+                    & csSigner . siAddress ?~ fst sender01
+                enforceKs ks =
+                    mkExec "(enforce-keyset (read-keyset \"ks\"))" (mkKeySetData "ks" ks)
+                -- Satisfies sender01's keyset through the addr alone. Goes
+                -- into the mempool unchecked (see 'insertUnchecked').
+                addrTx nonce = buildTextCmdWith (Just ownNetworkId)
+                    $ set cbNonce (Just nonce)
+                    $ set cbSigners [addrSigner, payer]
+                    $ set cbRPC (enforceKs [sender01])
+                    $ defaultCmd chain0
+                -- The key holder itself.
+                ownerTx nonce = buildTextCmd v
+                    $ set cbNonce (Just nonce)
+                    $ set cbSigners [mkEd25519Signer' sender01 [], payer]
+                    $ set cbRPC (enforceKs [sender01])
+                    $ defaultCmd chain0
+                -- An honest WebAuthn signer satisfying its own keyset. Built
+                -- with the same helper, so the signer's key text is
+                -- byte-identical to the key text in the keyset.
+                webAuthnTx = buildTextCmdWith (Just ownNetworkId)
+                    $ set cbNonce (Just "pst-webauthn")
+                    $ set cbSigners [mkWebAuthnSigner' sender02WebAuthnPrefixed [], payer]
+                    $ set cbRPC (enforceKs [sender02WebAuthnPrefixed])
+                    $ defaultCmd chain0
+                -- Signed by sender00, for gas only: no user account is
+                -- debited by these.
+                callTx code = buildTextCmd v
+                    $ set cbRPC (mkExec' code)
+                    $ defaultCmd chain0
+                -- A plain transfer out of sender00's own account, signed with
+                -- exactly the capabilities it needs. The amount is given
+                -- twice: as Pact source text and as the decimal in the signed
+                -- capability.
+                userTransferTx receiver amountText amount = buildTextCmd v
+                    $ set cbSigners [transferSigner receiver amount]
+                    $ set cbRPC (mkExec' ("(coin.transfer \"sender00\" \"" <> receiver <> "\" " <> amountText <> ")"))
+                    $ defaultCmd chain0
+                -- The fixture builds blocks of at most 100,000 gas (by gas
+                -- LIMIT), so a deployment goes into a block of its own.
+                deployTx code = buildTextCmd v
+                    $ set cbGasLimit (GasLimit (Gas 99_000))
+                    $ set cbRPC (mkExec' code)
+                    $ defaultCmd chain0
+                keysetFailure = "Keyset failure"
+                moduleAdminMissing = "has not been acquired"
+
+            step "deploy the two composition modules"
+            deploy1 <- deployTx deployComposeCode
+            sendMineAndPoll fx [deploy1] >>= P.list [P.match _Just successfulTx]
+
+            step "deploy the vault modules and create the vault"
+            deploy2 <- deployTx deployVaultCode
+            deployRes <- sendMineAndPoll fx [deploy2]
+            vault <- case deployRes of
+                [Just cr] | PactResultOk (PString acct) <- _crResult cr -> pure acct
+                _ -> assertFailure ("vault deployment failed: " <> show deployRes)
+
+            step "fund the vault with 100.0"
+            fund <- userTransferTx vault "100.0" 100.0
+            sendMineAndPoll fx [fund] >>= P.list [P.match _Just successfulTx]
+
+            step "mine until the newest blocks are at 18"
+            mineTo fx (forkHeight - 2)
+
+            -- In the block at 19, below the height: the old behaviour, exactly.
+            step "the block at 19: the old behaviour is kept"
+            pre1 <- addrTx "pre-addr"
+            pre2 <- callTx "(free.t1-outer.call)"
+            pre3 <- ownerTx "pre-owner"
+            pre4 <- callTx "(free.t1-other.use-gate)"
+            pre5 <- callTx "(free.t1-other.pay-from-vault \"sender01\" 1.0)"
+            pre6 <- callTx "(free.t1-vault.pay-out \"sender01\" 1.0)"
+            pre7 <- callTx "(free.t1-vault.pay-out-direct \"sender01\" 1.0)"
+            preControl <- callTx "(+ 1 2)"
+            insertUnchecked fx [pre1]
+            send fx v chain0 [pre2, pre3, pre4, pre5, pre6, pre7, preControl]
+            preRes <- mineAndPoll fx [pre1, pre2, pre3, pre4, pre5, pre6, pre7, preControl]
+            preRes & P.list (replicate 8 (okAt (forkHeight - 1)))
+
+            -- In the block at 20, the height: the same shapes are now
+            -- refused. They are still mined -- the change is at execution,
+            -- not at admission.
+            step "the block at 20: the signer's addr and the composed foreign capabilities no longer count"
+            pst1 <- addrTx "pst-addr"
+            pst2 <- callTx "(free.t1-outer.call)"
+            pst3 <- callTx "(free.t1-other.use-gate)"
+            pst4 <- callTx "(free.t1-other.pay-from-vault \"sender01\" 1.0)"
+            insertUnchecked fx [pst1]
+            send fx v chain0 [pst2, pst3, pst4]
+            mineAndPoll fx [pst1, pst2, pst3, pst4] >>= P.list
+                [ failedAt forkHeight keysetFailure
+                , failedAt forkHeight moduleAdminMissing
+                , failedAt forkHeight moduleAdminMissing
+                , failedAt forkHeight moduleAdminMissing
+                ]
+
+            step "the block at 21: honest signers, same-module composition and installing another module's managed capability still work"
+            pst5 <- ownerTx "pst-owner"
+            pst6 <- webAuthnTx
+            pst7 <- callTx "(free.t1-inner.local-call)"
+            pst8 <- callTx "(free.t1-vault.pay-out \"sender01\" 1.0)"
+            pst9 <- callTx "(free.t1-vault.pay-out-direct \"sender01\" 1.0)"
+            pst10 <- userTransferTx "sender01" "1.0" 1.0
+            pstControl <- callTx "(+ 1 2)"
+            postRes <- sendMineAndPoll fx [pst5, pst6, pst7, pst8, pst9, pst10, pstControl]
+            postRes & P.list (replicate 7 (okAt (forkHeight + 1)))
+
+            -- 100.0, less 1.0 taken through the composed capability and 2.0
+            -- paid out below the height, less 2.0 paid out after it: the
+            -- refused attempt at 20 moved nothing.
+            step "the vault lost nothing in the block at 20"
+            balanceTx <- callTx $
+                "(enforce (= (coin.get-balance \"" <> vault <> "\") 95.0) \"vault balance\")"
+            sendMineAndPoll fx [balanceTx] >>= P.list [P.match _Just successfulTx]
+
+            -- Same code, same signers, equal-length nonces. Every transaction
+            -- pays a little more from the height on (the fork also meters the
+            -- payer's row write, see the smoke test), and the honest key
+            -- holder's transaction must rise by exactly that and no more.
+            step "the key holder pays what it paid before, plus only the fork-wide change"
+            ownerPre <- gasOf (preRes !! 2)
+            controlPre <- gasOf (preRes !! 7)
+            ownerPost <- gasOf (postRes !! 0)
+            controlPost <- gasOf (postRes !! 6)
+            let gasNumbers = "owner " <> show (ownerPre, ownerPost) <> ", control " <> show (controlPre, controlPost)
+            step gasNumbers
+            assertEqual ("rise of the key holder's transaction vs. the control's; " <> gasNumbers)
+                (gasInt controlPost - gasInt controlPre)
+                (gasInt ownerPost - gasInt ownerPre)
+
+-- -------------------------------------------------------------------------- --
+-- Code without a Pact expression
+
+-- | Code that parses to no Pact expression at all.
+emptyCodes :: [Text]
+emptyCodes = ["", "   ", ";; a comment and nothing else"]
+
+-- | The text of 'InsertErrorEmptyCode'.
+emptyCodeError :: Text
+emptyCodeError = "Transaction code is empty"
+
+emptyCodeTx :: Text -> Text -> IO (Command Text)
+emptyCodeTx nonce code = buildTextCmd v
+    $ set cbNonce (Just nonce)
+    $ set cbRPC (mkExec' code)
+    $ defaultCmd chain0
+
+-- | Below the height such a transaction is only shown to pass admission: if
+-- it were mined there, producing that block would not finish (that is the
+-- behaviour the fork removes, see 'emptyOutputTest'), and this fixture would
+-- stop with it.
+emptyCodeTest :: RocksDb -> TestTree
+emptyCodeTest baseRdb = testCaseSteps "code without a Pact expression: admitted below the height and refused from it" $ \step ->
+    runResourceT $ do
+        fx <- mkFixture v baseRdb
+        liftIO $ do
+            let batch prefix = sequence
+                    [ emptyCodeTx (prefix <> sshow i) code | (i, code) <- zip [0 :: Int ..] emptyCodes ]
+
+            step "the newest blocks at 18: a node admits them for the block at 19"
+            mineTo fx (forkHeight - 2)
+            preBatch <- batch "pre-empty-"
+            admission fx preBatch >>= P.list (Nothing <$ emptyCodes & map P.equals)
+
+            step "the newest blocks at 19: a node refuses them for the block at 20, the height"
+            mineTo fx (forkHeight - 1)
+            postBatch <- batch "pst-empty-"
+            admission fx postBatch >>= P.list (Just InsertErrorEmptyCode <$ emptyCodes & map P.equals)
+
+            step "/send refuses them"
+            forM_ postBatch $ \tx ->
+                send fx v chain0 [tx]
+                    & P.throws ? P.match _FailureResponse ? P.fun responseBody ? textContains emptyCodeError
+
+            step "an ordinary transaction is admitted and mined in the block at 20"
+            ordinary <- buildTextCmd v (defaultCmd chain0)
+            sendMineAndPoll fx [ordinary] >>= P.list [okAt forkHeight]
+
+            step "inserted without the admission checks, the block producer leaves them out of the block at 21"
+            unchecked <- batch "unc-empty-"
+            insertUnchecked fx unchecked
+            control <- buildTextCmd v (defaultCmd chain0)
+            send fx v chain0 [control]
+            mined <- CutFixture.advanceAllChains fx
+            assertEqual "the transactions of the block at 21 on chain 0"
+                [cmdToRequestKey control] (blockRequestKeys mined)
+            poll fx v chain0 (cmdToRequestKey <$> (control : unchecked))
+                >>= P.list (okAt (forkHeight + 1) : (notMined <$ emptyCodes))
+
+            -- Last: this stops the pact service of chain 0 in this fixture.
+            step "block validation refuses a block that carries one"
+            carried <- emptyCodeTx "blk-empty-0" ""
+            validateAsNewestBlock fx [carried] >>= \case
+                Right () -> assertFailure "a block carrying code without a Pact expression was accepted"
+                Left e -> sshow e & textContains emptyCodeError
+
+-- -------------------------------------------------------------------------- --
+-- Network id
+
+-- | A transaction made for another network (here @mainnet01@), or for no
+-- network, next to one made for this network. The mempool refuses the first
+-- two at @/send@ on both sides of the height (its pure pre-insert check, which
+-- is admission policy), so they reach a block only through a mempool that
+-- holds them unchecked -- 'insertUnchecked' -- as another node's may.
+networkIdTest :: RocksDb -> TestTree
+networkIdTest baseRdb = testCaseSteps "a transaction for another network: accepted in a block below the height and refused from it" $ \step ->
+    runResourceT $ do
+        fx <- mkFixture v baseRdb
+        liftIO $ do
+            let txFor nonce nid = buildTextCmdWith nid
+                    $ set cbNonce (Just nonce)
+                    $ set cbRPC (mkExec' "(+ 1 2)")
+                    $ defaultCmd chain0
+                otherNetwork = Just (PCD.NetworkId "mainnet01")
+                ownName = getChainwebVersionName (_versionName v)
+                metadataMismatch = "conflicts with this endpoint"
+
+            step "mine until the newest blocks are at 18"
+            mineTo fx (forkHeight - 2)
+
+            step "/send refuses the other network's transaction and the one without a network id (admission policy)"
+            forM_ [("snd-other", otherNetwork), ("snd-none", Nothing)] $ \(nonce, nid) -> do
+                tx <- txFor nonce nid
+                send fx v chain0 [tx]
+                    & P.throws ? P.match _FailureResponse ? P.fun responseBody ? textContains metadataMismatch
+
+            step "the block at 19: all three pass the validation of a block and are mined"
+            preOther <- txFor "pre-other" otherNetwork
+            preNone <- txFor "pre-none" Nothing
+            preOwn <- txFor "pre-own" (Just ownNetworkId)
+            admission fx [preOther, preNone, preOwn] >>= P.list (replicate 3 (P.equals Nothing))
+            insertUnchecked fx [preOther, preNone]
+            send fx v chain0 [preOwn]
+            mineAndPoll fx [preOther, preNone, preOwn] >>= P.list (replicate 3 (okAt (forkHeight - 1)))
+
+            step "the block at 20: the validation of a block refuses the first two"
+            pstOther <- txFor "pst-other" otherNetwork
+            pstNone <- txFor "pst-none" Nothing
+            pstOwn <- txFor "pst-own" (Just ownNetworkId)
+            admission fx [pstOther, pstNone, pstOwn] >>= P.list
+                [ P.equals (Just (InsertErrorWrongNetwork ownName "mainnet01"))
+                , P.equals (Just (InsertErrorWrongNetwork ownName "(none)"))
+                , P.equals Nothing
+                ]
+            insertUnchecked fx [pstOther, pstNone]
+            send fx v chain0 [pstOwn]
+            mined <- CutFixture.advanceAllChains fx
+            assertEqual "the transactions of the block at 20 on chain 0"
+                [cmdToRequestKey pstOwn] (blockRequestKeys mined)
+            poll fx v chain0 (cmdToRequestKey <$> [pstOther, pstNone, pstOwn])
+                >>= P.list [notMined, notMined, okAt forkHeight]
+
+            -- Last: this stops the pact service of chain 0 in this fixture.
+            step "block validation refuses a block that carries one"
+            carried <- txFor "blk-other" otherNetwork
+            validateAsNewestBlock fx [carried] >>= \case
+                Right () -> assertFailure "a block carrying another network's transaction was accepted"
+                Left e -> sshow e & textContains "Wrong network"
+
+-- | 'applyCmd' on an evaluation that produced no output (the code above,
+-- reaching it directly): below the height its result never returns -- it is
+-- 'last' of no output, and forcing it fails, which is what stopped a block
+-- producer -- and from the height on it is unit.
+emptyOutputTest :: RocksDb -> TestTree
+emptyOutputTest baseRdb = testCase "an evaluation without output: no result below the height and unit from it" $
+    runResourceT $ do
+        sql <- withTempSQLiteResource
+        tdb <- mkTestBlockDb v baseRdb
+        liftIO $ do
+            bhdb <- getWebBlockHeaderDb (_bdbWebBlockHeaderDb tdb) chain0
+            logLevel <- getTestLogLevel
+            let logger = genericLogger logLevel T.putStrLn
+                -- The context of the block at height h on chain 0. Only its
+                -- version, chain and height are read by the decision.
+                ctxAt h = TxContext
+                    { _tcParentHeader = ParentHeader
+                        (genesisBlockHeader v chain0 & BH.blockHeight .~ h - 1)
+                    , _tcMiner = noMiner
+                    }
+                resultAt pactDb cmd h =
+                    applyCmd logger Nothing pactDb (ctxAt h) (TxBlockIdx 0) noSPVSupport (Gas 1)
+                        (view Pact5.payloadObj <$> cmd)
+                    >>= \case
+                        Left _ -> assertFailure "buying gas failed"
+                        Right cr -> case _crResult cr of
+                            PactResultOk value -> evaluate value
+                            PactResultErr err -> assertFailure ("the evaluation failed: " <> show err)
+            T2 () _ <- withPactService v chain0 logger Nothing bhdb (_bdbPayloadDb tdb) sql testPactServiceConfig $ do
+                initialPayloadState v chain0
+                throwIfNoHistory =<< readFrom (Just (ParentHeader (genesisBlockHeader v chain0)))
+                    (SomeBlockM $ pactTransaction Nothing $ \pactDb -> do
+                        belowCmd <- buildCwCmd v (set cbNonce (Just "below") $ set cbRPC (mkExec' "") $ defaultCmd chain0)
+                        atCmd <- buildCwCmd v (set cbNonce (Just "at-ht") $ set cbRPC (mkExec' "") $ defaultCmd chain0)
+                        r <- try @ErrorCall (resultAt pactDb belowCmd (forkHeight - 1))
+                        assertBool "below the height the result never returns" (isLeft r)
+                        resultAt pactDb atCmd forkHeight >>= assertEqual "at the height" PUnit
+                    )
+            return ()

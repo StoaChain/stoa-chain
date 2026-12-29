@@ -722,6 +722,7 @@ test-suite chainweb-tests
         Chainweb.Test.Roundtrips
         Chainweb.Test.SPV
         Chainweb.Test.SPV.EventProof
+        Chainweb.Test.Stoa.ActivationProof
         Chainweb.Test.Stoa.AuditFixFork
         Chainweb.Test.Stoa.AuditFixTransition
         Chainweb.Test.Stoa.BlockTxsDistinct
