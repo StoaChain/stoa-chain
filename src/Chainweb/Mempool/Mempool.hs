@@ -68,6 +68,7 @@ module Chainweb.Mempool.Mempool
   , ServerNonce
   , HighwaterMark
   , InsertType(..)
+  , MempoolFull(..)
   , InsertError(..)
   , BlockFill(..)
   , bfGasLimit
@@ -228,6 +229,12 @@ data InsertType
   | UncheckedInsert
     -- ^ No checks, for transactions that have just been checked (@/send@
     -- checks them with 'mempoolInsertCheckVerbose' first).
+  | UncheckedInsertAllOrNone
+    -- ^ No checks, as 'UncheckedInsert', and all or nothing, for @/send@: if
+    -- the transactions that the pending set does not hold yet do not all fit
+    -- ('mempoolMaxPending'), it inserts none of them and throws
+    -- 'MempoolFull'. A transaction that the pending set holds already takes no
+    -- room, and one given twice takes room once.
   | PureCheckedInsert
     -- ^ For transactions put back into the mempool because the block that
     -- contained them left the best chain: the pure checks, and no batch check
@@ -236,6 +243,20 @@ data InsertType
     -- transactions with 'mempoolUnmarkValidated'. See the in-memory mempool
     -- for the details.
   deriving (Show, Eq)
+
+-- | 'mempoolInsert' with 'UncheckedInsertAllOrNone' refused a batch because
+-- it does not fit: the pending set holds '_mempoolFullPending' transactions,
+-- at most '_mempoolFullCapacity', and '_mempoolFullNew' transactions of the
+-- batch are not among them. It inserted none of the batch.
+--
+data MempoolFull = MempoolFull
+    { _mempoolFullPending :: !Int
+    , _mempoolFullCapacity :: !Int
+    , _mempoolFullNew :: !Int
+    }
+    deriving (Show, Eq, Generic)
+
+instance Exception MempoolFull
 
 data InsertError
   = InsertErrorDuplicate
@@ -311,7 +332,9 @@ data MempoolBackend t = MempoolBackend {
     -- | Lookup encoded transactions in the pending queue by hash.
   , mempoolLookupEncoded :: Vector TransactionHash -> IO (Vector (LookupResult ByteString))
 
-    -- | Insert the given transactions into the mempool.
+    -- | Insert the given transactions into the mempool. With
+    -- 'UncheckedInsertAllOrNone' it throws 'MempoolFull' for a batch that does
+    -- not fit.
   , mempoolInsert :: InsertType      -- which checks to run first. Ignored at remote pools.
                   -> Vector t
                   -> IO ()
@@ -347,8 +370,9 @@ data MempoolBackend t = MempoolBackend {
   , mempoolPendingCount :: IO Int
 
     -- | The most transactions the pending set holds (the mempool's capacity).
-    -- 'mempoolInsert' leaves out the transactions that do not fit. Fixed for
-    -- the life of the mempool.
+    -- 'mempoolInsert' leaves out the transactions that do not fit, or, with
+    -- 'UncheckedInsertAllOrNone', refuses the whole batch. Fixed for the life
+    -- of the mempool.
   , mempoolMaxPending :: IO Int
 
     -- | given maximum block size, produce a candidate block of transactions

@@ -89,7 +89,7 @@ import qualified Chainweb.CutDB as CutDB
 import Chainweb.Graph
 import Chainweb.Logger
 import Chainweb.Mempool.Mempool
-    (InsertError(..), InsertType(..), MempoolBackend(..), TransactionHash(..), pact5RequestKeyToTransactionHash)
+    (InsertError(..), InsertType(..), MempoolBackend(..), MempoolFull(..), TransactionHash(..), pact5RequestKeyToTransactionHash)
 import Chainweb.Pact.RestAPI
 import Chainweb.Pact.RestAPI.Command
 import Chainweb.Pact.RestAPI.Mempool
@@ -98,6 +98,7 @@ import Chainweb.Pact.Types
 import Chainweb.Pact5.SPV qualified as Pact5SPV
 import Chainweb.Payload
 import Chainweb.Payload.PayloadStore
+import Chainweb.RestAPI.Backpressure (retryAfterHeader)
 import Chainweb.RestAPI.Orphans ()
 import Chainweb.RestAPI.Utils
 import Chainweb.SPV (SpvException(..))
@@ -260,14 +261,41 @@ sendHandler logger mempool (SubmitBatch cmds) = Handler $ do
           let cmdsWithParsedPayloadsV = V.fromList $ NEL.toList cmdsWithParsedPayloads
           -- If any of the txs in the batch fail validation, we reject them all.
           liftIO (mempoolInsertCheckVerbose mempool cmdsWithParsedPayloadsV) >>= checkResult
-          liftIO (mempoolInsert mempool UncheckedInsert cmdsWithParsedPayloadsV)
-          return $! Pact5.RequestKeys $ NEL.map (toPact5RequestKey . cmdToRequestKey) cmds
+          -- The mempool takes all of the batch, or none of it if it has no
+          -- room for it.
+          liftIO (try (mempoolInsert mempool UncheckedInsertAllOrNone cmdsWithParsedPayloadsV)) >>= \case
+            Left full -> mempoolFull full
+            Right () -> return $! Pact5.RequestKeys $ NEL.map (toPact5RequestKey . cmdToRequestKey) cmds
       Left err -> failWith $ "reading JSON for transaction failed: " <> T.pack err
   where
     failWith :: Text -> ExceptT ServerError IO a
     failWith err = do
       liftIO $ logFunctionText logger Info err
       throwError $ setErrText err err400
+
+    -- HTTP 503 with Retry-After, the body as for the Service API's 429s
+    -- ("Chainweb.RestAPI.Backpressure"), and how full the mempool is.
+    mempoolFull :: MempoolFull -> ExceptT ServerError IO a
+    mempoolFull (MempoolFull held cap notHeld) = do
+      let why = "the mempool of this chain holds " <> sshow held
+            <> " of at most " <> sshow cap <> " transactions, and "
+            <> sshow notHeld <> " of the batch are not among them: they do not fit"
+      liftIO $ logFunctionText logger Info $ "/send refused: " <> why
+      throwError $ setErrJSON
+        (object
+          [ "error" .= ("mempool at capacity" :: Text)
+          , "reason" .= why
+          , "retryAfterSeconds" .= sendRetryAfterSeconds
+          , "pending" .= held
+          , "capacity" .= cap
+          , "submitted" .= NEL.length cmds
+          ])
+        err503 { errHeaders = [(retryAfterHeader, sshow sendRetryAfterSeconds)] }
+
+    -- one block time of Stoa: a new block takes transactions out of the
+    -- mempool
+    sendRetryAfterSeconds :: Int
+    sendRetryAfterSeconds = 30
 
     logg = logFunctionJson (setComponent "send-handler" logger)
 

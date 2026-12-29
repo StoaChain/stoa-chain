@@ -79,7 +79,8 @@ data InMemConfig t = InMemConfig {
   , _inmemMaxPending :: {-# UNPACK #-} !Int
     -- ^ The most transactions the pending set holds (the mempool's capacity,
     -- 'mempoolMaxPending'). An insert leaves out the transactions that do not
-    -- fit. The node uses 'defaultMaxPending'.
+    -- fit; an 'UncheckedInsertAllOrNone' insert takes none of them then. The
+    -- node uses 'defaultMaxPending'.
 }
 
 -- | The capacity of the node's mempool of each chain, in transactions

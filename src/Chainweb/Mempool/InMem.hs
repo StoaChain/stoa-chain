@@ -49,7 +49,7 @@ import Control.Concurrent.Async
 import Control.Concurrent.MVar
 import Control.DeepSeq
 import Control.Error.Util (hush)
-import Control.Exception (evaluate, mask_, throw)
+import Control.Exception (evaluate, mask_, throw, throwIO)
 import Control.Lens
 import Control.Monad
 import Control.Monad.IO.Class (liftIO)
@@ -612,7 +612,17 @@ insertInMem logger cfg lock runCheck txs0 = do
         pending <- readIORef (_inmemPending mdata)
         logFunctionText logger Debug $ "insertInMem: pending txs: " <> sshow (HashMap.keys pending)
         let cnt = HashMap.size pending
-        let txs = V.take (max 0 (_inmemMaxPending cfg - cnt)) txhashes
+        txs <- case runCheck of
+            -- all of the batch, or none of it if it does not fit (/send)
+            UncheckedInsertAllOrNone -> do
+                let !newCount = HashMap.size $ HashMap.difference
+                        (HashMap.fromList [ (h, ()) | T2 h _ <- V.toList txhashes ])
+                        pending
+                when (cnt + newCount > _inmemMaxPending cfg) $
+                    throwIO $ MempoolFull cnt (_inmemMaxPending cfg) newCount
+                return txhashes
+            -- what fits, in the order given (gossip, reintroduction)
+            _ -> return $! V.take (max 0 (_inmemMaxPending cfg - cnt)) txhashes
         let T2 !pending' !newHashesDL = V.foldl' insOne (T2 pending id) txs
         logFunctionText logger Debug $ "insertInMem: updated pending txs: " <> sshow (HashMap.keys pending')
         let !newHashes = V.fromList $ newHashesDL []
@@ -625,6 +635,7 @@ insertInMem logger cfg lock runCheck txs0 = do
       CheckedInsert -> insertCheckInMem' logger cfg lock txs0
       PureCheckedInsert -> reintroInsertCheckInMem logger cfg lock txs0
       UncheckedInsert -> return $! V.map (\tx -> T2 (hasher tx) tx) txs0
+      UncheckedInsertAllOrNone -> return $! V.map (\tx -> T2 (hasher tx) tx) txs0
 
     txcfg = _inmemTxCfg cfg
     encodeTx = codecEncode (txCodec txcfg)
