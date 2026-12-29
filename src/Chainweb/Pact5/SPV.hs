@@ -8,7 +8,12 @@
   , TypeApplications
 #-}
 
-module Chainweb.Pact5.SPV (pactSPV, getTxIdx) where
+module Chainweb.Pact5.SPV
+    ( pactSPV
+    , requireCrossChainYield
+    , crossChainYieldTo
+    , getTxIdx
+    ) where
 
 import Chainweb.BlockHeader (BlockHeader, blockHeight, blockPayloadHash)
 import Chainweb.BlockHeaderDB (BlockHeaderDb)
@@ -35,8 +40,9 @@ import GHC.Stack (HasCallStack)
 import Chainweb.BlockHeight (BlockHeight)
 import Numeric.Natural (Natural)
 import Streaming.Prelude qualified as S
+import Pact.Core.ChainData qualified as Pact (ChainId(..))
 import Pact.Core.Command.Types (Command, CommandResult(..), PactResult(..), _cmdHash)
-import Pact.Core.DefPacts.Types (DefPactExec(..))
+import Pact.Core.DefPacts.Types (DefPactExec(..), Provenance(..), Yield(..))
 import Pact.Core.Hash (Hash(..))
 import Pact.Core.PactValue (ObjectData(..), PactValue(..))
 import Pact.Core.SPV (ContProof(..), SPVSupport(..))
@@ -86,6 +92,44 @@ verifyCont bdb bh (ContProof base64Proof) = runExceptT $ do
     case _crContinuation commandResult of
         Nothing -> throwError "verifyCont: No pact exec found in command result"
         Just defpactExec -> return defpactExec
+
+-- | The given SPV support, except that a continuation proved from a block is
+-- accepted only if 'crossChainYieldTo' accepts it for the chain @cid@. The
+-- proof itself is verified first, exactly as before, so every error the
+-- support gave before it still gives.
+--
+-- "Chainweb.Pact5.TransactionExec" runs continuations with it from
+-- 'Chainweb.Version.StoaAuditFix' on; below the fork it is not used.
+--
+requireCrossChainYield :: CW.ChainId -> SPVSupport -> SPVSupport
+requireCrossChainYield cid spv = spv
+    { _spvVerifyContinuation = \contProof ->
+        (>>= crossChainYieldTo cid) <$> _spvVerifyContinuation spv contProof
+    }
+
+-- | Whether a defpact proved from a block may continue on the chain @cid@.
+--
+-- The step a proof continues resumes the yield the proved step left
+-- ('_peYield'). That yield has to be a cross-chain yield to @cid@: one made
+-- with a target chain, @(yield obj target-chain)@, which records the target
+-- chain, the module that made it and the chain it was made on. A yield made
+-- without a target chain records none of that: it is for the next step on the
+-- same chain, which continues from that chain's own record of the defpact,
+-- not from a proof. So it is refused here, and so is a yield for another chain.
+--
+-- A proved step that left no yield passes: nothing is resumed from it, and a
+-- defpact nested in it carries its own yields.
+--
+crossChainYieldTo :: CW.ChainId -> DefPactExec -> Either Text DefPactExec
+crossChainYieldTo cid pe = case _peYield pe of
+    Nothing -> Right pe
+    Just (Yield _ (Just (Provenance target _)) (Just _))
+        | target == Pact.ChainId (CW.chainIdToText cid) -> Right pe
+        | otherwise -> Left "verifyCont: the proved yield is for another chain"
+    Just (Yield _ (Just _) Nothing) ->
+        Left "verifyCont: the proved yield does not record its source chain"
+    Just (Yield _ Nothing _) ->
+        Left "verifyCont: the proved yield has no target chain"
 
 verifySPV :: ()
     => BlockHeaderDb

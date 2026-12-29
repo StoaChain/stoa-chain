@@ -726,6 +726,7 @@ test-suite chainweb-tests
         Chainweb.Test.Stoa.AuditFixFork
         Chainweb.Test.Stoa.AuditFixTransition
         Chainweb.Test.Stoa.BlockTxsDistinct
+        Chainweb.Test.Stoa.CrossChainYield
         Chainweb.Test.Stoa.GasFloor
         Chainweb.Test.Stoa.LegacyVerifierGoldens
         Chainweb.Test.Stoa.LegacyVerifiers
