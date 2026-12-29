@@ -54,6 +54,15 @@
 --   name; a transaction calling @hash-poseidon@, the same function under its
 --   canonical name, gives the same value in the blocks at 19, 20 and 21.
 --
+-- * The work charges ('FlagDisableStoaWorkGasFix' cleared from the height
+--   on): three transactions go into each of the blocks at 19, 20 and 21, a
+--   control that does no work, a small @int-to-str@ and a large one. Every
+--   transaction pays a little more from the block at 20 (the row-gas fix
+--   meters buying gas), the same for all three, so each is compared with the
+--   control of its own block: the small one keeps its distance to the
+--   control, and the large one moves away by exactly its work charge, then
+--   stays there in the block at 21.
+--
 module Chainweb.Test.Stoa.AuditFixTransition
 ( tests
 ) where
@@ -142,7 +151,7 @@ chain0 = unsafeChainId 0
 forkHeight :: BlockHeight
 forkHeight = BlockHeight 20
 
--- | What the fork clears at its height: the engine's two Stoa disable flags on
+-- | What the fork clears at its height: the engine's three Stoa disable flags on
 -- every evaluation site, and 'FlagDisablePact54Fix' on @/local@ and
 -- transactions.
 switchedFlags :: ExecSite -> Set ExecutionFlag
@@ -150,7 +159,7 @@ switchedFlags site
     | site `elem` [ExecLocal, ExecCmd] = Set.insert FlagDisablePact54Fix stoaFlags
     | otherwise = stoaFlags
   where
-    stoaFlags = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaRowGasFix]
+    stoaFlags = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaRowGasFix, FlagDisableStoaWorkGasFix]
 
 -- | What the fork adds at its height, on every evaluation site: the flag that
 -- retires natives.
@@ -312,6 +321,7 @@ tests baseRdb = testGroup "StoaAuditFix transition (test version)"
     , networkIdTest baseRdb
     , retiredNativesTest baseRdb
     , retiredPoseidonNameTest baseRdb
+    , workGasTest baseRdb
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -873,6 +883,58 @@ retiredPoseidonNameTest baseRdb = testCaseSteps "the duplicate Poseidon name: po
                 [ refusedAt (forkHeight + 1)
                 , digestAt (forkHeight + 1)
                 ]
+
+-- | A large @int-to-str@: a 54397-bit number in base 16 is 13600 characters
+-- over 850 limbs, so from the fork on it also pays 13600 * (850 - 100) =
+-- 10,200,000 milligas, exactly 10,200 gas ("Pact.Core.Gas.TableGasModel",
+-- 'Pact.Core.Gas.TableGasModel.intToStrWorkGas').
+bigIntToStrCall, smallIntToStrCall, controlCall :: Text
+bigIntToStrCall = "(typeof (int-to-str 16 (^ 2 54396)))"
+-- | A 6001-bit number: 94 limbs, under the 100-limb threshold, so no work charge.
+smallIntToStrCall = "(typeof (int-to-str 16 (^ 2 6000)))"
+controlCall = "(typeof 1)"
+
+bigIntToStrWorkGas :: Int
+bigIntToStrWorkGas = 10_200
+
+workGasTest :: RocksDb -> TestTree
+workGasTest baseRdb = testCaseSteps "the work charges: a large int-to-str pays its work from the block at 20, a small one pays the same in every block" $ \step ->
+    runResourceT $ do
+        fx <- mkFixture v baseRdb
+        liftIO $ do
+            let callTx :: Text -> Text -> IO (Command Text)
+                callTx nonce code = buildTextCmd v
+                    $ set cbNonce (Just nonce)
+                    $ set cbRPC (mkExec' code)
+                    $ set cbGasLimit (GasLimit (Gas 30_000))
+                    $ defaultCmd chain0
+                -- The control, the small and the large call, in one block at h:
+                -- their gas, each after checking it succeeded in that block.
+                block :: Text -> BlockHeight -> IO (Int, Int, Int)
+                block tag h = do
+                    ctl <- callTx ("wg-ctl-" <> tag) controlCall
+                    sml <- callTx ("wg-sml-" <> tag) smallIntToStrCall
+                    big <- callTx ("wg-big-" <> tag) bigIntToStrCall
+                    rs <- sendMineAndPoll fx [ctl, sml, big]
+                    P.list [okAt h, okAt h, okAt h] rs
+                    [gc, gs, gb] <- traverse (fmap gasInt . gasOf) rs
+                    pure (gc, gs, gb)
+
+            step "mine until the newest blocks are at 18"
+            mineTo fx (forkHeight - 2)
+
+            step "the blocks at 19, 20 and 21"
+            (c19, s19, b19) <- block "19" (forkHeight - 1)
+            (c20, s20, b20) <- block "20" forkHeight
+            (c21, s21, b21) <- block "21" (forkHeight + 1)
+
+            step "the small int-to-str keeps its distance to the control"
+            assertEqual "small - control, block at 20 vs 19" (s19 - c19) (s20 - c20)
+            assertEqual "small - control, block at 21 vs 19" (s19 - c19) (s21 - c21)
+
+            step "the large int-to-str moves away by exactly its work charge, from the block at 20 on"
+            assertEqual "large - control, block at 20 vs 19" (b19 - c19 + bigIntToStrWorkGas) (b20 - c20)
+            assertEqual "large - control, block at 21 vs 20" (b20 - c20) (b21 - c21)
 
 -- | 'applyCmd' on an evaluation that produced no output (the code above,
 -- reaching it directly): below the height its result never returns -- it is
