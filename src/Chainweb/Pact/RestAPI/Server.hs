@@ -784,8 +784,12 @@ internalPoll logger pdb bhdb mempool pactEx tip confDepth requestKeys0 = do
     let badlistedKeys = HS.fromList (fst <$> badlisted)
     expired <- checkExpired $ V.filter (not . (`HS.member` badlistedKeys)) (V.map fst missing)
     dbg $ "internalPoll.expired: " <> sshow expired
-    vs <- mapM lookup present
-    let (errs, notErrs) = partitionEithers $ V.toList vs
+    -- each block that holds found keys is read and decoded once, for all of
+    -- them
+    let byBlock = HM.toList $ HM.fromListWith (flip (<>))
+            [ (ha, [key]) | (key, T2 _ ha) <- V.toList present ]
+    vs <- concat <$> mapM (uncurry lookupInBlock) byBlock
+    let (errs, notErrs) = partitionEithers vs
     let good = catMaybes notErrs
     logFunctionJson logger Warn errs
     return $! HM.fromList (good ++ badlisted ++ expired)
@@ -794,35 +798,46 @@ internalPoll logger pdb bhdb mempool pactEx tip confDepth requestKeys0 = do
     !requestKeysV = V.fromList $ NEL.toList requestKeys0
     !requestKeys = V.map Pact5.unRequestKey requestKeysV
 
-    lookup
-        :: (Pact5.RequestKey, T2 BlockHeight BlockHash)
-        -> IO (Either String (Maybe (Pact5.RequestKey, Pact5.CommandResult Pact5.Hash Pact5.PactOnChainError)))
-    lookup (key, T2 _ ha) = (fmap . fmap . fmap) (key,) $ lookupRequestKey key ha
+    -- the results of the given keys, all found in the block with the given
+    -- hash: the block's header and payload are read and its transactions
+    -- decoded once. An error of the block is the error of each of its keys,
+    -- as when each key read the block on its own.
+    lookupInBlock
+        :: BlockHash
+        -> [Pact5.RequestKey]
+        -> IO [Either String (Maybe (Pact5.RequestKey, Pact5.CommandResult Pact5.Hash Pact5.PactOnChainError))]
+    lookupInBlock bHash keys = TreeDB.lookup bhdb bHash >>= \case
+        Nothing -> return [ Left ("missing block header: " <> sshow key) | key <- keys ]
+        Just blockHeader -> runExceptT (blockTxs blockHeader) >>= \case
+            Left err -> return (Left err <$ keys)
+            Right txs -> do
+                -- the first transaction with a hash, as 'find' took it
+                let byHash = HM.fromListWith (\_ first -> first)
+                        [ (Pact5._cmdHash cmd, out) | (cmd, out) <- txs ]
+                forM keys $ \key -> runExceptT $
+                    fmap (key,) <$> resultIn blockHeader (HM.lookup (Pact5.unRequestKey key) byHash) key
 
-    -- TODO: group by block for performance (not very important right now)
-    lookupRequestKey
-      :: Pact5.RequestKey
-      -> BlockHash
-      -> IO (Either String (Maybe (Pact5.CommandResult Pact5.Hash Pact5.PactOnChainError)))
-    lookupRequestKey key bHash = runExceptT $ do
-        let pactHash = Pact5.unRequestKey key
-        let matchingHash = (== pactHash) . Pact5._cmdHash . fst
-        blockHeader <- liftIO (TreeDB.lookup bhdb bHash) >>= \case
-          Nothing -> throwError $ "missing block header: " <> sshow key
-          Just x -> return x
-
+    blockTxs :: BlockHeader -> ExceptT String IO [(Pact5.Command Text, TransactionOutput)]
+    blockTxs blockHeader = do
         let payloadHash = view blockPayloadHash blockHeader
         (_payloadWithOutputsTransactions -> txsBs) <-
           barf
             ("payload lookup failed: " <> T.unpack (blockHeaderShortDescription blockHeader)
             <> " w/ payload hash " <> sshow (view blockPayloadHash blockHeader))
           =<< liftIO (lookupPayloadWithHeight pdb (Just $ view blockHeight blockHeader) payloadHash)
-        !txs <- mapM fromTx txsBs
-        case find matchingHash txs of
-            Just (_cmd, TransactionOutput output) -> do
+        V.toList <$> mapM fromTx txsBs
+
+    resultIn
+      :: BlockHeader
+      -> Maybe TransactionOutput
+      -> Pact5.RequestKey
+      -> ExceptT String IO (Maybe (Pact5.CommandResult Pact5.Hash Pact5.PactOnChainError))
+    resultIn blockHeader found key =
+        case found of
+            Just (TransactionOutput output) -> do
                 out <- case eitherDecodeStrict' output of
                     Left err -> throwError $
-                      "error decoding tx output for command " <> sshow (Pact5._cmdHash _cmd) <> ": " <> err
+                      "error decoding tx output for command " <> sshow (Pact5.unRequestKey key) <> ": " <> err
                     Right decodedOutput -> return decodedOutput
                 when (Pact5._crReqKey out /= key) $
                     throwError "internal error: Transaction output doesn't match its hash!"
