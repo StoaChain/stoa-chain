@@ -20,19 +20,11 @@
 module Chainweb.Version.Guards
     (
     -- ** Payload Validation Guards
-    skipTxTimingValidation
-    , doCheckTxHash
-    , enforceStoaMinGasPrice
+    enforceStoaMinGasPrice
     , atOrAfterPact6
     , stoaAuditFix
-    , chainweb219Pact
-    , chainweb224Pact
     , chainweb225Pact
-    , chainweb228Pact
-    , chainweb230Pact
-    , chainweb231Pact
     , chainweb32
-    , pact5
     , maxBlockGasLimit
     , minimumBlockHeaderHistory
     , activeInitialGasModel
@@ -73,9 +65,6 @@ checkFork' p f v cid fn = p (ForkAtForkNumber fn) (getForkHeight f v cid)
 atOrAfter :: ForkHeight -> ForkHeight -> Bool
 atOrAfter = (>=)
 
-before :: ForkHeight -> ForkHeight -> Bool
-before = (<)
-
 -- -------------------------------------------------------------------------- --
 -- Guards
 --
@@ -104,19 +93,6 @@ before = (<)
 
 -----------------
 -- Payload validation guards
-
--- | Early versions of chainweb used the creation time of the current header
--- for validation of pact tx creation time and TTL. Nowadays the time of
--- the parent header is used.
---
--- When this guard is enabled timing validation is skipped.
---
-skipTxTimingValidation :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-skipTxTimingValidation = checkFork before SkipTxTimingValidation
-
--- | Should Pact check that the `hash` included with a `Command` is correct?
-doCheckTxHash :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-doCheckTxHash = checkFork atOrAfter CheckTxHash
 
 -- | StoaChain only: is the time-varying protocol minimum gas price enforced
 -- at consensus?
@@ -148,36 +124,9 @@ atOrAfterPact6 = checkFork atOrAfter Pact6Fork
 stoaAuditFix :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
 stoaAuditFix = checkFork atOrAfter StoaAuditFix
 
--- | Pact 4.7 features + new SPV errors without callstacks
-chainweb219Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-chainweb219Pact = checkFork atOrAfter Chainweb219Pact
-
--- | Pact 4.12 features, optimized buy/redeem gas transactions reduce gas cost
--- for all transactions
-chainweb224Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-chainweb224Pact = checkFork atOrAfter Chainweb224Pact
-
 -- | Update Hyperlane verifier plugin to provide a "merkle tree ISM"
 chainweb225Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
 chainweb225Pact = checkFork atOrAfter Chainweb225Pact
-
--- | Pact 5, an entirely new Pact compiler and interpreter, and comes with some
--- big changes to PactService
-pact5 :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-pact5 = checkFork atOrAfter Pact5Fork
-
--- | Pact 5.1, including a new more succinct serializer for modules
-chainweb228Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-chainweb228Pact = checkFork atOrAfter Chainweb228Pact
-
--- | Pact 5.2 and 5.3, including a re-entrancy check for module references
--- Also, a fix for duplicates in `keys`
-chainweb230Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-chainweb230Pact = checkFork atOrAfter Chainweb230Pact
-
--- | Pact 5.4, SPV proof root expiry
-chainweb231Pact :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-chainweb231Pact = checkFork atOrAfter Chainweb231Pact
 
 -- | Pact 5.4.1
 chainweb32 :: ChainwebVersion -> ChainId -> ForkNumber -> Bool

@@ -334,8 +334,7 @@ validateParsedChainwebTx _logger v cid db _blockHandle txValidationTime bh isGen
 
     checkTimes :: Pact5.Transaction -> ExceptT InsertError IO ()
     checkTimes t = do
-        if | skipTxTimingValidation v cid bh -> pure ()
-           | not (Pact5.assertTxNotInFuture txValidationTime (view Pact5.payloadObj <$> t)) -> do
+        if | not (Pact5.assertTxNotInFuture txValidationTime (view Pact5.payloadObj <$> t)) -> do
                throwError InsertErrorTimeInFuture
            | not (Pact5.assertTxTimeRelativeToParent txValidationTime (view Pact5.payloadObj <$> t)) -> do
                throwError InsertErrorTTLExpired
@@ -403,9 +402,7 @@ validateParsedChainwebTx _logger v cid db _blockHandle txValidationTime bh isGen
     checkTxHash :: Pact5.Transaction -> ExceptT InsertError IO ()
     checkTxHash t = do
         case Pact5.verifyHash (Pact5._cmdHash t) (SB.fromShort $ view Pact5.payloadBytes $ Pact5._cmdPayload t) of
-            Left _
-                | doCheckTxHash v cid bh -> throwError InsertErrorInvalidHash
-                | otherwise -> pure ()
+            Left _ -> throwError InsertErrorInvalidHash
             Right _ -> pure ()
 
 

@@ -24,10 +24,6 @@ module Chainweb.SPV.VerifyProof
 ) where
 
 import Chainweb.BlockHash
-import Chainweb.BlockHeader (blockHeight)
-import Chainweb.BlockHeight (BlockHeight)
-import Chainweb.ChainId (ChainId)
-import Chainweb.ChainId (_chainId)
 import Chainweb.Crypto.MerkleLog
 import Chainweb.MerkleLogHash
 import Chainweb.Payload
@@ -35,9 +31,6 @@ import Chainweb.SPV
 import Chainweb.BlockHeaderDB.HeaderOracle (HeaderOracle)
 import Chainweb.BlockHeaderDB.HeaderOracle qualified as Oracle
 import Chainweb.Utils
-import Chainweb.Version (ChainwebVersion, _chainwebVersion)
-import Chainweb.Version.Guards qualified as CW
-import Control.Lens (view)
 import Control.Monad.Catch
 import Crypto.Hash.Algorithms
 import Data.MerkleLog
@@ -63,9 +56,7 @@ verifyTransactionProof
     -> IO Transaction
 verifyTransactionProof oracle proof@(TransactionProof _cid p) = do
     let h = runTransactionProof proof
-    whenM ((== Oracle.OutOfBounds) <$> Oracle.query oracle h) $ do
-        let u = Oracle.upperBound oracle
-        forkedError (_chainwebVersion u) (_chainId u) (view blockHeight u)
+    whenM ((== Oracle.OutOfBounds) <$> Oracle.query oracle h) forkedError
     proofSubject p
 
 -- -------------------------------------------------------------------------- --
@@ -90,16 +81,15 @@ verifyTransactionOutputProof
     -> IO TransactionOutput
 verifyTransactionOutputProof oracle proof@(TransactionOutputProof _cid p) = do
     let h = runTransactionOutputProof proof
-    whenM ((== Oracle.OutOfBounds) <$> Oracle.query oracle h) $ do
-        let u = Oracle.upperBound oracle
-        forkedError (_chainwebVersion u) (_chainId u) (view blockHeight u)
+    whenM ((== Oracle.OutOfBounds) <$> Oracle.query oracle h) forkedError
     proofSubject p
 
-forkedError :: ChainwebVersion -> ChainId -> BlockHeight -> IO a
-forkedError v cid h = throwM $ SpvExceptionVerificationFailed $ if CW.chainweb231Pact v cid h then errMsgPost231 else errMsgPre231
+-- | The proof's target header is not in the chain, or is outside the bounds
+-- of the oracle. The message is part of the on-chain result of a transaction
+-- that fails on such a proof ("spv verification failed: " in front, from
+-- "Chainweb.Pact5.SPV"), so it stays byte for byte.
+forkedError :: IO a
+forkedError = throwM $ SpvExceptionVerificationFailed errMsg
     where
-        errMsgPre231 :: Text
-        errMsgPre231 = "target header is not in the chain"
-
-        errMsgPost231 :: Text
-        errMsgPost231 = "target header is not in the chain or is out of bounds"
+        errMsg :: Text
+        errMsg = "target header is not in the chain or is out of bounds"

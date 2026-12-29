@@ -6,16 +6,20 @@
 -- License: MIT
 -- Stability: experimental
 --
--- The fork guards behind the Pact 5.1-5.4 execution flags are constant on stoa.
+-- The fork guards behind the Pact 5.1-5.4 execution flags were constant on
+-- stoa.
 --
--- 'chainweb228Pact', 'chainweb230Pact' and 'chainweb231Pact' decided whether a
+-- @chainweb228Pact@, @chainweb230Pact@ and @chainweb231Pact@ decided whether a
 -- transaction ran with the flags that turned the Pact 5.1, 5.2-5.3 and 5.4
--- behaviour off. On stoa all three forks are at genesis, so each guard holds
+-- behaviour off. On stoa all three forks are at genesis, so each guard held
 -- at every height of every chain, and no stoa block ever ran with one of those
--- flags (the engine no longer has them). 'chainweb228Pact' also chose the
+-- flags (the engine no longer has them). @chainweb228Pact@ also chose the
 -- Pact 5 serialiser, a choice that went away with the engine's Pact 4 format
--- decoders. The guards stay: 'chainweb230Pact' and 'chainweb231Pact' are
--- still read by other code.
+-- decoders. @chainweb230Pact@ also kept duplicate keys out of the result of
+-- @keys@, and @chainweb231Pact@ chose the message of an SPV proof whose header
+-- is out of bounds; on stoa both always chose the new behaviour, which is now
+-- the only one. The guards are gone; each is restated here from its fork
+-- height (it was @checkFork atOrAfter@ its fork).
 --
 module Chainweb.Test.Stoa.RetiredPactFlags
 ( tests
@@ -32,7 +36,6 @@ import Chainweb.ForkState (ForkNumber(..))
 import Chainweb.Miner.Pact (noMiner)
 import Chainweb.Pact5.Types (TxContext(..), ctxParentForkNumber, guardCtx)
 import Chainweb.Version
-import Chainweb.Version.Guards (chainweb228Pact, chainweb230Pact, chainweb231Pact)
 import Chainweb.Version.Stoa (stoa)
 
 import Test.Tasty
@@ -52,14 +55,29 @@ tests = testGroup "Stoa: the Pact 5.1-5.4 flag guards are constant"
             let ctx = ctxAt stoa cid h
             assertEqual (show (cid, h) <> ": parent fork number") (ForkNumber 0) (ctxParentForkNumber ctx)
             assertBool (name <> " " <> show (cid, h)) (guardCtx g ctx)
+
+    , testCase "each fork is at genesis on every chain" $
+        forM_ retiredForks $ \f -> forM_ stoaChains $ \cid ->
+            assertEqual (show (f, cid)) ForkAtGenesis (forkHeight f stoa cid)
     ]
 
+-- | Each retired guard, restated from its fork.
 guards :: [(String, ChainwebVersion -> ChainId -> BlockHeight -> Bool)]
 guards =
-    [ ("chainweb228Pact", chainweb228Pact)
-    , ("chainweb230Pact", chainweb230Pact)
-    , ("chainweb231Pact", chainweb231Pact)
+    [ ("chainweb228Pact", atOrAfter Chainweb228Pact)
+    , ("chainweb230Pact", atOrAfter Chainweb230Pact)
+    , ("chainweb231Pact", atOrAfter Chainweb231Pact)
     ]
+
+retiredForks :: [Fork]
+retiredForks = [Chainweb228Pact, Chainweb230Pact, Chainweb231Pact]
+
+-- | What @checkFork atOrAfter f@ was.
+atOrAfter :: Fork -> ChainwebVersion -> ChainId -> BlockHeight -> Bool
+atOrAfter f v cid h = ForkAtBlockHeight h >= forkHeight f v cid
+
+forkHeight :: Fork -> ChainwebVersion -> ChainId -> ForkHeight
+forkHeight f v cid = v ^?! versionForks . at f . _Just . atChain cid
 
 heights :: [BlockHeight]
 heights =

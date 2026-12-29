@@ -83,7 +83,6 @@ import Chainweb.Pact.Types
 import Chainweb.Utils
 import Chainweb.Utils.Serialization
 import Chainweb.Version
-import Chainweb.Version.Guards
 import qualified Pact.Core.Builtin as Pact5
 import qualified Pact.Core.Evaluate as Pact5
 import qualified Pact.Core.Names as Pact5
@@ -157,8 +156,7 @@ readFrom res maybeParent pactVersion doRead = do
       -- the db transaction) to make sure that the latestHeader check is up to date.
       latestHeader <- getLatestBlock res.cpSql
       h <- case pactVersion of
-        Pact5T
-          | pact5 res.cpCwVersion res.cpChainId currentHeight ->
+        Pact5T ->
             PactDb.getEndTxId "doReadFrom" res.cpSql maybeParent >>= traverse \startTxId -> do
             let
               -- is the parent the latest header, i.e., can we get away without rewinding?
@@ -180,9 +178,6 @@ readFrom res maybeParent pactVersion doRead = do
             let pactDb = Pact5.chainwebPactBlockDb blockHandlerEnv
             r <- doRead pactDb (emptyPact5BlockHandle startTxId)
             return (r, sharedModuleCache)
-          | otherwise ->
-            internalError $
-              "Pact 5 readFrom executed on block height before Pact 5 fork, height: " <> sshow currentHeight
         -- Pact 6 arm (stubbed, step 4): the real arm (step 5) constructs the
         -- Pact 6 BlockHandlerEnv/PactDb here and the guard becomes
         -- @atOrAfterPact6@. 'Pact6Fork' is 'ForkNever' so this is unreachable.
@@ -258,8 +253,7 @@ restoreAndSave res rewindParent blocks = do
             Nothing -> genesisHeight res.cpCwVersion res.cpChainId
             Just parent -> (succ . view blockHeight . _parentHeader) parent
         case block of
-          Pact5RunnableBlock runBlock
-            | pact5 res.cpCwVersion res.cpChainId bh -> do
+          Pact5RunnableBlock runBlock -> do
               let
                 blockEnv = Pact5.BlockHandlerEnv
                   { Pact5._blockHandlerDb = res.cpSql
@@ -291,8 +285,6 @@ restoreAndSave res rewindParent blocks = do
 
               return (m'', Just (ParentHeader nextBlockHeader), _blockHandleTxId blockHandle, moduleCache)
 
-            | otherwise -> internalError $
-                "Pact 5 block executed on block height before Pact 5 fork, height: " <> sshow bh
           -- Pact 6 arm (stubbed, step 4). 'Pact6Fork' is 'ForkNever', so no
           -- 'Pact6RunnableBlock' is ever produced; step 5 builds the real arm.
           Pact6RunnableBlock _ -> internalError $

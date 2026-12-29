@@ -15,7 +15,7 @@ module Chainweb.Pact5.SPV
     , getTxIdx
     ) where
 
-import Chainweb.BlockHeader (BlockHeader, blockHeight, blockPayloadHash)
+import Chainweb.BlockHeader (BlockHeader, blockPayloadHash)
 import Chainweb.BlockHeaderDB (BlockHeaderDb)
 import Chainweb.BlockHeaderDB.HeaderOracle qualified as Oracle
 import Chainweb.Payload (Transaction(..), TransactionOutput(..), _payloadWithOutputsTransactions)
@@ -25,7 +25,6 @@ import Chainweb.SPV.VerifyProof (verifyTransactionOutputProof)
 import Chainweb.TreeDB (maxEntry, seekAncestor)
 import Chainweb.Utils (decodeB64UrlNoPaddingText, decodeStrictOrThrow', int)
 import Chainweb.Version qualified as CW
-import Chainweb.Version.Guards qualified as CW
 import Control.Error.Util (note)
 import Control.Lens
 import Control.Monad (when)
@@ -82,7 +81,7 @@ verifyCont bdb bh (ContProof base64Proof) = runExceptT $ do
     --   1. Verify SPV TransactionOutput proof via Chainweb SPV API
     --   2. Decode tx outputs to 'CommandResult' 'Hash' _
     --   3. Extract continuation 'DefPactExec' from decoded result and return the cont exec object
-    TransactionOutput proof <- catchAndDisplaySPVError bh $ liftIO $ verifyTransactionOutputProof oracle outputProof
+    TransactionOutput proof <- catchAndDisplaySPVError $ liftIO $ verifyTransactionOutputProof oracle outputProof
 
     -- TODO: Do we care about the error type here?
     commandResult <- case Aeson.decodeStrict' @(CommandResult Hash Aeson.Value) proof of
@@ -158,7 +157,7 @@ verifySPV bdb bh proofType proof = runExceptT $ do
             --   2. Decode tx outputs to 'CommandResult' 'Hash' _
             --   3. Extract tx outputs as a pact object and return the object
 
-            TransactionOutput rawCommandResult <- catchAndDisplaySPVError bh $ liftIO $ verifyTransactionOutputProof oracle outputProof
+            TransactionOutput rawCommandResult <- catchAndDisplaySPVError $ liftIO $ verifyTransactionOutputProof oracle outputProof
 
             commandResult <- case Aeson.decodeStrict' @(CommandResult Hash Aeson.Value) rawCommandResult of
                 Nothing -> throwError "verifySPV: Unable to decode SPV transaction output"
@@ -182,13 +181,13 @@ pactObjectOutputProof (ObjectData o) = do
         Nothing -> Left "pactObjectOutputProof: Failed to decode proof object"
         Just outputProof -> Right outputProof
 
-catchAndDisplaySPVError :: BlockHeader -> ExceptT Text IO a -> ExceptT Text IO a
-catchAndDisplaySPVError bh eio =
-  if CW.chainweb219Pact (CW._chainwebVersion bh) (CW._chainId bh) (view blockHeight bh)
-  then catch eio $ \case
+-- | A failed proof check is reported as "spv verification failed: " and the
+-- reason. The text is part of the on-chain result of a transaction that fails
+-- on the proof, so it stays byte for byte.
+catchAndDisplaySPVError :: ExceptT Text IO a -> ExceptT Text IO a
+catchAndDisplaySPVError eio = catch eio $ \case
     SpvExceptionVerificationFailed m -> throwError ("spv verification failed: " <> m)
     spvErr -> throwM spvErr
-  else eio
 
 -- | Find the index of a transaction, identified by its command hash, within
 -- the block at the given height.

@@ -6,25 +6,30 @@
 -- License: MIT
 -- Stability: experimental
 --
--- The payload guards of five forks that stoa has at genesis are constant on
--- stoa.
+-- The retired payload guards of five forks that stoa has at genesis were
+-- constant on stoa.
 --
 -- Each chose between an old and a new rule for the transactions of a block:
 --
--- * 'skipTxTimingValidation' ('SkipTxTimingValidation', true BELOW its
+-- * @skipTxTimingValidation@ ('SkipTxTimingValidation', true BELOW its
 --   fork): no check of a transaction's creation time and time to live;
--- * 'doCheckTxHash' ('CheckTxHash'): a transaction whose hash does not match
+-- * @doCheckTxHash@ ('CheckTxHash'): a transaction whose hash does not match
 --   its payload is refused;
--- * 'chainweb219Pact' ('Chainweb219Pact'): a failed SPV proof check is
+-- * @chainweb219Pact@ ('Chainweb219Pact'): a failed SPV proof check is
 --   reported as "spv verification failed: ...", not as the bare exception;
--- * 'chainweb224Pact' ('Chainweb224Pact'): gas is bought and redeemed with
+-- * @chainweb224Pact@ ('Chainweb224Pact'): gas is bought and redeemed with
 --   @coin.buy-gas@ and @coin.redeem-gas@, not with the @coin.fund-tx@
 --   defpact;
--- * 'pact5' ('Pact5Fork'): blocks run through Pact 5.
+-- * @pact5@ ('Pact5Fork'): blocks run through Pact 5.
 --
--- On stoa all five forks are at genesis, the least fork height, so the first
--- guard is False and the other four are True at every height of every chain:
--- no stoa block ever ran under one of the old rules.
+-- The first was @checkFork before@ its fork, @ForkAtBlockHeight h <
+-- forkHeight@; the other four were @checkFork atOrAfter@ theirs. On stoa all
+-- five forks are at genesis, the least fork height, so the first was False
+-- and the other four were True at every height of every chain: no stoa block
+-- ever ran under one of the old rules. The guards and the old rules are gone;
+-- this keeps the fact their removal rests on, with each guard restated from
+-- its fork height. (Before the removal the same test called the guards
+-- themselves.)
 --
 module Chainweb.Test.Stoa.RetiredPayloadGuards
 ( tests
@@ -41,8 +46,6 @@ import Chainweb.ForkState (ForkNumber(..))
 import Chainweb.Miner.Pact (noMiner)
 import Chainweb.Pact5.Types (TxContext(..), ctxParentForkNumber, guardCtx)
 import Chainweb.Version
-import Chainweb.Version.Guards
-    (chainweb219Pact, chainweb224Pact, doCheckTxHash, pact5, skipTxTimingValidation)
 import Chainweb.Version.Stoa (stoa)
 
 import Test.Tasty
@@ -62,17 +65,33 @@ tests = testGroup "Stoa: the retired payload guards are constant"
             let ctx = ctxAt stoa cid h
             assertEqual (show (cid, h) <> ": parent fork number") (ForkNumber 0) (ctxParentForkNumber ctx)
             assertEqual (name <> " " <> show (cid, h)) value (guardCtx g ctx)
+
+    , testCase "each fork is at genesis on every chain" $
+        forM_ retiredForks $ \f -> forM_ stoaChains $ \cid ->
+            assertEqual (show (f, cid)) ForkAtGenesis (forkHeight f stoa cid)
     ]
 
--- | Each guard, with the value it has on stoa.
+-- | Each retired guard, restated from its fork, with the value it had on
+-- stoa.
 guards :: [(String, ChainwebVersion -> ChainId -> BlockHeight -> Bool, Bool)]
 guards =
-    [ ("skipTxTimingValidation", skipTxTimingValidation, False)
-    , ("doCheckTxHash", doCheckTxHash, True)
-    , ("chainweb219Pact", chainweb219Pact, True)
-    , ("chainweb224Pact", chainweb224Pact, True)
-    , ("pact5", pact5, True)
+    [ ("skipTxTimingValidation", before SkipTxTimingValidation, False)
+    , ("doCheckTxHash", atOrAfter CheckTxHash, True)
+    , ("chainweb219Pact", atOrAfter Chainweb219Pact, True)
+    , ("chainweb224Pact", atOrAfter Chainweb224Pact, True)
+    , ("pact5", atOrAfter Pact5Fork, True)
     ]
+
+retiredForks :: [Fork]
+retiredForks = [SkipTxTimingValidation, CheckTxHash, Chainweb219Pact, Chainweb224Pact, Pact5Fork]
+
+-- | What @checkFork before f@ and @checkFork atOrAfter f@ were.
+before, atOrAfter :: Fork -> ChainwebVersion -> ChainId -> BlockHeight -> Bool
+before f v cid h = ForkAtBlockHeight h < forkHeight f v cid
+atOrAfter f v cid h = ForkAtBlockHeight h >= forkHeight f v cid
+
+forkHeight :: Fork -> ChainwebVersion -> ChainId -> ForkHeight
+forkHeight f v cid = v ^?! versionForks . at f . _Just . atChain cid
 
 -- | Genesis, the first blocks, both sides of every stoa fork height (the
 -- 'StoaAuditFix' height read from the fork table), the tip when this was

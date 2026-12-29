@@ -85,7 +85,6 @@ import qualified Pact.JSON.Encode as J
 import Pact.Core.Builtin
 import Pact.Core.Capabilities
 import Pact.Core.Compile
-import Pact.Core.DefPacts.Types
 import Pact.Core.Environment hiding (_chainId)
 import Pact.Core.Evaluate
 import Pact.Core.Gas
@@ -408,7 +407,6 @@ applyCmdWithGasEnv gasEnv logger maybeGasLogger db txCtx txIdxInBlock spv initia
           eRedeemGasResult <- redeemGas
             logger db txCtx
             (gasLimit ^. _GasLimit)
-            (_peDefPactId <$> _erExec buyGasResult)
             cmd
           case eRedeemGasResult of
             Left redeemGasError -> do
@@ -432,7 +430,6 @@ applyCmdWithGasEnv gasEnv logger maybeGasLogger db txCtx txIdxInBlock spv initia
           eRedeemGasResult <- redeemGas
             logger db txCtx
             gasUsed
-            (_peDefPactId <$> _erExec buyGasResult)
             cmd
 
           case eRedeemGasResult of
@@ -784,7 +781,7 @@ enrichedMsgBodyForGasPayer dat cmd = case (_pPayload $ _cmdPayload cmd) of
 -- | Build and execute 'coin.buygas' command from miner info and user command
 -- info (see 'TransactionExec.applyCmd' for more information).
 --
--- see: 'pact/coin-contract/coin.pact#fund-tx' and 'pact/coin-contract/coin.pact#buy-gas'
+-- see: 'pact/coin-contract/coin.pact#buy-gas'
 --
 buyGas
   :: (Logger logger)
@@ -807,10 +804,7 @@ buyGas logger origGasEnv db txCtx cmd = do
         ]
   let gasLimit = publicMeta ^. pmGasLimit
   let supply = gasSupplyOf (gasLimit ^. _GasLimit) gasPrice
-  let (buyGasTerm, buyGasData) =
-        if isChainweb224Pact
-        then mkBuyGasTerm sender supply
-        else mkFundTxTerm mid mks sender supply
+  let (buyGasTerm, buyGasData) = mkBuyGasTerm sender supply
       flags = execSiteFlags ExecBuyGas txCtx
 
   runExceptT $ do
@@ -860,23 +854,15 @@ buyGas logger origGasEnv db txCtx cmd = do
     case e of
       Right er' -> do
         case _erExec er' of
-          Nothing
-            | isChainweb224Pact ->
-              return er'
-            | otherwise ->
-              -- should never occur pre-chainweb 2.24:
-              -- would mean coin.fund-tx is not a pact
-              internalError "buyGas: Internal error - empty continuation before 2.24 fork"
-          Just _pe
-            | isChainweb224Pact ->
-              internalError "buyGas: Internal error - continuation found after 2.24 fork"
-            | otherwise ->
-              return er'
+          Nothing ->
+            return er'
+          -- coin.buy-gas is not a defpact
+          Just _pe ->
+            internalError "buyGas: Internal error - continuation found after 2.24 fork"
       Left err -> do
         throwError $ BuyGasPactError err
 
   where
-    isChainweb224Pact = guardCtx chainweb224Pact txCtx
     publicMeta = cmd ^. cmdPayload . pMeta
     sender = publicMeta ^. pmSender
     gasPrice = publicMeta ^. pmGasPrice
@@ -890,8 +876,6 @@ buyGas logger origGasEnv db txCtx cmd = do
     signersWithDebit =
       fmap addDebit signers
 
-    Miner mid mks = _tcMiner txCtx
-
     Hash chash = _cmdHash cmd
     bgHash = Hash (chash <> "-buygas")
 
@@ -902,14 +886,12 @@ redeemGas :: (Logger logger)
   => logger
   -> PactDb CoreBuiltin Info -> TxContext
   -> Gas
-  -> Maybe DefPactId
   -> Command (Payload PublicMeta ParsedCode)
   -> IO (Either Pact5RedeemGasError EvalResult)
-redeemGas logger db txCtx gasUsed maybeFundTxPactId cmd
-    | isChainweb224Pact, Nothing <- maybeFundTxPactId = do
+redeemGas logger db txCtx gasUsed cmd = do
       logFunctionText logger L.Debug $
-        "redeeming gas (post-2.24) for " <> sshow (_cmdHash cmd)
-      -- if we're past chainweb 2.24, we don't use defpacts for gas; see 'pact/coin-contract/coin.pact#redeem-gas'
+        "redeeming gas for " <> sshow (_cmdHash cmd)
+      -- gas is redeemed by coin.redeem-gas, not by a defpact; see 'pact/coin-contract/coin.pact#redeem-gas'
       let (redeemGasTerm, redeemGasData) = mkRedeemGasTerm mid mks sender gasTotal gasFee
           flags = execSiteFlags ExecRedeemGas txCtx
       -- todo: gas logs
@@ -932,43 +914,10 @@ redeemGas logger db txCtx gasUsed maybeFundTxPactId cmd
           Right evalResult -> do
             pure $ Right evalResult
 
-    | not isChainweb224Pact, Just fundTxPactId <- maybeFundTxPactId = do
-      freeGasEnv <- mkFreeGasEnv GasLogsDisabled
-      logFunctionText logger L.Debug $
-        "redeeming gas (pre-2.24) for " <> sshow (_cmdHash cmd)
-      -- before chainweb 2.24, we use defpacts for gas; see: 'pact/coin-contract/coin.pact#fund-tx'
-      let redeemGasData = PObject $ Map.singleton "fee" (PDecimal $ _pact5GasSupply gasFee)
-          flags = execSiteFlags ExecRedeemGas txCtx
-
-      evalContinuation Transactional
-        db noSPVSupport freeGasEnv flags SimpleNamespacePolicy
-        (ctxToPublicData publicMeta txCtx)
-        MsgData
-          { mdData = redeemGasData
-          , mdHash = rgHash
-          , mdSigners = signers
-          , mdVerifiers = []
-          }
-        (emptyCapState & csSlots .~ [CapSlot (coinCap "GAS" []) []])
-        Cont
-        { _cPactId = fundTxPactId
-        , _cStep = 1
-        , _cRollback = False
-        , _cProof = Nothing
-        } >>= \case
-          Left err -> do
-            pure $ Left (RedeemGasPactError err)
-          Right evalResult -> do
-            return $ Right evalResult
-
-    | otherwise =
-      internalError "redeemGas: Internal error - defpact ID does not match chainweb224Pact flag"
-
   where
     Hash chash = _cmdHash cmd
     rgHash = Hash (chash <> "-redeemgas")
     Miner mid mks = _tcMiner txCtx
-    isChainweb224Pact = guardCtx chainweb224Pact txCtx
     publicMeta = cmd ^. cmdPayload . pMeta
     signers = cmd ^. cmdPayload . pSigners
     sender = publicMeta ^. pmSender
