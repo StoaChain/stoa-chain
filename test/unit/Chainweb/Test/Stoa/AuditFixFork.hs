@@ -24,7 +24,10 @@
 --      and nothing else about a site's flags changes at the boundary.
 --
 --   4. Every test version has 'StoaAuditFix' at 'ForkNever', so the test
---      suite runs the pre-fork behaviour everywhere.
+--      suite runs the pre-fork behaviour everywhere -- except the one
+--      transition version ('auditFixTransitionCpmTestVersion'), exempted by
+--      name, which puts the fork at block height 20 so that tests can mine
+--      across it.
 --
 module Chainweb.Test.Stoa.AuditFixFork
 ( tests
@@ -36,6 +39,7 @@ import Data.Foldable (toList)
 import Data.HashSet qualified as HS
 import Data.Set (Set)
 import Data.Set qualified as Set
+import Data.Text qualified as T
 
 import Chainweb.BlockHeader (ParentHeader(..), genesisBlockHeader)
 import Chainweb.BlockHeader.Internal (blockHeight)
@@ -208,20 +212,57 @@ testVersionSample =
         , pact5SlowCpmTestVersion
         , instantCpmTransitionTestVersion
         , pact53TransitionCpmTestVersion
+        , auditFixTransitionCpmTestVersion
         ]
+
+-- | The ONE test version that turns 'StoaAuditFix' on: the transition version
+-- ('auditFixTransitionCpmTestVersion'), whose names start with this prefix.
+-- It is exempted from the ForkNever rule BY NAME, so that any further
+-- exemption has to be written down here.
+transitionVersionPrefix :: T.Text
+transitionVersionPrefix = T.pack "auditfix-transition-CPM-"
+
+isTransitionVersion :: ChainwebVersion -> Bool
+isTransitionVersion v =
+    transitionVersionPrefix `T.isPrefixOf` getChainwebVersionName (_versionName v)
+
+-- | The transition version's activation height.
+transitionHeight :: BlockHeight
+transitionHeight = BlockHeight 20
 
 testVersionTests :: [TestTree]
 testVersionTests =
-    [ testCase "every test version has StoaAuditFix at ForkNever" $
-        forM_ testVersionSample $ \v ->
+    [ testCase "every test version except the transition version has StoaAuditFix at ForkNever" $
+        forM_ (filter (not . isTransitionVersion) testVersionSample) $ \v ->
             assertEqual (show (_versionName v))
                 (Just (AllChains ForkNever))
                 (v ^. versionForks . at StoaAuditFix)
 
-    , testCase "so every site of every test version carries both disable flags" $
-        forM_ testVersionSample $ \v -> forM_ (toList (chainIds v)) $ \cid ->
+    , testCase "so every site of every other test version carries both disable flags" $
+        forM_ (filter (not . isTransitionVersion) testVersionSample) $ \v -> forM_ (toList (chainIds v)) $ \cid ->
             forM_ [BlockHeight 1, BlockHeight 20, BlockHeight 1_000, BlockHeight 10_000_000] $ \h ->
                 forM_ allSites $ \site ->
                     assertBool (show (_versionName v, cid, h, site))
                         (disableFlags `Set.isSubsetOf` execSiteFlags site (ctxAt v cid h))
+
+    , testCase "the name exemption covers exactly the transition version" $
+        assertEqual "exempted versions"
+            [ _versionName (auditFixTransitionCpmTestVersion g) | g <- [singletonChainGraph, petersenChainGraph] ]
+            (_versionName <$> filter isTransitionVersion testVersionSample)
+
+    , testCase "the transition version has StoaAuditFix at block height 20 on every chain" $
+        forM_ (filter isTransitionVersion testVersionSample) $ \v ->
+            assertEqual (show (_versionName v))
+                (Just (AllChains (ForkAtBlockHeight transitionHeight)))
+                (v ^. versionForks . at StoaAuditFix)
+
+    , testCase "the transition version: both disable flags below the height, neither at and after it" $
+        forM_ (filter isTransitionVersion testVersionSample) $ \v -> forM_ (toList (chainIds v)) $ \cid ->
+            forM_ allSites $ \site -> do
+                forM_ [BlockHeight 1, BlockHeight 2, transitionHeight - 1] $ \h ->
+                    assertBool (show (_versionName v, cid, h, site) <> ": below the height")
+                        (disableFlags `Set.isSubsetOf` execSiteFlags site (ctxAt v cid h))
+                forM_ [transitionHeight, transitionHeight + 1, BlockHeight 1_000, BlockHeight 10_000_000] $ \h ->
+                    assertBool (show (_versionName v, cid, h, site) <> ": at or after the height")
+                        (Set.disjoint disableFlags (execSiteFlags site (ctxAt v cid h)))
     ]

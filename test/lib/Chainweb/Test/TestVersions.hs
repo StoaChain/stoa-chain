@@ -18,6 +18,7 @@ module Chainweb.Test.TestVersions
     , instantCpmTestVersion
     , pact5InstantCpmTestVersion
     , yinTransitionCpmTestVersion
+    , auditFixTransitionCpmTestVersion
     , pact5CheckpointerTestVersion
     , pact5SlowCpmTestVersion
     , instantCpmTransitionTestVersion
@@ -155,6 +156,9 @@ testVersions = _versionName <$> concat
     ,   [ yinTransitionCpmTestVersion (knownChainGraph g)
         | g :: KnownGraph <- [minBound..maxBound]
         ]
+    ,   [ auditFixTransitionCpmTestVersion (knownChainGraph g)
+        | g :: KnownGraph <- [minBound..maxBound]
+        ]
     ]
 
 -- | Details common to all test versions thus far.
@@ -290,6 +294,54 @@ yinTransitionCpmTestVersion g = buildTestVersion $ \v -> v
         ( (ForkAtBlockHeight $ BlockHeight 5, Nothing) `Above`
             Bottom (minBound, Just 20)
         )
+
+-- | A Pact-5 CPM version for mining ACROSS 'StoaAuditFix', which sits at BLOCK
+-- HEIGHT 20 on every chain. It is the one test version that turns the fork on
+-- (every other one has it at 'ForkNever'), so that a test can send its setup
+-- transactions below the height, mine across it, and show each fix off before
+-- the height and on from it.
+--
+-- Shaped like stoa wherever a fix in the fork can depend on it:
+--
+-- * 'Chainweb32' at a block height, as on stoa. Its guard compares the
+--   parent's fork NUMBER, and test versions keep fork number 0, so below
+--   height 20 this version runs with stoa's execution flags.
+-- * stoa's verifier plugins, active from genesis.
+-- * no SPV proof-root expiry, as on stoa.
+-- * one flat gas model (stoa's current one), so gas is comparable across the
+--   fork.
+--
+-- 'StoaMinGasPrice', 'SPVBridge' and 'Pact6Fork' are off; every other fork is
+-- at genesis.
+auditFixTransitionCpmTestVersion :: ChainGraph -> ChainwebVersion
+auditFixTransitionCpmTestVersion g = buildTestVersion $ \v -> v
+    & cpmTestVersion g
+    & versionName .~ ChainwebVersionName ("auditfix-transition-CPM-" <> toText g)
+    & versionInitialGasModel .~ AllChains (Bottom (minBound, post32GasModel))
+    & versionForks .~ tabulateHashMap (\case
+        SPVBridge -> AllChains ForkNever
+        StoaMinGasPrice -> AllChains ForkNever
+        Chainweb32 -> AllChains (ForkAtBlockHeight (BlockHeight 2))
+        Pact6Fork -> AllChains ForkNever
+        StoaAuditFix -> AllChains (ForkAtBlockHeight (BlockHeight 20))
+        _ -> AllChains ForkAtGenesis
+        )
+    & versionQuirks .~ noQuirks
+    & versionGenesis .~ VersionGenesis
+        { _genesisBlockPayload = onChains $
+            (unsafeChainId 0, PIN0.payloadBlock) :
+            [(n, PINN.payloadBlock) | n <- HS.toList (unsafeChainId 0 `HS.delete` graphChainIds g)]
+        , _genesisBlockTarget = AllChains maxTarget
+        , _genesisTime = AllChains $ BlockCreationTime epoch
+        }
+    & versionUpgrades .~ AllChains mempty
+    & versionVerifierPluginNames .~ AllChains
+        (Bottom
+            ( minBound
+            , Set.fromList $ map VerifierName ["hyperlane_v3_message", "allow", "signed_list"]
+            )
+        )
+    & versionSpvProofRootValidWindow .~ Bottom (minBound, Nothing)
 
 pact5CheckpointerTestVersion :: ChainGraph -> ChainwebVersion
 pact5CheckpointerTestVersion g1 = buildTestVersion $ \v -> v
