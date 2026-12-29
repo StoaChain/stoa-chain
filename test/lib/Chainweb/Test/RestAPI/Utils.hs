@@ -19,7 +19,6 @@ module Chainweb.Test.RestAPI.Utils
 , local
 , localTestToRetry
 , spv
-, ethSpv
 , sending
 , polling
 , pollingWithDepth
@@ -49,7 +48,6 @@ import Chainweb.Cut.CutHashes (_cutHashes, _bhwhHeight)
 import Chainweb.CutDB.RestAPI.Client
 import Chainweb.Pact.RestAPI.Client
 import Chainweb.Pact.RestAPI.Command
-import Chainweb.Pact.RestAPI.EthSpv
 import Chainweb.Pact.Types
 import Chainweb.Version
 import Chainweb.Test.Utils
@@ -165,30 +163,6 @@ spv v sid cenv r =
       -- send a single spv request and return the result
       --
       runClientM (pactSpvApiClient v sid r) cenv >>= \case
-        Left e -> throwM $ SpvFailure (show e)
-        Right t -> return t
-  where
-    h _ = Handler $ \case
-      SpvFailure _ -> return True
-      _ -> return False
-
--- | Request an Eth SPV proof using exponential retry logic
---
-ethSpv
-    :: ChainwebVersion
-    -> ChainId
-    -> ClientEnv
-    -> EthSpvRequest
-    -> IO EthSpvResponse
-ethSpv v sid cenv r =
-    recovering testRetryPolicy [h] $ \s -> do
-      debug
-        $ "requesting eth-spv proof for " <> show (_ethSpvReqTransactionHash r)
-        <> " [" <> show (view rsIterNumberL s) <> "]"
-
-      -- send a single spv request and return the result
-      --
-      runClientM (ethSpvApiClient v sid r) cenv >>= \case
         Left e -> throwM $ SpvFailure (show e)
         Right t -> return t
   where

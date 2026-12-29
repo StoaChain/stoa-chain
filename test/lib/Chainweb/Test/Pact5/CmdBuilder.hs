@@ -43,7 +43,9 @@ import qualified Data.Text as T
 import Pact.Core.Names (Field(..))
 import Pact.Core.PactValue (pattern PString)
 import qualified Data.Set as Set
-import Chainweb.Pact.RestAPI.Server (validatePact5Command)
+import qualified Chainweb.Pact5.Validations as Pact5
+import Data.Either (isRight)
+import qualified Pact.Core.Pretty as Pact5
 import Pact.Core.Command.Client (ApiKeyPair (..), mkCommandWithDynKeys, PactValue(..))
 import System.Random
 import Control.Monad
@@ -185,6 +187,22 @@ buildCwCmd v cmd = buildTextCmd v cmd >>= \(c :: Command Text) ->
   case validatePact5Command v c of
     Left err -> throwM $ userError $ "buildCwCmd failed: " ++ err
     Right cmd' -> return cmd'
+
+-- | Parse a command and run the pure command checks of
+-- 'Chainweb.Pact5.Validations.assertCommand' on it.
+--
+-- This is a test helper. The @\/send@ endpoint does not call it: submitted
+-- commands are checked by the mempool.
+--
+validatePact5Command :: ChainwebVersion -> Command Text -> Either String Pact5.Transaction
+validatePact5Command _v cmdText = case parsedCmd of
+  Right (commandParsed :: Pact5.Transaction) ->
+    if isRight (Pact5.assertCommand commandParsed)
+    then Right commandParsed
+    else Left "Command failed validation"
+  Left e -> Left $ "Pact parsing error: " ++ Pact5.renderCompactString e
+  where
+    parsedCmd = Pact5.parseCommand cmdText
 
 -- | Build a command without parsing its Pact code. This can be useful for
 -- inserting txs directly into the mempool for testing.

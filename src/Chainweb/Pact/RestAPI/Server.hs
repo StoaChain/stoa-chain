@@ -28,7 +28,6 @@ module Chainweb.Pact.RestAPI.Server
 , spvHandler
 , somePactServer
 , somePactServers
-, validatePact5Command
 ) where
 
 import Control.Applicative
@@ -39,7 +38,6 @@ import Control.Lens hiding ((.=))
 import Control.Monad
 import Control.Monad.Catch hiding (Handler)
 import Control.Monad.Reader
-import Control.Monad.State.Strict
 import Control.Monad.Trans.Except (ExceptT, runExceptT, except)
 
 import Data.Aeson as Aeson
@@ -47,11 +45,12 @@ import Data.Bifunctor (second)
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.ByteString.Lazy.Char8 as BSL8
 import qualified Data.ByteString.Short as SB
-import Data.Either (partitionEithers, isRight)
+import Data.Either (partitionEithers)
 import Data.Foldable
 import Data.Function
 import Data.HashMap.Strict (HashMap)
 import qualified Data.HashMap.Strict as HM
+import qualified Data.HashSet as HS
 import qualified Data.List as L
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NEL
@@ -63,13 +62,6 @@ import Data.Text.Encoding
 import Data.Vector (Vector)
 import qualified Data.Vector as V
 
-import Ethereum.Block
-import Ethereum.Header hiding (blockHash)
-import Ethereum.Misc (bytes)
-import Ethereum.Receipt
-import Ethereum.Receipt.ReceiptProof
-import Ethereum.RLP (putRlpByteString)
-
 import GHC.Generics
 import GHC.Stack
 
@@ -78,8 +70,6 @@ import Numeric.Natural
 import Prelude hiding (init, lookup)
 
 import Servant
-
-import qualified Streaming.Prelude as S
 
 import System.LogLevel
 
@@ -99,7 +89,6 @@ import Chainweb.Mempool.Mempool
     (InsertError(..), InsertType(..), MempoolBackend(..), TransactionHash(..), pact5RequestKeyToTransactionHash)
 import Chainweb.Pact.RestAPI
 import Chainweb.Pact.RestAPI.Command
-import Chainweb.Pact.RestAPI.EthSpv
 import Chainweb.Pact.RestAPI.SPV
 import Chainweb.Pact.Types
 import Chainweb.Pact5.SPV qualified as Pact5SPV
@@ -119,17 +108,10 @@ import Chainweb.WebPactExecutionService
 
 import qualified Pact.JSON.Encode as J
 
--- Pact 4 is only used to hand a request key to the SPV proof functions (see
--- 'spv2Handler'), which still take Pact 4's 'Pact4.RequestKey'.
-import qualified Pact.Types.Command as Pact4 (RequestKey(..))
-import qualified Pact.Types.Hash as Pact4 (Hash(..))
-
 import qualified Pact.Core.ChainData as Pact5 (ChainId(..))
 import qualified Pact.Core.Command.Types as Pact5
-import qualified Pact.Core.Pretty as Pact5
 import qualified Chainweb.Pact5.Transaction as Pact5
 import qualified Chainweb.Pact5.Types as Pact5
-import qualified Chainweb.Pact5.Validations as Pact5
 import Data.Coerce
 import qualified Pact.Core.Command.Server as Pact5
 import qualified Pact.Core.Errors as Pact5
@@ -182,7 +164,6 @@ pactServer
 pactServer d =
     pactApiHandlers
         :<|> pactSpvHandler
-        :<|> ethSpvHandler
         :<|> pactSpv2Handler
   where
     cid = FromSing (SChainId :: Sing c)
@@ -451,7 +432,11 @@ spvHandler l cdb cid (SpvRequest rk (Pact5.ChainId ptid)) = do
         <> sshow e
       Right i -> return i
 
-    tid <- chainIdFromText ptid
+    -- The target must be a chain of this network. Anything else (a number
+    -- outside the chain graph, or no number at all) is the client's error.
+    tid <- case chainIdFromText ptid of
+      Just t | HS.member t (chainIds cdb) -> return t
+      _ -> toErr $ "Invalid target chain: " <> ptid
     p <- liftIO (try $ createTransactionOutputProof cdb tid cid bhe idx) >>= \case
       Left e@SpvExceptionTargetNotReachable{} ->
         toErr $ "SPV target not reachable: " <> _spvExceptionMsg e
@@ -497,23 +482,18 @@ spv2Handler
         -- Also contains the request key of of the cross-chain transfer
         -- tx request.
     -> Handler SomePayloadProof
-spv2Handler l cdb cid r = case _spvSubjectIdType sid of
-    SpvSubjectResult
-        |  _spv2ReqAlgorithm r /= SpvSHA512t_256 ->
-            toErr $ "Algorithm " <> sshow r <> " is not supported with SPV result proofs."
-        | otherwise -> proof createOutputProofDb
-    SpvSubjectEvents
+spv2Handler l cdb cid r = case (_spvSubjectIdType sid, _spv2ReqAlgorithm r) of
+    (SpvSubjectResult, SpvSHA512t_256) -> proof createOutputProofDb
+    (SpvSubjectEvents, SpvSHA512t_256)
         | cid /= _spvSubjectIdChain sid ->
             toErr "Cross chain SPV proofs for are not supported for Pact events"
-        | otherwise -> case _spv2ReqAlgorithm r of
-            SpvSHA512t_256 -> proof createEventsProofDb
-            SpvKeccak_256 -> proof createEventsProofDbKeccak256
+        | otherwise -> proof createEventsProofDb
   where
     proof
         :: forall a
         . MerkleHashAlgorithm a
         => MerkleHashAlgorithmName a
-        => (BlockHeaderDb -> PayloadDb tbl -> Natural -> BlockHash -> Pact4.RequestKey -> IO (PayloadProof a))
+        => (BlockHeaderDb -> PayloadDb tbl -> Natural -> BlockHash -> RequestKey -> IO (PayloadProof a))
         -> Handler SomePayloadProof
     proof f = SomePayloadProof <$> do
         validateRequestKey rk
@@ -527,7 +507,7 @@ spv2Handler l cdb cid r = case _spvSubjectIdType sid of
 
         let confDepth = fromMaybe (diameter (chainGraphAt cdb bhe)) $ _spv2ReqMinimalProofDepth r
 
-        liftIO (tryAllSynchronous $ f bdb pdb confDepth bha (toPact4RequestKey rk)) >>= \case
+        liftIO (tryAllSynchronous $ f bdb pdb confDepth bha rk) >>= \case
             Left e -> toErr $ "SPV proof creation failed:" <> sshow e
             Right q -> return q
 
@@ -537,64 +517,11 @@ spv2Handler l cdb cid r = case _spvSubjectIdType sid of
     pe = _webPactExecutionService $ view CutDB.cutDbPactService cdb
     ph = unRequestKey rk
 
-    -- the SPV proof functions still take Pact 4's request key; same bytes
-    toPact4RequestKey (RequestKey (Hash h)) = Pact4.RequestKey (Pact4.Hash h)
     bdb = fromJuste $ preview (CutDB.cutDbBlockHeaderDb cid) cdb
     pdb = view CutDB.cutDbPayloadDb cdb
 
     logg = logFunctionJson (setComponent "spv-handler" l) Info
       . PactCmdLogSpv
-
-    toErr e = throwError $ err400 { errBody = e }
-
--- -------------------------------------------------------------------------- --
--- Eth SPV Handler
-
-ethSpvHandler
-    :: EthSpvRequest
-    -> Handler EthSpvResponse
-ethSpvHandler req = do
-
-    -- find block with transaction
-    (block, rest) <- case evalState start Nothing of
-        Left () -> toErr $ "the transaction " <> sshow tx <> " is not contained in any of the provided blocks"
-        Right x -> return x
-
-    -- select and order set of receipts in the block
-    --
-    -- How big can blocks be? Should we create an index instead?
-    --
-    rcs <- forM (_rpcBlockTransactions block) $ \t -> do
-        case L.find (\r -> _rpcReceiptTransactionHash r == t) receipts of
-            Nothing -> toErr $ "missing receipt for tx " <> sshow t
-            Just x -> return x
-
-    -- select and order set of extra headers and create proof
-    case rpcReceiptProof (_rpcBlockHeader block) (hdrs block rest) rcs (TransactionIndex 28) of
-        Left e -> toErr $ "failed to create proof: " <> sshow e
-        Right proof -> return $ EthSpvResponse $
-            encodeB64UrlNoPaddingText (putRlpByteString proof)
-
-  where
-    receipts = _ethSpvReqReceipts req
-    blocks = _ethSpvReqBlocks req
-    orderedBlocks = L.sortOn (_hdrNumber . _rpcBlockHeader) blocks
-    tx = _ethSpvReqTransactionHash req
-
-    start = S.each orderedBlocks
-        & S.dropWhile (notElem tx . _rpcBlockTransactions)
-        & S.next
-
-    -- filter sequence consecutive headers
-    hdrs block rest = flip evalState (Just $ _rpcBlockHash block) $ rest
-        & S.filterM (\b -> do
-            c <- get
-            if Just (bytes $ _hdrParentHash $ _rpcBlockHeader b) == (bytes <$> c)
-                then True <$ put (Just $ _rpcBlockHash b)
-                else return False
-        )
-        & S.map _rpcBlockHeader
-        & S.toList_
 
     toErr e = throwError $ err400 { errBody = e }
 
@@ -723,18 +650,6 @@ barf e = maybe (throwError e) return
 toPact5Unparsed :: Command Text -> Either String Pact5.UnparsedTransaction
 toPact5Unparsed c =
     Pact5.unparsedCommand =<< Aeson.eitherDecodeStrict' (J.encodeStrict c)
-
--- TODO: all of the functions in this module can instead grab the current block height from consensus
--- and pass it here to get a better estimate of what behavior is correct.
-validatePact5Command :: ChainwebVersion -> Pact5.Command Text -> Either String Pact5.Transaction
-validatePact5Command _v cmdText = case parsedCmd of
-  Right (commandParsed :: Pact5.Transaction) ->
-    if isRight (Pact5.assertCommand commandParsed)
-    then Right commandParsed
-    else Left "Command failed validation"
-  Left e -> Left $ "Pact parsing error: " ++ Pact5.renderCompactString e
-  where
-    parsedCmd = Pact5.parseCommand cmdText
 
 -- | Validate the length of the request key's underlying hash.
 --

@@ -37,24 +37,27 @@ import Chainweb.Pact.RestAPI.Command (RequestKey)
 -- -------------------------------------------------------------------------- --
 -- SPV Algorithm
 
+-- | The hash function of a payload proof: SHA-512/256, chainweb's own Merkle
+-- hash, the one that the payload hash in a block header is made with.
+--
+-- Up to 3.2.1 a request could also ask for Keccak-256 (Ethereum's hash). That
+-- is gone: the algorithm @"Keccak_256"@ is now refused like any other unknown
+-- algorithm.
+--
 data SpvAlgorithm
     = SpvSHA512t_256
-    | SpvKeccak_256
     deriving (Show, Eq, Ord, Generic)
 
 instance ToJSON SpvAlgorithm where
     toJSON SpvSHA512t_256 = "SHA512t_256"
-    toJSON SpvKeccak_256 = "Keccak_256"
     {-# INLINE toJSON #-}
 
     toEncoding SpvSHA512t_256 = toEncoding @String "SHA512t_256"
-    toEncoding SpvKeccak_256 = toEncoding @String "Keccak_256"
     {-# INLINE toEncoding #-}
 
 instance FromJSON SpvAlgorithm where
     parseJSON = withText "SpvAlgorithm" $ \case
         "SHA512t_256" -> pure SpvSHA512t_256
-        "Keccak_256" -> pure SpvKeccak_256
         t -> fail $ "unrecognized SPV algorithm: " <> T.unpack t
 
 -- -------------------------------------------------------------------------- --

@@ -23,27 +23,29 @@ module Chainweb.Test.SPV.EventProof
 , properties
 , PactEventDecimal(..)
 , PactEventModRef(..)
-, isSupportedModRef
 
 -- * Test Cases
 , testCases
 ) where
 
+import Control.Exception (evaluate)
 import Control.Monad.Catch
-
-import Crypto.Hash.Algorithms
 
 import Data.Aeson
 import Data.Aeson.QQ.Simple
 import Data.Aeson.Types
 import Data.Bifunctor
+import qualified Data.ByteString as B
 import Data.Decimal
 import Data.MerkleLog
 import qualified Data.Text as T
 import qualified Data.Vector as V
 
-import Pact.Types.Info
-import Pact.Types.Runtime hiding (fromText)
+import Pact.Core.Capabilities (PactEvent(..))
+import Pact.Core.Literal (Literal(..))
+import Pact.Core.ModRefs (ModRef(..))
+import Pact.Core.Names (ModuleName(..), renderModuleName)
+import Pact.Core.PactValue (PactValue(..))
 
 import Test.QuickCheck
 import Test.Tasty
@@ -60,6 +62,7 @@ import Chainweb.SPV.OutputProof
 import Chainweb.SPV.PayloadProof
 import Chainweb.Test.Orphans.Internal
 import Chainweb.Utils hiding ((==>))
+import Chainweb.Utils.Serialization (runPutS)
 
 -- -------------------------------------------------------------------------- --
 -- Tests
@@ -85,6 +88,9 @@ properties = testGroup "Properties"
     , testGroup "decimal"
         [ testProperty "supportedDecimal" prop_supportedDecimal
         , testProperty "decimal" prop_decimal
+        ]
+    , testGroup "modref"
+        [ testProperty "modRef_unsupported" prop_modRef_unsupported
         ]
     , proof_properties
     ]
@@ -116,18 +122,26 @@ prop_decimal (PactEventDecimal d)
 -- -------------------------------------------------------------------------- --
 -- Pact Event ModRef
 
+-- | A module reference as the events-proof format stores it: a module name,
+-- without interfaces.
+--
 newtype PactEventModRef = PactEventModRef { _getPactEventModRef :: ModRef }
     deriving (Show, Eq, Ord)
 
 instance Arbitrary PactEventModRef where
     arbitrary = fmap PactEventModRef $ ModRef
         <$> arbitrary
-        <*> pure Nothing
-        <*> pure (Info Nothing)
+        <*> pure mempty
 
-isSupportedModRef :: ModRef -> Bool
-isSupportedModRef (ModRef _ Nothing (Info Nothing)) = True
-isSupportedModRef _ = False
+-- | A module reference cannot be encoded: every Pact 5 module reference
+-- carries its interfaces, which the format cannot store, so the encoding
+-- fails with the name of the module, as it did in 3.2.1.
+--
+prop_modRef_unsupported :: PactEventModRef -> Property
+prop_modRef_unsupported (PactEventModRef r) = ioProperty $ do
+    result <- try $ evaluate $ B.length $ runPutS $ encodeModRef r
+    return $ (result :: Either PactEventEncodingException Int)
+        === Left (UnsupportedModRefWithSpec (renderModuleName (_mrModule r)))
 
 -- -------------------------------------------------------------------------- --
 -- Int256
@@ -167,14 +181,6 @@ proof_properties = testGroup "merkle proof properties"
         , testProperty "fail_eventsProof_run2" $ fail_eventsProof_run2 @ChainwebMerkleHashAlgorithm
         , testProperty "prop_eventsProof_subject" $ prop_eventsProof_subject @ChainwebMerkleHashAlgorithm
         , testProperty "prop_eventsProof_valid" $ prop_eventsProof_valid @ChainwebMerkleHashAlgorithm
-        ]
-    , testGroup "Keccak_256"
-        [ testProperty "prop_merkleProof_run" $ prop_merkleProof_run @Keccak_256
-        , testProperty "prop_eventsProof_run" $ prop_eventsProof_run @Keccak_256
-        , testProperty "prop_eventsProof_run2" $ prop_eventsProof_run2 @Keccak_256
-        , testProperty "fail_eventsProof_run2" $ fail_eventsProof_run2 @Keccak_256
-        , testProperty "prop_eventsProof_subject" $ prop_eventsProof_subject @Keccak_256
-        , testProperty "prop_eventsProof_valid" $ prop_eventsProof_valid @Keccak_256
         ]
     ]
 
@@ -250,33 +256,35 @@ testCases = testGroup "Test Cases"
     [ test0
     ]
 
+-- | A real Stoa events proof, as @\/spv2@ serves it: the events of the genesis
+-- transaction @OFC9J2Hh...@ on chain 0, which the coin contract emitted when
+-- it was set up (GOV|STOA_MASTERS, TRANSFER and UR|TRANSFER). Its root was
+-- checked independently, against the events of every transaction of chain 0's
+-- genesis block.
+--
 test0 :: TestTree
-test0 = testCase "eventProof_0" $ do
-    proof <- fromValue @_ @(PayloadProof Keccak_256) eventProof_0
+test0 = testCase "eventProof_stoa_genesis" $ do
+    proof <- fromValue @_ @(PayloadProof ChainwebMerkleHashAlgorithm) eventProof_0
     (root, events) <- runEventsProof proof
 
     -- Check proof properties
     assertEqual "proof root equals expected value" expectedRoot root
-    assertEqual "proof subject has correct number of events" expectedEventCount
-        $ V.length (_outputEventsEvents events)
     assertEqual "proof subject has correct requestKey" expectedReqKey
         $ _outputEventsRequestKey events
-    assertEqual "event 0 has correct event name" expectedEventName
-        $ _eventName (_outputEventsEvents events V.! 0)
-    assertEqual "event 0 has correct module name" expectedEventModule
-        $ _eventModule (_outputEventsEvents events V.! 0)
-    assertEqual "event 0 has correct module hash" expectedEventModuleHash
-        $ _eventModuleHash (_outputEventsEvents events V.! 0)
-    assertEqual "event 0 has correct number of parameters" expectedParamsCount
-        $ length (_eventParams (_outputEventsEvents events V.! 0))
+    assertEqual "proof subject has the events of the transaction" expectedEvents
+        $ V.toList (_outputEventsEvents events)
   where
-    expectedRoot = fromJuste $ fromText "YjoxLRFXZcxOPRBX3cbDgvYiTriWSzfU4cxvtKDbjek"
-    expectedReqKey = fromJuste $ decode "\"QiX2nIzoq21HoA7Hiq2Rjkx5Nl7jD-l4nUGOjsz8aPA\""
-    expectedEventCount = 4
-    expectedEventName = "TRANSFER"
-    expectedEventModule = ModuleName "kpenny" (Just "kswap")
-    expectedEventModuleHash = fromJuste $ decode "\"2VPgtQUE8OoIVNgNPa_sLVmWXaYac1pZrLwd4t1YwUM\""
-    expectedParamsCount = 3
+    expectedRoot = fromJuste $ fromText "YccR3BQ0IX6YqALmjeJ2pkm5SHWFcIFEK8RpgQHd4wY"
+    expectedReqKey = fromJuste $ decode "\"OFC9J2HhMuLfPiY6HxX3klOSM-7_eU4jJ9yXDkd4x7I\""
+    coin = ModuleName "coin" Nothing
+    coinHash = fromJuste $ decode "\"41jMwFqumQ1fxo5Uh30smWjRwunEb38C8ph_oiYoBlI\""
+    str = PLiteral . LString
+    dec = PLiteral . LDecimal
+    expectedEvents =
+        [ PactEvent "GOV|STOA_MASTERS" [] coin coinHash
+        , PactEvent "TRANSFER" [str "", str "stoa-foundation", dec 16000000] coin coinHash
+        , PactEvent "UR|TRANSFER" [str "", str "stoa-foundation", dec 999999] coin coinHash
+        ]
 
 fromValue :: MonadThrow m => FromJSON a => Value -> m a
 fromValue v = case parseEither parseJSON v of
@@ -286,12 +294,12 @@ fromValue v = case parseEither parseJSON v of
 eventProof_0 :: Value
 eventProof_0 = [aesonQQ|
     {
+      "rootType": "blockEvents",
+      "object": "AAAAAwAAAAAAAAADAObVHfmSWgcqID8HkwWL0eICDUu42B-8fAqwY9h_y_K9AJnLRQ8u40Cj_tj9r7HvsT0i83a6oyHHZMVXvrvV7GgjAeBy3986yIuqDK4vlc_PxT7zz6WkFIeo-588nzSuRw3-",
       "subject": {
-        "input": "ADAgAAAAQiX2nIzoq21HoA7Hiq2Rjkx5Nl7jD-l4nUGOjsz8aPAEAAAACAAAAFRSQU5TRkVSDAAAAGtzd2FwLmtwZW5ueSAAAADZU-C1BQTw6ghU2A09r-wtWZZdphpzWlmsvB3i3VjBQwMAAAAAQAAAADZmNTJjZTBkMWRmYzJmNzNlY2M4ZjE2MmFkODE1ZWZjMmM5NzY2YWI3NmIxYTQ4YzlhNjc4ZDhjZDc5ZGQ0MDIAKwAAAFRvWXViX1ZoeldHdWVEWVVwODBnVmVWTnZiVGdoaDA4dU9kVUJtMDZkcFkCAABAe6XwY4GWCgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAVFJBTlNGRVIJAAAAa3N3YXAueHl6IAAAAP3AV3e1ornnygmVlZcEYY61dPGffrku_zZpklQUCx75AwAAAABAAAAANmY1MmNlMGQxZGZjMmY3M2VjYzhmMTYyYWQ4MTVlZmMyYzk3NjZhYjc2YjFhNDhjOWE2NzhkOGNkNzlkZDQwMgArAAAAVG9ZdWJfVmh6V0d1ZURZVXA4MGdWZVZOdmJUZ2hoMDh1T2RVQm0wNmRwWQKAZ5fVFxAj49sAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAABNSU5UDAAAAGtzd2FwLnRva2VucyAAAAB6vJFqfTyW0fbYYSu1VSkKPDE8a-VkGeN67sH_V9xlJwMAAAAAFgAAAGtzd2FwLmtwZW5ueTprc3dhcC54eXoAQAAAADZmNTJjZTBkMWRmYzJmNzNlY2M4ZjE2MmFkODE1ZWZjMmM5NzY2YWI3NmIxYTQ4YzlhNjc4ZDhjZDc5ZGQ0MDICgOV-ibaj994DAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGAAAAVVBEQVRFDgAAAGtzd2FwLmV4Y2hhbmdlIAAAACvNLqkjDRI58v4xbqbQJN-YFuqwTim7Mq2x9LUm_ZJFAwAAAAAWAAAAa3N3YXAua3Blbm55Omtzd2FwLnh5egJw0jUOpI8jq0lWwksAAAAAAAAAAAAAAAAAAAAAAAAAAAKgAuLs2Q3nkQNZJQYAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        "input": "ADAgAAAAOFC9J2HhMuLfPiY6HxX3klOSM-7_eU4jJ9yXDkd4x7IDAAAAEAAAAEdPVnxTVE9BX01BU1RFUlMEAAAAY29pbiAAAADjWMzAWq6ZDV_GjlSHfSyZaNHC6cRvfwLymH-iJigGUgAAAAAIAAAAVFJBTlNGRVIEAAAAY29pbiAAAADjWMzAWq6ZDV_GjlSHfSyZaNHC6cRvfwLymH-iJigGUgMAAAAAAAAAAAAPAAAAc3RvYS1mb3VuZGF0aW9uAgAAABDazuy8ITwNAAAAAAAAAAAAAAAAAAAAAAAAAAAACwAAAFVSfFRSQU5TRkVSBAAAAGNvaW4gAAAA41jMwFqumQ1fxo5Uh30smWjRwunEb38C8ph_oiYoBlIDAAAAAAAAAAAADwAAAHN0b2EtZm91bmRhdGlvbgIAAJz5ORbuDcLTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
       },
-      "algorithm": "Keccak_256",
-      "object": "AAAAAAAAAAAAAAAA",
-      "rootType": "blockEvents"
+      "algorithm": "SHA512t_256"
     }
 |]
 

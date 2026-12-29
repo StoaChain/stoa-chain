@@ -45,6 +45,7 @@ module Chainweb.SPV.EventProof
 , OutputEvents(..)
 , encodeOutputEvents
 , decodeOutputEvents
+, transactionOutputEvents
 
 -- * Block Outputs Events
 , BlockEventsHash
@@ -60,9 +61,7 @@ module Chainweb.SPV.EventProof
 
 -- * Create Events Proofs
 , createEventsProof
-, createEventsProofKeccak256
 , createEventsProofDb
-, createEventsProofDbKeccak256
 
 -- * Validate Events Proofs
 , runEventsProof
@@ -104,8 +103,6 @@ import Control.Lens (view)
 import Control.Monad
 import Control.Monad.Catch
 
-import Crypto.Hash.Algorithms
-
 import Data.Aeson
 import qualified Data.ByteArray as BA
 import qualified Data.ByteString as B
@@ -124,10 +121,13 @@ import GHC.Generics
 
 import Numeric.Natural
 
-import Pact.Types.Command
-import Pact.Types.PactValue
-import Pact.Types.Pretty
-import Pact.Types.Runtime hiding (fromText)
+import Pact.Core.Capabilities (PactEvent(..))
+import Pact.Core.Hash (Hash(..), ModuleHash(..))
+import Pact.Core.Literal (Literal(..))
+import Pact.Core.ModRefs (ModRef(..))
+import Pact.Core.Names (ModuleName, parseModuleName, renderModuleName)
+import Pact.Core.PactValue (PactValue(..))
+import Pact.Core.StableEncoding (StableEncoding(..))
 
 -- internal modules
 
@@ -136,6 +136,8 @@ import Chainweb.BlockHeader
 import Chainweb.BlockHeaderDB
 import Chainweb.MerkleLogHash
 import Chainweb.MerkleUniverse
+import Chainweb.Pact.RestAPI.Command (RequestKey(..))
+import qualified Chainweb.Pact.RestAPI.Command as Wire (Hash(..))
 import Chainweb.Payload
 import Chainweb.Payload.PayloadStore
 import Chainweb.SPV
@@ -156,7 +158,6 @@ data PactEventEncodingException
     | DecimalOutOfBoundsException !Decimal
     | UnsupportedPactValueException !PactValue
     | UnsupportedModRefWithSpec !T.Text
-    | UnsupportedModRefWithInfo !T.Text
     deriving (Show, Eq, Ord, Generic)
     deriving anyclass (NFData)
 
@@ -266,15 +267,27 @@ int256Hex x@(Int256 i)
 -- -------------------------------------------------------------------------- --
 -- Pact Event Encoding
 
-encodePactEvent :: PactEvent -> Put
+-- | Encode a Pact event: its name, its module, its module hash and its
+-- parameters.
+--
+-- The events are the Pact 5 events of a transaction output, as decoded by
+-- 'transactionOutputEvents'. The bytes are the same as those of 3.2.1, which
+-- decoded the outputs with Pact 4's decoder: for every parameter that this
+-- format supports (a string, an integer or a decimal) Pact 4 and Pact 5 decode
+-- the JSON of a transaction output to the same value, and every other
+-- parameter fails the encoding with both.
+--
+encodePactEvent :: PactEvent PactValue -> Put
 encodePactEvent e = do
-    encodeString $ _eventName e
-    encodeModuleName $ _eventModule e
-    encodeHash $ _mhHash $ _eventModuleHash e
-    encodeArray (_eventParams e) encodeParam
+    encodeString $ _peName e
+    encodeModuleName $ _peModule e
+    encodeHash $ _mhHash $ _peModuleHash e
+    encodeArray (_peArgs e) encodeParam
 
+-- | A module name is encoded as its text, @namespace.name@ or @name@.
+--
 encodeModuleName :: ModuleName -> Put
-encodeModuleName = encodeString . asString
+encodeModuleName = encodeString . renderModuleName
 
 -- | This throws a pure exception of type 'PactEventEncodingException', if the
 -- input bytestring is too long.
@@ -304,10 +317,19 @@ encodeDecimal d = encodeInteger $ case decimalToInteger d of
 encodeHash :: Hash -> Put
 encodeHash = encodeBytes . BS.fromShort . unHash
 
+-- | Module references are not supported in events proofs: this always throws
+-- a pure exception of type 'PactEventEncodingException'.
+--
+-- The format encodes a module reference as its module name alone (see
+-- 'decodeModRef'), which is lossless only for a reference without an
+-- interface specification. Pact 5 records the implemented interfaces of every
+-- module reference, and its JSON encoding in a transaction output always
+-- carries them (a @refSpec@ array, possibly empty). Pact 4 decoded a present
+-- @refSpec@ as a specification, so 3.2.1 rejected every module reference of a
+-- Pact 5 output with the same exception.
+--
 encodeModRef :: ModRef -> Put
-encodeModRef n@(ModRef _ (Just _) _) = throw $ UnsupportedModRefWithSpec (renderCompactText n)
-encodeModRef n@(ModRef _  _ (Info (Just _))) = throw $ UnsupportedModRefWithInfo (renderCompactText n)
-encodeModRef n = encodeString $ renderCompactText n
+encodeModRef n = throw $ UnsupportedModRefWithSpec (renderModuleName (_mrModule n))
 
 -- | This throws a pure exception of type 'PactEventEncodingException', if the
 -- size of the input array is too big.
@@ -337,17 +359,17 @@ expect c = label "expect" $ do
     unless (c == c') $
         fail $ "decodeOutputEvents: failed to decode, expected " <> show c <> " but got " <> show c'
 
-decodePactEvent :: Get PactEvent
+decodePactEvent :: Get (PactEvent PactValue)
 decodePactEvent = label "decodeEvent" $ do
     name <- decodeString
     m <- decodeModuleName
     mh <- ModuleHash <$> decodeHash
     params <- decodeArray decodeParam
     return $ PactEvent
-        { _eventModule = m
-        , _eventName = name
-        , _eventModuleHash = mh
-        , _eventParams = params
+        { _peName = name
+        , _peArgs = params
+        , _peModule = m
+        , _peModuleHash = mh
         }
 
 decodeArray :: Get a -> Get [a]
@@ -389,14 +411,19 @@ decodeParam = label "decodeParam" $ getWord8 >>= \case
 decodeModuleName :: Get ModuleName
 decodeModuleName = label "decodeModuleName" $
     decodeString >>= \t -> case parseModuleName t of
-        Left e -> fail e
-        Right m -> return m
+        Nothing -> fail $ "failed to parse module name: " <> show t
+        Just m -> return m
 
+-- | Decode a module reference, which the format stores as a module name.
+--
+-- The format carries no interfaces, so the result has none. This node never
+-- encodes a module reference (see 'encodeModRef'); the decoder is kept so that
+-- a proof that contains one can still be read.
+--
 decodeModRef :: Get ModRef
 decodeModRef = label "ModRef" $ ModRef
     <$> decodeModuleName
-    <*> pure Nothing
-    <*> pure (Info Nothing)
+    <*> pure mempty
 
 -- -------------------------------------------------------------------------- --
 -- Block Events Hash
@@ -437,26 +464,50 @@ instance MerkleHashAlgorithm a => IsMerkleLogEntry a ChainwebHashTag (BlockEvent
 -- | This type represents all events within the output of a transaction.
 --
 -- Pact events are included in transaction outputs. We provide a separate Merkle
--- tree for events because they are more compact and have and encoding that is
--- easier to parse in Solidity code. The flip side is that the trees are not
--- included in the chainweb block chains and the roots of respective proof must
--- be authenticated by other means.
+-- tree for events because they are more compact and have an encoding that is
+-- easier to parse than the JSON of an output. The flip side is that the trees
+-- are not included in the chainweb block chains and the roots of respective
+-- proof must be authenticated by other means.
 --
 data OutputEvents = OutputEvents
     { _outputEventsRequestKey :: !RequestKey
-    , _outputEventsEvents :: !(V.Vector PactEvent)
+    , _outputEventsEvents :: !(V.Vector (PactEvent PactValue))
     }
     deriving (Show, Eq, Generic)
 
 encodeOutputEvents :: OutputEvents -> Put
 encodeOutputEvents es = do
-    encodeHash $ unRequestKey $ _outputEventsRequestKey es
+    encodeHash $ Hash $ Wire.unHash $ unRequestKey $ _outputEventsRequestKey es
     encodeArray (_outputEventsEvents es) encodePactEvent
 
 decodeOutputEvents :: Get OutputEvents
 decodeOutputEvents = label "OutputEvents" $ OutputEvents
-    <$> (RequestKey <$> decodeHash)
+    <$> (RequestKey . Wire.Hash . unHash <$> decodeHash)
     <*> (V.fromList <$> decodeArray decodePactEvent)
+
+-- | The events of a transaction output, together with its request key.
+--
+-- A transaction output is the JSON encoding of a Pact command result. Only two
+-- of its fields are read here: the request key (@reqKey@) and the events
+-- (@events@, absent when there are none).
+--
+-- The request key is decoded the way the request key of a REST request is
+-- decoded ('RequestKey': unpadded base64url of any length). That is how
+-- Pact 4, whose decoder 3.2.1 used here, decoded it. Pact 5's own decoder only
+-- accepts a 32-byte hash, but the request key of a Stoa coinbase output is 43
+-- bytes long. The events are decoded with Pact 5's decoder.
+--
+transactionOutputEvents :: MonadThrow m => TransactionOutput -> m OutputEvents
+transactionOutputEvents o =
+    _getOutputEventsJson <$> decodeStrictOrThrow (_transactionOutputBytes o)
+
+newtype OutputEventsJson = OutputEventsJson { _getOutputEventsJson :: OutputEvents }
+
+instance FromJSON OutputEventsJson where
+    parseJSON = withObject "CommandResult" $ \o -> fmap OutputEventsJson $ OutputEvents
+        <$> o .: "reqKey"
+        <*> (maybe V.empty (V.fromList . fmap _stableEncoding) <$> o .:? "events")
+    {-# INLINE parseJSON #-}
 
 instance MerkleHashAlgorithm a => IsMerkleLogEntry a ChainwebHashTag OutputEvents where
     type Tag OutputEvents = 'OutputEventsTag
@@ -516,9 +567,7 @@ getBlockEvents
     => PayloadWithOutputs_ a
     -> m (BlockEvents_ b)
 getBlockEvents p = fmap blockEvents $
-    forM (_payloadWithOutputsTransactions p) $ \(_, o) -> do
-        r <- decodeStrictOrThrow @_ @(CommandResult Hash) $ _transactionOutputBytes o
-        return $ OutputEvents (_crReqKey r) (V.fromList (_crEvents r))
+    forM (_payloadWithOutputsTransactions p) $ \(_, o) -> transactionOutputEvents o
 
 -- -------------------------------------------------------------------------- --
 -- Events Proofs
@@ -563,13 +612,6 @@ createEventsProof
         -- ^ RequestKey of the transaction
     -> IO (PayloadProof ChainwebMerkleHashAlgorithm)
 createEventsProof = createEventsProof_
-
-createEventsProofKeccak256
-    :: PayloadWithOutputs
-    -> RequestKey
-        -- ^ RequestKey of the transaction
-    -> IO (PayloadProof Keccak_256)
-createEventsProofKeccak256 = createEventsProof_
 
 -- -------------------------------------------------------------------------- --
 -- Create Events Proof using Payload Db and check header depth
@@ -618,20 +660,6 @@ createEventsProofDb
         -- ^ RequestKey of the transaction
     -> IO (PayloadProof ChainwebMerkleHashAlgorithm)
 createEventsProofDb = createEventsProofDb_
-
-createEventsProofDbKeccak256
-    :: CanReadablePayloadCas tbl
-    => BlockHeaderDb
-    -> PayloadDb tbl
-    -> Natural
-        -- ^ minimum depth of the target header in the block chain. The current
-        -- header of the chain has depth 0.
-    -> BlockHash
-        -- ^ the target header of the proof
-    -> RequestKey
-        -- ^ RequestKey of the transaction
-    -> IO (PayloadProof Keccak_256)
-createEventsProofDbKeccak256 = createEventsProofDb_
 
 -- -------------------------------------------------------------------------- --
 -- Proof Validation

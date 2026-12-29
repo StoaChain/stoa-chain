@@ -17,8 +17,6 @@ module Chainweb.Pact.RestAPI.Client
 , pactSpvApiClient
 , pactSpv2ApiClient_
 , pactSpv2ApiClient
-, ethSpvApiClient_
-, ethSpvApiClient
 , pactListenApiClient_
 , pactListenApiClient
 , pactSendApiClient_
@@ -41,7 +39,6 @@ import Servant.Client
 import Chainweb.ChainId
 import Chainweb.Pact.RestAPI
 import Chainweb.Pact.RestAPI.Command
-import Chainweb.Pact.RestAPI.EthSpv
 import Chainweb.Pact.RestAPI.SPV
 import Chainweb.Pact.Types
 import Chainweb.SPV.PayloadProof
@@ -82,30 +79,7 @@ pactSpvApiClient
     = pactSpvApiClient_ @v @c
 
 -- -------------------------------------------------------------------------- --
--- Pact ETH Spv Transaction Output Proof Client
-
-ethSpvApiClient_
-    :: forall (v :: ChainwebVersionT) (c :: ChainIdT)
-    . KnownChainwebVersionSymbol v
-    => KnownChainIdSymbol c
-    => EthSpvRequest
-    -> ClientM EthSpvResponse
-ethSpvApiClient_ = client (ethSpvApi @v @c)
-
-ethSpvApiClient
-    :: ChainwebVersion
-    -> ChainId
-        -- ^ chain to which the request is submitted. The resuting proof does
-        -- not depend on the chain and can be validated on any chain.
-    -> EthSpvRequest
-    -> ClientM EthSpvResponse
-ethSpvApiClient
-    (FromSingChainwebVersion (SChainwebVersion :: Sing v))
-    (FromSingChainId (SChainId :: Sing c))
-    = ethSpvApiClient_ @v @c
-
--- -------------------------------------------------------------------------- --
--- Pact ETH Spv Transaction Output Proof Client
+-- Pact Spv2 Payload Proof Client
 
 pactSpv2ApiClient_
     :: forall (v :: ChainwebVersionT) (c :: ChainIdT)

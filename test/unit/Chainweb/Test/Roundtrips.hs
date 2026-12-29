@@ -20,8 +20,6 @@ import Chainweb.Pact.RestAPI.SPV
 
 import Control.Monad.Catch
 
-import Crypto.Hash.Algorithms
-
 import Data.Aeson
 import Data.Aeson.Encoding
 import Data.Bifunctor
@@ -31,6 +29,7 @@ import Data.Int
 import qualified Data.Text as T
 
 import qualified Pact.JSON.Encode as J
+import Pact.Core.ModRefs (ModRef(..))
 
 import Test.QuickCheck
 import Test.QuickCheck.Instances ()
@@ -112,8 +111,6 @@ encodeDecodeTests = testGroup "Encode-Decode roundtrips"
         $ prop_encodeDecode decodeMerkleLogHash (encodeMerkleLogHash @ChainwebMerkleHashAlgorithm)
     , testProperty "BlockHash"
         $ prop_encodeDecode decodeBlockHash (encodeBlockHash @ChainwebMerkleHashAlgorithm)
-    , testProperty "BlockHash_ Keccak_256"
-        $ prop_encodeDecode decodeBlockHash (encodeBlockHash @Keccak_256)
     , testProperty "BlockHeight"
         $ prop_encodeDecode decodeBlockHeight encodeBlockHeight
     , testProperty "CutHeight"
@@ -151,17 +148,6 @@ encodeDecodeTests = testGroup "Encode-Decode roundtrips"
             $ prop_encodeDecode decodeBlockEventsHash (encodeBlockEventsHash @ChainwebMerkleHashAlgorithm)
         ]
 
-    , testGroup "Keccak_256"
-        [ testProperty "BlockPayloadHash"
-            $ prop_encodeDecode decodeBlockPayloadHash (encodeBlockPayloadHash @Keccak_256)
-        , testProperty "BlockTransactionsHash"
-            $ prop_encodeDecode decodeBlockTransactionsHash (encodeBlockTransactionsHash @Keccak_256)
-        , testProperty "BlockTransactionsHash"
-            $ prop_encodeDecode decodeBlockTransactionsHash (encodeBlockTransactionsHash @Keccak_256)
-        , testProperty "BlockEventsHash"
-            $ prop_encodeDecode decodeBlockEventsHash (encodeBlockEventsHash @Keccak_256)
-        ]
-
     -- SPV
     , testGroup "SPV"
         [ testProperty "Int256 LE"
@@ -174,9 +160,10 @@ encodeDecodeTests = testGroup "Encode-Decode roundtrips"
             $ prop_encodeDecode decodeString encodeString
         , testProperty "ModuleName"
             $ prop_encodeDecode decodeModuleName encodeModuleName
-        -- FIXME limit to empty spec and info
+        -- the format stores a module reference as its module name; this
+        -- node never encodes one ('encodeModRef' always fails)
         , testProperty "ModRef"
-            $ prop_encodeDecode (PactEventModRef <$> decodeModRef) (encodeModRef . _getPactEventModRef)
+            $ prop_encodeDecode (PactEventModRef <$> decodeModRef) (encodeModuleName . _mrModule . _getPactEventModRef)
         , testProperty "Integer"
             $ prop_encodeDecode decodeInteger encodeInteger
         , testProperty "Decimal"
@@ -255,11 +242,9 @@ jsonTestCases f =
     , testProperty "HashTarget" $ f @HashTarget
     , testProperty "MerkleRootType" $ f @MerkleRootType
     , testProperty "MerkleLogHash" $ f @(MerkleLogHash ChainwebMerkleHashAlgorithm)
-    , testProperty "MerkleLogHash Keccak_256" $ f @(MerkleLogHash Keccak_256)
     , testProperty "PowHash" $ f @PowHash
     , testProperty "PowHashNat" $ f @PowHashNat
     , testProperty "BlockHash" $ f @BlockHash
-    , testProperty "BlockHash_ Keccak_256" $ f @(BlockHash_ Keccak_256)
     , testProperty "BlockHashRecord" $ f @BlockHashRecord
     , testProperty "BlockHeader" $ f @BlockHeader
     , testProperty "HeaderUpdate" $ f @HeaderUpdate
@@ -338,22 +323,6 @@ jsonTestCases f =
             , testProperty "PayloadWithOutputs" $ f @PayloadWithOutputs
             , testProperty "PayloadOutputProof" $ f @(PayloadProof ChainwebMerkleHashAlgorithm)
             , testProperty "BlockEventsHash" $ f @(BlockEventsHash_ ChainwebMerkleHashAlgorithm)
-            ]
-
-        , testGroup "Keccak_256"
-            [ testProperty "BlockPayloadHash" $ f @(BlockPayloadHash_ Keccak_256)
-            , testProperty "BlockTransactionsHash" $ f @(BlockTransactionsHash_ Keccak_256)
-            , testProperty "BlockOutputsHash" $ f @(BlockOutputsHash_ Keccak_256)
-            , testProperty "PayloadData" $ f @(PayloadData_ Keccak_256)
-            , testProperty "BlockTransactions" $ f @(BlockTransactions_ Keccak_256)
-            , testProperty "BlockPayload" $ f @(BlockPayload_ Keccak_256)
-            , testProperty "BlockOutputs" $ f @(BlockOutputs_ Keccak_256)
-            , testProperty "TransactionTree" $ f @(TransactionTree_ Keccak_256)
-            , testProperty "OutputTree" $ f @(OutputTree_ Keccak_256)
-            , testProperty "PayloadData" $ f @(PayloadData_ Keccak_256)
-            , testProperty "PayloadWithOutputs" $ f @(PayloadWithOutputs_ Keccak_256)
-            , testProperty "PayloadOutputProof" $ f @(PayloadProof Keccak_256)
-            , testProperty "BlockEventsHash" $ f @(BlockEventsHash_ Keccak_256)
             ]
         ]
     ]
