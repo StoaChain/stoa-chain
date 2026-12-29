@@ -14,7 +14,9 @@
 -- * Transactions put back into the mempool after a fork, because the block
 --   that contained them left the best chain, go through the mempool's own
 --   checks ('PureCheckedInsert'), and @--disable-tx-reintro@ turns the
---   reintroduction off.
+--   reintroduction off. Either way such a transaction is no longer recorded
+--   as included in a block, so it can be sent again, and with reintroduction
+--   off it is not logged as reintroduced.
 --
 -- * A transaction that fails a mempool check is refused with the reason, also
 --   at log level info, where logging the failure used to throw (and @\/send@
@@ -24,9 +26,16 @@
 --   public key. Block validation does not check that, so this is admission
 --   policy only: a node applies it from the moment it runs, without a fork.
 --
--- * The minimum gas price of the node configuration (@minGasPrice@,
---   @--min-gas-price@) is not misread when it is given as a JSON string
---   (golden file @test/golden/min-gas-price-config-expected.txt@).
+-- * The mempool refuses code without a Pact expression (empty, blank, only
+--   comments) at every height, also below 'StoaAuditFix', from which block
+--   validation refuses it too.
+--
+-- * The gas settings of the node configuration, the minimum gas price
+--   (@minGasPrice@, @--min-gas-price@) and the block gas limit
+--   (@gasLimitOfBlock@, @--block-gas-limit@), are not misread when they are
+--   given as JSON strings (golden files
+--   @test/golden/min-gas-price-config-expected.txt@ and
+--   @test/golden/block-gas-limit-config-expected.txt@).
 --
 -- None of this is consensus: the mempool decides what this node accepts and
 -- puts into its own blocks, never whether a block is valid.
@@ -35,32 +44,38 @@ module Chainweb.Test.Stoa.MempoolAdmission
 ( tests
 ) where
 
-import Chainweb.BlockHeader (genesisBlockHeader)
+import Chainweb.BlockHeader (Nonce(..), ParentHeader(..), genesisBlockHeader)
+import Chainweb.BlockHeaderDB.Internal (unsafeInsertBlockHeaderDb)
+import Chainweb.BlockHeight (BlockHeight(..))
 import Chainweb.Chainweb (validatingMempoolConfig)
 import Chainweb.Chainweb.Configuration
     (ChainwebConfiguration(..), defaultChainwebConfiguration, pChainwebConfiguration)
 import Chainweb.Graph (petersenChainGraph, singletonChainGraph)
 import Chainweb.Logger (GenericLogger, genericLogger)
-import Chainweb.Mempool.Consensus (MempoolConsensus(..))
+import Chainweb.Mempool.Consensus (MempoolConsensus(..), processFork', reintroLogFunction)
 import Chainweb.Mempool.InMem (startInMemoryMempoolTest, withInMemoryMempool)
 import Chainweb.Mempool.InMemTypes (InMemConfig(..))
 import Chainweb.Mempool.Mempool
+import Chainweb.Pact.Service.BlockValidation (pactPreInsertCheck)
 import Chainweb.Pact.Service.PactInProcApi (pactMemPoolAccess)
 import Chainweb.Pact.Types (MemPoolAccess(..))
 import Chainweb.Pact5.Transaction qualified as Pact5
 import Chainweb.Storage.Table.RocksDB (RocksDb)
 import Chainweb.Test.Pact5.CmdBuilder
-import Chainweb.Test.Pact5.RemotePactTest (_FailureResponse, mkFixture, send, textContains)
-import Chainweb.Test.TestVersions (pact5InstantCpmTestVersion)
-import Chainweb.Test.Utils (golden)
+import Chainweb.Test.Pact5.CutFixture qualified as CutFixture
+import Chainweb.Test.Pact5.RemotePactTest (Fixture(..), _FailureResponse, mkFixture, send, textContains)
+import Chainweb.Test.TestVersions (auditFixTransitionCpmTestVersion, pact5InstantCpmTestVersion)
+import Chainweb.Test.Utils (golden, toyChainId, withToyDB)
+import Chainweb.Test.Utils.BlockHeader (testBlockHeader)
 import Chainweb.Time
 import Chainweb.Utils (T2(..), codecEncode, sshow, toText)
 import Chainweb.Version
+import Chainweb.Version.Guards (stoaAuditFix)
 import Chainweb.WebPactExecutionService (PactExecutionService(..), emptyPactExecutionService)
 
 import Control.Concurrent.MVar (newEmptyMVar, newMVar)
 import Control.Exception (evaluate)
-import Control.Lens (set, (&), (?~))
+import Control.Lens (set, (&), (?~), (^?!))
 import Control.Monad (forM_, void)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Resource (runResourceT)
@@ -71,7 +86,9 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short qualified as SB
 import Data.Either (isLeft)
+import Data.HashSet qualified as HS
 import Data.IORef
+import Data.LogMessage (LogFunction)
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
@@ -103,15 +120,25 @@ tests rdb = testGroup "Chainweb.Test.Stoa.MempoolAdmission"
         [ reintroChecksTest
         , uncheckedInsertControl
         , checkedInsertControl
+        , unmarkTest
         , reintroSwitchTest True
         , reintroSwitchTest False
+        , resendTest True
+        , resendTest False
+        , reintroLogTest rdb
         ]
     , infoLevelFailureTest
     , testGroup "a signer whose address is not its public key"
         [ signerAddressCheckTest
         , signerAddressSendTest rdb
         ]
+    , testGroup "code without a Pact expression"
+        [ emptyCodeCheckTest
+        , emptyCodeInsertTest
+        , emptyCodeSendTest rdb
+        ]
     , minGasPriceGolden
+    , blockGasLimitGolden
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -170,8 +197,8 @@ mockTxConfig = TransactionConfig
     mockMeta
 
 -- | One of each: a clean transaction, one recorded as included in a block
--- (as every transaction of a block that left the best chain still is), and
--- one failing each of the mempool's other checks.
+-- (it fails the duplicate check), and one failing each of the mempool's other
+-- checks.
 data MockSet = MockSet
     { _msClean :: !MockTx
     , _msIncluded :: !MockTx
@@ -204,9 +231,18 @@ mockSet mp = do
 -- minimum gas price 0.00001), logging at the node's default level. Its
 -- pre-insert batch check fails the test if it is ever called.
 withPactMempool :: (MempoolBackend Pact5.UnparsedTransaction -> IO a) -> IO a
-withPactMempool f = do
+withPactMempool = withPactMempoolChecking $ \_ ->
+    assertFailure "the pre-insert batch check was called"
+
+-- | 'withPactMempool' with the given pre-insert batch check (the Pact
+-- service's part of it).
+withPactMempoolChecking
+    :: (V.Vector Pact5.UnparsedTransaction -> IO (V.Vector (Maybe InsertError)))
+    -> (MempoolBackend Pact5.UnparsedTransaction -> IO a)
+    -> IO a
+withPactMempoolChecking batchCheck f = do
     pex <- newMVar emptyPactExecutionService
-        { _pactPreInsertCheck = \_ _ -> assertFailure "the pre-insert batch check was called"
+        { _pactPreInsertCheck = \_ txs -> batchCheck txs
         }
     let cfg = validatingMempoolConfig chain0 v 150_000 0.00001 pex
     withInMemoryMempool infoLogger cfg v f
@@ -214,16 +250,16 @@ withPactMempool f = do
 -- -------------------------------------------------------------------------- --
 -- Reintroduction after a fork
 
--- | 'PureCheckedInsert' runs every check of the mempool except the duplicate
--- check, and not the pre-insert batch check (which would call back into the
+-- | 'PureCheckedInsert' runs every check of the mempool, the duplicate check
+-- included, but not the pre-insert batch check (which would call back into the
 -- Pact service that is doing the reintroduction).
 reintroChecksTest :: TestTree
-reintroChecksTest = testCase "PureCheckedInsert: every mempool check except the duplicate check, no batch check" $
+reintroChecksTest = testCase "PureCheckedInsert: every mempool check, no batch check" $
     withMockMempool $ \batchCalls mp -> do
         MockSet clean included failing <- mockSet mp
         mempoolInsert mp PureCheckedInsert (V.fromList (clean : included : failing))
-        isPending mp [clean, included] >>= assertEqual "kept" [True, True]
-        isPending mp failing >>= assertEqual "dropped" (False <$ failing)
+        isPending mp [clean] >>= assertEqual "kept" [True]
+        isPending mp (included : failing) >>= assertEqual "dropped" (False <$ (included : failing))
         readIORef batchCalls >>= assertEqual "batch check calls" 0
 
 -- | Control: the same transactions through 'UncheckedInsert', which is how
@@ -244,6 +280,19 @@ checkedInsertControl = testCase "control: CheckedInsert refuses the included tra
         mempoolInsert mp CheckedInsert (V.fromList [clean, included])
         isPending mp [clean, included] >>= assertEqual "kept" [True, False]
         readIORef batchCalls >>= assertEqual "batch check calls" 1
+
+-- | 'mempoolUnmarkValidated' undoes 'mempoolMarkValidated': a transaction
+-- recorded as included in a block is refused as a duplicate, and admitted once
+-- that record is removed.
+unmarkTest :: TestTree
+unmarkTest = testCase "mempoolUnmarkValidated: a transaction no longer in a block is admitted again" $
+    withMockMempool $ \_ mp -> do
+        MockSet _ included _ <- mockSet mp
+        mempoolInsert mp CheckedInsert (V.singleton included)
+        isPending mp [included] >>= assertEqual "while recorded as included" [False]
+        mempoolUnmarkValidated mp (V.singleton included)
+        mempoolInsert mp CheckedInsert (V.singleton included)
+        isPending mp [included] >>= assertEqual "after mempoolUnmarkValidated" [True]
 
 -- | The fork step of the Pact service's mempool access ('pactMemPoolAccess')
 -- on the node's mempool configuration, with reintroduction on or off
@@ -289,6 +338,76 @@ reintroSwitchTest reintro = testCase name $ withPactMempool $ \mp -> do
     name
         | reintro = "--tx-reintro: the clean transaction is reintroduced, the failing ones are not"
         | otherwise = "--disable-tx-reintro: nothing is reintroduced"
+
+-- | A transaction of a block that left the best chain can be sent again, with
+-- reintroduction on and with it off: the fork step takes it out of the record
+-- of included transactions ('mempoolUnmarkValidated') before anything else.
+-- Before the fork, sending it again is refused, as it is in a block. With
+-- reintroduction on it is also back in the mempool, through every mempool
+-- check, the duplicate check included.
+--
+resendTest :: Bool -> TestTree
+resendTest reintro = testCase name $ do
+    batchCalls <- newIORef (0 :: Int)
+    let countingBatchCheck txs = do
+            modifyIORef' batchCalls (+ 1)
+            pure (Nothing <$ txs)
+    withPactMempoolChecking countingBatchCheck $ \mp -> do
+        orphan <- buildCwCmdNoParse v $ set cbNonce (Just "orphan") (defaultCmd chain0)
+        let sendAgain = do
+                r <- mempoolInsertCheckVerbose mp (V.singleton orphan)
+                pure [ either Left (const (Right ())) e | T2 _ e <- V.toList r ]
+
+        -- its block is on the best chain
+        mempoolMarkValidated mp (V.singleton orphan)
+        sendAgain >>= assertEqual "sent again while its block is on the best chain"
+            [Left InsertErrorDuplicate]
+
+        -- the block leaves the best chain
+        lastParent <- newIORef Nothing
+        let mpc = MempoolConsensus
+                { mpcMempool = mp
+                , mpcLastNewBlockParent = lastParent
+                , mpcProcessFork = \_ _ -> pure (V.singleton orphan, V.empty)
+                , mpcReintroTxs = reintro
+                }
+        mpaProcessFork (pactMemPoolAccess mpc infoLogger) (genesisBlockHeader v chain0)
+        readIORef batchCalls >>= assertEqual "batch checks so far" 0
+        isPending mp [orphan] >>= assertEqual "reintroduced" [reintro]
+        sendAgain >>= assertEqual "sent again after the fork" [Right ()]
+  where
+    name
+        | reintro = "--tx-reintro: a transaction of a block that left the best chain is reintroduced and can be sent again"
+        | otherwise = "--disable-tx-reintro: a transaction of a block that left the best chain can be sent again"
+
+-- | 'processFork'' on a real fork, a genesis block with two children: the
+-- block that left the best chain, with one transaction, and the block that
+-- joined it. It gets the log function that 'processFork' gives it
+-- ('reintroLogFunction'): the reintroduction log line is written with
+-- reintroduction on, and not with it off. The transaction is returned for
+-- reintroduction either way; the caller decides what to do with it.
+--
+reintroLogTest :: RocksDb -> TestTree
+reintroLogTest rdb = testCase "the reintroduction log line: written with --tx-reintro, not with --disable-tx-reintro" $
+    runResourceT $ do
+        (g, db) <- withToyDB rdb toyChainId
+        liftIO $ do
+            let old = testBlockHeader mempty (Nonce 1) (ParentHeader g)
+                new = testBlockHeader mempty (Nonce 2) (ParentHeader g)
+                orphan = chainwebTestHasher "orphaned"
+                txsOf h = pure (if h == old then HS.singleton orphan else HS.empty)
+            unsafeInsertBlockHeaderDb db old
+            unsafeInsertBlockHeaderDb db new
+            forM_ [True, False] $ \reintro -> do
+                logged <- newIORef (0 :: Int)
+                let counting :: LogFunction
+                    counting _ _ = modifyIORef' logged (+ 1)
+                (reintroduced, _) <- processFork' (reintroLogFunction reintro counting)
+                    db new (Just old) txsOf (const True)
+                assertEqual "returned for reintroduction" [orphan] (V.toList reintroduced)
+                readIORef logged >>= assertEqual
+                    ("log lines with reintroduction " <> if reintro then "on" else "off")
+                    (if reintro then 1 else 0)
 
 -- -------------------------------------------------------------------------- --
 -- Check failures at log level info
@@ -421,19 +540,103 @@ signerAddressSendTest rdb = testCase "/send refuses it with 400 and the reason, 
             send fx v chain0 [admitted]
 
 -- -------------------------------------------------------------------------- --
--- The minimum gas price in the node configuration
+-- Code without a Pact expression
 
--- | @minGasPrice@ (configuration file) and @--min-gas-price@ (command line),
--- for a fixed list of JSON inputs, next to the node's plain 'GasPrice' decoder,
--- which reads JSON strings the way Pact 4 did.
+-- | An @exec@ with the given code, paid by sender00.
+codeTx :: ChainwebVersion -> T.Text -> IO (Command T.Text)
+codeTx cv code = buildTextCmd cv
+    $ set cbNonce (Just ("code-" <> code))
+    $ set cbRPC (mkExec' code)
+    $ defaultCmd chain0
+
+-- | The node's pure pre-insert check ('validatingMempoolConfig') refuses code
+-- without a Pact expression, on a version without 'StoaAuditFix', so below the
+-- fork, where block validation still accepts such code. Code with an
+-- expression passes, and so does code that does not parse: the later checks
+-- refuse that with the parse error.
+emptyCodeCheckTest :: TestTree
+emptyCodeCheckTest = testCase "the node's pre-insert check refuses code without a Pact expression, below the fork" $ do
+    assertBool "the version never reaches StoaAuditFix" (not (stoaAuditFix v chain0 (BlockHeight 10_000_000)))
+    pex <- newEmptyMVar
+    let check = _inmemPreInsertPureChecks (validatingMempoolConfig chain0 v 150_000 0.00001 pex)
+        verdict code = do
+            tx <- codeTx v code
+                >>= either (assertFailure . ("unparsedCommand: " <>)) pure . Pact5.unparsedCommand
+            pure (either Just (const Nothing) (check tx))
+    forM_ emptyCodes $ \code ->
+        verdict code >>= assertEqual (show code) (Just InsertErrorEmptyCode)
+    forM_ otherCodes $ \code ->
+        verdict code >>= assertEqual (show code) Nothing
+  where
+    emptyCodes = ["", "   ", ";; a comment and nothing else", "\n\t ;; one\n ; two\n"]
+    otherCodes = ["1", ";; a comment\n(+ 1 2)", "  \"; not a comment\"", "(+ 1"]
+
+-- | Gossip ('CheckedInsert', how the transactions of a peer come in) and the
+-- reintroduction after a fork ('PureCheckedInsert') refuse code without a
+-- Pact expression too, below the fork: both run the node's pre-insert check.
+-- Code with an expression, otherwise the same, is admitted both ways.
+emptyCodeInsertTest :: TestTree
+emptyCodeInsertTest = testCase "gossip and reintroduction refuse code without a Pact expression too, below the fork" $
+    withPactMempoolChecking (\txs -> pure (Nothing <$ txs)) $ \mp ->
+        forM_ [CheckedInsert, PureCheckedInsert] $ \how -> do
+            let build nonce code = buildCwCmdNoParse v
+                    $ set cbNonce (Just (sshow how <> "-" <> nonce))
+                    $ set cbRPC (mkExec' code)
+                    $ defaultCmd chain0
+            noCode <- build "empty" ""
+            commentOnly <- build "comment" ";; a comment and nothing else"
+            withExpression <- build "expression" "1"
+            mempoolInsert mp how (V.fromList [noCode, commentOnly, withExpression])
+            isPending mp [noCode, commentOnly, withExpression]
+                >>= assertEqual (show how) [False, False, True]
+
+-- | @/send@ below the 'StoaAuditFix' height, on the version that reaches it
+-- at 20: code without a Pact expression is refused with 400 and the reason,
+-- although block validation still accepts it there, as the Pact service's own
+-- admission check (the fork's rule) shows.
+emptyCodeSendTest :: RocksDb -> TestTree
+emptyCodeSendTest rdb = testCase "/send refuses code without a Pact expression below the fork height, with 400 and the reason" $
+    runResourceT $ do
+        fx <- mkFixture vt rdb
+        liftIO $ do
+            cmd <- codeTx vt ";; nothing but a comment"
+            tx <- either (assertFailure . ("unparsedCommand: " <>)) pure (Pact5.unparsedCommand cmd)
+            let pactQueue = _cutFixture fx ^?! CutFixture.fixturePactQueues . atChain chain0
+            pactPreInsertCheck (V.singleton tx) pactQueue
+                >>= assertEqual "the fork's rule, below the height" [Nothing] . V.toList
+            send fx vt chain0 [cmd]
+                & P.throws ? P.match _FailureResponse ? P.checkAll
+                    [ P.fun responseStatusCode ? P.equals badRequest400
+                    , P.fun responseBody ? textContains "failed with: Transaction code is empty"
+                    ]
+  where
+    vt = auditFixTransitionCpmTestVersion petersenChainGraph
+
+-- -------------------------------------------------------------------------- --
+-- The gas settings in the node configuration
+
+-- | A gas setting of the node configuration for a fixed list of JSON inputs:
+-- what the configuration file and the command line give for each, next to the
+-- node's plain decoder for the setting's type, which reads JSON strings the way
+-- Pact 4 did.
 --
 -- They differ exactly on the strings that Pact 4 misreads: one that is exactly
--- a JSON number is read as that number, and one that is not, but starts with
--- one, is rejected.
+-- a JSON number the setting can take is read as that number, and one that is
+-- not, but starts with a number, is rejected.
 --
-minGasPriceGolden :: TestTree
-minGasPriceGolden = golden "min-gas-price-config"
-    $ pure $ BL.fromStrict $ T.encodeUtf8 $ T.unlines $ concatMap render minGasPriceInputs
+configGolden
+    :: forall a. (Aeson.FromJSON a, Show a, J.Encode a)
+    => String
+        -- ^ the name of the golden file
+    -> Aeson.Key
+        -- ^ the key in the configuration file
+    -> String
+        -- ^ the command line option
+    -> (ChainwebConfiguration -> a)
+    -> [T.Text]
+    -> TestTree
+configGolden goldenName configKey cliOption getter inputs = golden goldenName
+    $ pure $ BL.fromStrict $ T.encodeUtf8 $ T.unlines $ concatMap render inputs
   where
     render input =
         [ input
@@ -442,7 +645,7 @@ minGasPriceGolden = golden "min-gas-price-config"
         , "  plain decoder:      " <> outcome (plainDecoder input)
         ]
 
-    outcome :: Either String GasPrice -> T.Text
+    outcome :: Either String a -> T.Text
     outcome (Right p) = "accepted " <> sshow p <> ", printed as "
         <> T.decodeUtf8 (BL.toStrict (Aeson.encode (J.toJsonViaEncode p)))
     outcome (Left e) = "rejected: " <> T.pack e
@@ -453,18 +656,42 @@ minGasPriceGolden = golden "min-gas-price-config"
     configFile input = do
         val <- json input
         f <- Aeson.parseEither (Aeson.parseJSON @(ChainwebConfiguration -> ChainwebConfiguration))
-            (Aeson.object ["minGasPrice" Aeson..= val])
-        pure (_configMinGasPrice (f (defaultChainwebConfiguration v)))
+            (Aeson.object [configKey Aeson..= val])
+        pure (getter (f (defaultChainwebConfiguration v)))
 
     commandLine input =
         case O.execParserPure O.defaultPrefs (O.info pChainwebConfiguration mempty)
-                ["--min-gas-price", T.unpack input] of
-            O.Success f -> Right (_configMinGasPrice (f (defaultChainwebConfiguration v)))
+                [cliOption, T.unpack input] of
+            O.Success f -> Right (getter (f (defaultChainwebConfiguration v)))
             O.Failure failure ->
                 Left (takeWhile (/= '\n') (fst (O.renderFailure failure "chainweb-node")))
             O.CompletionInvoked _ -> Left "completion invoked"
 
-    plainDecoder input = json input >>= Aeson.parseEither (Aeson.parseJSON @GasPrice)
+    plainDecoder input = json input >>= Aeson.parseEither (Aeson.parseJSON @a)
+
+minGasPriceGolden :: TestTree
+minGasPriceGolden = configGolden "min-gas-price-config" "minGasPrice" "--min-gas-price"
+    _configMinGasPrice minGasPriceInputs
+
+blockGasLimitGolden :: TestTree
+blockGasLimitGolden = configGolden "block-gas-limit-config" "gasLimitOfBlock" "--block-gas-limit"
+    _configBlockGasLimit blockGasLimitInputs
+
+blockGasLimitInputs :: [T.Text]
+blockGasLimitInputs =
+    -- JSON numbers
+    [ "2000000", "1600000", "1e6", "1E3", "1.6e6", "2000000.0", "1999999.5", "1.5", "2.5"
+    , "0", "-1", "99999999999999999999999", "1e30"
+    -- JSON strings that are exactly a JSON number
+    , "\"2000000\"", "\"1e6\"", "\"1E3\"", "\"1.6e6\"", "\"2.0e6\"", "\"2000000.0\"", "\"0\""
+    , "\"-5\"", "\"1.5\"", "\"2000000.5\"", "\"1e-3\""
+    -- JSON strings that are not
+    , "\"12abc\"", "\"1.\"", "\"1. 5\"", "\"1.;x\"", "\"5 \"", "\" 5\"", "\"+1\"", "\"0x10\""
+    , "\"abc\"", "\"\""
+    -- Pact integer objects, other JSON values, and no JSON at all
+    , "{\"int\":2000000}", "{\"int\":\"2000000\"}", "{\"int\":2.5}", "{\"decimal\":\"1.5\"}"
+    , "null", "true", "[1]", "abc"
+    ]
 
 minGasPriceInputs :: [T.Text]
 minGasPriceInputs =

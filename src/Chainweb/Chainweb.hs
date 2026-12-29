@@ -109,6 +109,7 @@ import Control.Lens hiding ((.=), (<.>))
 import Control.Monad
 import Control.Monad.Catch (fromException)
 
+import Data.Char (isSpace)
 import Data.Foldable
 import Data.Function (on)
 import qualified Data.HashMap.Strict as HM
@@ -184,6 +185,7 @@ import P2P.Node.PeerDB (PeerDb)
 import P2P.Peer
 
 import qualified Pact.Core.ChainData as P
+import qualified Pact.Core.Command.RPC as PactRPC
 import qualified Pact.Core.Command.Types as P
 
 -- -------------------------------------------------------------------------- --
@@ -310,6 +312,8 @@ validatingMempoolConfig cid v gl gp mv = Mempool.InMemConfig
            | not $ assertNetworkId v ver   -> Left Mempool.InsertErrorMetadataMismatch
            | not $ assertSignerAddresses (P._pSigners pay)
                                            -> Left $ Mempool.InsertErrorInvalidSigs "address does not match pubkey"
+           | hasNoPactExpression (P._pPayload pay)
+                                           -> Left Mempool.InsertErrorEmptyCode
            | otherwise                     -> Right tx
 
     -- | Validation: a signer's address, when present, must equal its public
@@ -319,6 +323,31 @@ validatingMempoolConfig cid v gl gp mv = Mempool.InMemConfig
     --
     assertSignerAddresses :: [P.Signer] -> Bool
     assertSignerAddresses = all (\s -> maybe True (== P._siPubKey s) (P._siAddress s))
+
+    -- | Validation: the code of an @exec@ must hold at least one Pact
+    -- expression. Code that is empty, blank or only comments is refused with
+    -- 'Mempool.InsertErrorEmptyCode', the error that block validation gives
+    -- such code from 'StoaAuditFix' on. Mempool admission policy (submission,
+    -- gossip and the reintroduction of transactions after a fork), at every
+    -- height: a node does not take such a transaction below the fork either,
+    -- where block validation still accepts it.
+    --
+    -- A quick scan finds the candidates, code with nothing but white space and
+    -- @;@ comments, and Pact's parser decides for each, as block validation
+    -- does: no expression at all. Code that does not parse is left to the
+    -- later checks, which refuse it with the parse error.
+    --
+    hasNoPactExpression :: PactRPC.PactRPC T.Text -> Bool
+    hasNoPactExpression = \case
+        PactRPC.Exec (PactRPC.ExecMsg code _) ->
+            onlyBlankOrComments code && either (const False) (null . P._pcExps) (P.parsePact code)
+        PactRPC.Continuation _ -> False
+
+    onlyBlankOrComments :: T.Text -> Bool
+    onlyBlankOrComments t = case T.uncons (T.dropWhile isSpace t) of
+        Nothing -> True
+        Just (';', rest) -> onlyBlankOrComments (T.dropWhile (/= '\n') rest)
+        Just _ -> False
 
     -- | Validation: All checks that should occur before a TX is inserted into
     -- the mempool. A rejection at this stage means that something is

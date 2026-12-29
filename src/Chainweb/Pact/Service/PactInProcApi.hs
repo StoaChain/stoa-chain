@@ -156,6 +156,10 @@ pactProcessFork
 pactProcessFork mpc theLogger bHeader = do
     let forkFunc = (mpcProcessFork mpc) (logFunction theLogger)
     (reintroTxs, validatedTxs) <- forkFunc bHeader
+    -- The transactions of the blocks that left the best chain are in no block
+    -- any more. Whether or not they are reintroduced, forget that they were,
+    -- so that the mempool takes them again when they are sent again.
+    mempoolUnmarkValidated (mpcMempool mpc) reintroTxs
     if mpcReintroTxs mpc
     then do
         logFn theLogger Debug $!
