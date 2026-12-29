@@ -120,7 +120,7 @@ import Chainweb.Mempool.P2pConfig
 import Chainweb.Miner.Config
 import Chainweb.Pact.Gas (ParsedDecimal(..), ParsedInteger(..))
 import Chainweb.Pact.Service.ReadLane.Config
-import Chainweb.Pact.Types (defaultReorgLimit, defaultModuleCacheLimit, defaultPreInsertCheckTimeout)
+import Chainweb.Pact.Types (defaultReorgLimit, defaultPreInsertCheckTimeout)
 import Chainweb.Pact.Types (RewindLimit(..))
 import Chainweb.Payload.RestAPI (PayloadBatchLimit(..), defaultServicePayloadBatchLimit)
 import Chainweb.Utils
@@ -130,7 +130,6 @@ import Chainweb.Version.Stoa
 import Chainweb.Time
 
 import P2P.Node.Configuration
-import Chainweb.Pact.Backend.DbCache (DbCacheLimitBytes)
 
 -- -------------------------------------------------------------------------- --
 -- Throttling Configuration
@@ -424,8 +423,6 @@ data ChainwebConfiguration = ChainwebConfiguration
     , _configSyncPactChains :: !(Maybe [ChainId])
         -- ^ the only chains to be synchronized on startup to the latest cut.
         --   if unset, all chains will be synchronized.
-    , _configModuleCacheLimit :: !DbCacheLimitBytes
-        -- ^ module cache size limit in bytes
     , _configEnableLocalTimeout :: !Bool
     , _configReadLane :: !ReadLaneConfig
         -- ^ the /local read lane: read-only readers that serve /local next to,
@@ -504,7 +501,6 @@ defaultChainwebConfiguration v = ChainwebConfiguration
     , _configReadOnlyReplay = False
     , _configSyncPactChains = Nothing
     , _configBackup = defaultBackupConfig
-    , _configModuleCacheLimit = defaultModuleCacheLimit
     , _configEnableLocalTimeout = False
     , _configReadLane = defaultReadLaneConfig
     }
@@ -532,7 +528,6 @@ instance ToJSON ChainwebConfiguration where
         , "readOnlyReplay" .= _configReadOnlyReplay o
         , "syncPactChains" .= _configSyncPactChains o
         , "backup" .= _configBackup o
-        , "moduleCacheLimit" .= _configModuleCacheLimit o
         , "enableLocalTimeout" .= _configEnableLocalTimeout o
         , "readLane" .= _configReadLane o
         ]
@@ -564,7 +559,6 @@ instance FromJSON (ChainwebConfiguration -> ChainwebConfiguration) where
         <*< configReadOnlyReplay ..: "readOnlyReplay" % o
         <*< configSyncPactChains ..: "syncPactChains" % o
         <*< configBackup %.: "backup" % o
-        <*< configModuleCacheLimit ..: "moduleCacheLimit" % o
         <*< configEnableLocalTimeout ..: "enableLocalTimeout" % o
         <*< configReadLane %.: "readLane" % o
 
@@ -620,10 +614,6 @@ pChainwebConfiguration = id
         <> help "The only Pact databases to synchronize. If empty or unset, all chains will be synchronized."
         <> metavar "JSON list of chain ids"
     <*< configBackup %:: pBackupConfig
-    <*< configModuleCacheLimit .:: option auto
-        % long "module-cache-limit"
-        <> help "Maximum size of the per-chain checkpointer module cache in bytes"
-        <> metavar "INT"
     <*< configEnableLocalTimeout .:: option auto
         % long "enable-local-timeout"
         <> help "Enable timeout support on /local endpoints"

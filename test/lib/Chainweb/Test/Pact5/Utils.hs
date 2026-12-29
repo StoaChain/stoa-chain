@@ -157,7 +157,7 @@ mempoolLookupPact5 mp hashes = do
 initCheckpointer :: ChainwebVersion -> ChainId -> SQLiteEnv -> IO (Checkpointer GenericLogger)
 initCheckpointer v cid sql = do
     logLevel <- getTestLogLevel
-    initCheckpointerResources defaultModuleCacheLimit sql DoNotPersistIntraBlockWrites (genericLogger logLevel (testLogFn logLevel)) v cid
+    initCheckpointerResources sql DoNotPersistIntraBlockWrites (genericLogger logLevel (testLogFn logLevel)) v cid
 
 getTestLogLevel :: IO LogLevel
 getTestLogLevel = do

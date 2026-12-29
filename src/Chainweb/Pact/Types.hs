@@ -181,7 +181,6 @@ module Chainweb.Pact.Types
   , defaultReorgLimit
   , testPactServiceConfig
   , testBlockGasLimit
-  , defaultModuleCacheLimit
   , defaultPreInsertCheckTimeout
   , withPactState
   ) where
@@ -229,7 +228,6 @@ import Chainweb.Counter
 import Chainweb.Mempool.Mempool (TransactionHash, BlockFill, MempoolPreBlockCheck, InsertError)
 import Chainweb.Miner.Pact
 import Chainweb.Logger
-import Chainweb.Pact.Backend.DbCache
 import Chainweb.Pact.Backend.Types
 import Chainweb.Pact.Service.ReadLane.Config (ReadLaneConfig, disabledReadLaneConfig)
 
@@ -504,13 +502,6 @@ defaultReorgLimit = RewindLimit 480
 defaultPreInsertCheckTimeout :: Micros
 defaultPreInsertCheckTimeout = 1000000 -- 1 second
 
--- | Default limit for the per chain size of the decoded module cache.
---
--- default limit: 60 MiB per chain
---
-defaultModuleCacheLimit :: DbCacheLimitBytes
-defaultModuleCacheLimit = DbCacheLimitBytes (60 * mebi)
-
 -- | Externally-injected PactService properties.
 --
 data PactServiceConfig = PactServiceConfig
@@ -531,8 +522,6 @@ data PactServiceConfig = PactServiceConfig
     -- ^ the gas limit for new block creation, not for validation
   , _pactLogGas :: !Bool
     -- ^ whether to write transaction gas logs at INFO
-  , _pactModuleCacheLimit :: !DbCacheLimitBytes
-    -- ^ limit of the database module cache in bytes of corresponding row data
   , _pactFullHistoryRequired :: !Bool
     -- ^ Whether or not the node requires that the full Pact history be
     --   available. Compaction can remove history.
@@ -562,7 +551,6 @@ testPactServiceConfig = PactServiceConfig
       , _pactUnlimitedInitialRewind = False
       , _pactNewBlockGasLimit = testBlockGasLimit
       , _pactLogGas = False
-      , _pactModuleCacheLimit = defaultModuleCacheLimit
       , _pactFullHistoryRequired = False
       , _pactEnableLocalTimeout = False
       , _pactPersistIntraBlockWrites = DoNotPersistIntraBlockWrites

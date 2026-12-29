@@ -58,7 +58,7 @@ import Chainweb.Pact.Service.BlockValidation
 import Chainweb.Pact.Service.PactInProcApi
 import Chainweb.Pact.Service.PactQueue
 import Chainweb.Pact.Types
-import Chainweb.Pact.Types (defaultModuleCacheLimit, psBlockDbEnv, BlockInProgress (_blockInProgressTransactions))
+import Chainweb.Pact.Types (psBlockDbEnv, BlockInProgress (_blockInProgressTransactions))
 import Chainweb.Pact.Utils (emptyPayload)
 import Chainweb.Pact5.Transaction
 import Chainweb.Pact5.Transaction qualified as Pact5

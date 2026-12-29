@@ -92,15 +92,14 @@ import qualified Chainweb.Pact.Backend.Utils as PactDb
 withCheckpointerResources
     :: (Logger logger)
     => logger
-    -> DbCacheLimitBytes
     -> SQLiteEnv
     -> IntraBlockPersistence
     -> ChainwebVersion
     -> ChainId
     -> (Checkpointer logger -> IO a)
     -> IO a
-withCheckpointerResources logger dbCacheLimit sqlenv p v cid inner = do
-    cp <- initCheckpointerResources dbCacheLimit sqlenv p logger v cid
+withCheckpointerResources logger sqlenv p v cid inner = do
+    cp <- initCheckpointerResources sqlenv p logger v cid
     withAsync (logModuleCacheStats (cpModuleCacheVar cp)) $ \_ -> inner cp
     where
     logFun = logFunctionText logger
@@ -113,16 +112,15 @@ withCheckpointerResources logger dbCacheLimit sqlenv p v cid inner = do
 
 initCheckpointerResources
     :: (Logger logger)
-    => DbCacheLimitBytes
-    -> SQLiteEnv
+    => SQLiteEnv
     -> IntraBlockPersistence
     -> logger
     -> ChainwebVersion
     -> ChainId
     -> IO (Checkpointer logger)
-initCheckpointerResources dbCacheLimit sql p loggr v cid = do
+initCheckpointerResources sql p loggr v cid = do
     Pact5.initSchema sql
-    moduleCacheVar <- newMVar (emptyDbCache dbCacheLimit)
+    moduleCacheVar <- newMVar emptyDbCache
     return Checkpointer
         { cpLogger = loggr
         , cpCwVersion = v
