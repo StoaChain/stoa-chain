@@ -800,7 +800,8 @@ configTests = do
 -- interleaved, round by round, so that a change of the machine's load affects
 -- both paths alike. Prints the numbers; asserts only that every block
 -- validated. Runs only with CHAINWEB_READLANE_LOAD set; CHAINWEB_READLANE_LOAD_
--- CAPS, _BLOCKS, _FLOODERS, _HEAVY, _RATE and _ROUNDS set its parameters.
+-- CAPS, _BLOCKS, _FLOODERS, _HEAVY, _RATE, _ROUNDS and _READERS set its
+-- parameters.
 loadTest :: RocksDb -> IO ()
 loadTest rdb = lookupEnv "CHAINWEB_READLANE_LOAD" >>= \case
     Nothing -> return ()
@@ -813,14 +814,18 @@ loadTest rdb = lookupEnv "CHAINWEB_READLANE_LOAD" >>= \case
         heavyN <- env "HEAVY" 4000
         rate <- env "RATE" 200
         rounds <- env "ROUNDS" 3
+        -- reader counts of the lane runs, e.g. CHAINWEB_READLANE_LOAD_READERS=1,2
+        readerCounts <- maybe [2] (\s -> read ("[" <> s <> "]")) <$> lookupEnv "CHAINWEB_READLANE_LOAD_READERS"
         caps0 <- getNumCapabilities
         setNumCapabilities caps
         flip finally (setNumCapabilities caps0) $ do
             Text.putStrLn $ T.pack $ printf
                 "\nread lane load test: %d capabilities, %d blocks per run, %d clients, heavy call (enumerate 0 %d), %d interleaved rounds"
                 caps blocks flooders heavyN rounds
-            let lane = (laneConfig 2 64 2_000_000) { _readLanePauseEvery = _readLanePauseEvery defaultReadLaneConfig }
-                modes = [("3.2.1 (/local on the Pact service worker)", disabledReadLaneConfig), ("read lane (2 readers, defaults)", lane)]
+            let lane :: Natural -> ReadLaneConfig
+                lane n = (laneConfig n 64 2_000_000) { _readLanePauseEvery = _readLanePauseEvery defaultReadLaneConfig }
+                modes = ("3.2.1 (/local on the Pact service worker)", disabledReadLaneConfig)
+                    : [ (printf "read lane (%d readers, defaults)" n, lane n) | n <- readerCounts ]
                 loads = [(printf "paced %d/s" rate, Just rate), ("saturating", Nothing)]
             base <- forM [1 .. rounds] $ \_ -> loadRun rdb heavyN disabledReadLaneConfig 0 Nothing blocks
             Text.putStrLn $ T.pack $ summary "no /local" base
