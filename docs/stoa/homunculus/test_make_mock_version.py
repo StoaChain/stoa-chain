@@ -45,6 +45,23 @@ def fork_line(text: str, ctor: str) -> str:
     raise AssertionError(f"no fork line for {ctor}")
 
 
+def height_line(text: str, ctor: str) -> str:
+    """The line that holds ctor's height: the fork line itself, or the
+    top-level binding it names (`ForkAtBlockHeight stoaAuditFixHeight`)."""
+    line = fork_line(text, ctor)
+    m = re.search(r"ForkAtBlockHeight\s+([a-z][A-Za-z0-9_']*)\s*\)$", line)
+    if not m:
+        return line
+    for l in text.split("\n"):
+        if re.match(rf"^{m.group(1)}\s*=", l):
+            return l.strip()
+    raise AssertionError(f"no binding for {m.group(1)}")
+
+
+def code_lines(text: str) -> list[str]:
+    return [l for l in text.split("\n") if not l.lstrip().startswith("--")]
+
+
 def fork_table(text: str) -> dict[str, str]:
     """ctor -> rule, for the explicit entries (comments skipped)."""
     out, inside = {}, False
@@ -74,7 +91,9 @@ def rc_style(text: str, height: str = "880_000") -> str:
 
 def wildcard_style(text: str) -> str:
     """A 3.2.1-shaped table: the at-genesis entries and the newer forks
-    replaced by a `_ -> AllChains ForkAtGenesis` wildcard."""
+    replaced by a `_ -> AllChains ForkAtGenesis` wildcard (and no typed hole
+    left anywhere, as in 3.2.1)."""
+    text = text.replace("BlockHeight _H_AUDIT", "BlockHeight 900_000")
     out, inside, emitted = [], False, False
     for line in text.split("\n"):
         if "_versionForks = tabulateHashMap" in line:
@@ -121,8 +140,9 @@ class MockTransform(unittest.TestCase):
     # --- this tree (3.3.0: exhaustive table, typed-hole height) --------------
 
     def test_tree_has_the_hole(self) -> None:
-        self.assertIn("StoaAuditFix -> AllChains (ForkAtBlockHeight $ BlockHeight _H_AUDIT)",
-                      read(STOA_HS))
+        # since T3 the hole sits in a binding the fork line names
+        # (`stoaAuditFixHeight`, shared with the verifier-set rule)
+        self.assertIn("BlockHeight _H_AUDIT", height_line(read(STOA_HS), "StoaAuditFix"))
 
     def test_hole_without_fork_is_refused(self) -> None:
         p = self.stage(read(STOA_HS))
@@ -140,12 +160,12 @@ class MockTransform(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out = read(p)
         self.assert_mock_identity(out)
-        self.assertEqual(fork_line(out, "StoaAuditFix"),
-                         "StoaAuditFix -> AllChains (ForkAtBlockHeight $ BlockHeight 867_997)")
+        self.assertIn("BlockHeight 867_997", height_line(out, "StoaAuditFix"))
+        self.assertEqual([l for l in code_lines(out) if "_H_AUDIT" in l], [])
         before, after = fork_table(src), fork_table(out)
         self.assertEqual(set(before), set(after))
         for ctor in before:
-            if ctor != "StoaAuditFix":
+            if ctor != "StoaAuditFix" or "BlockHeight" not in before[ctor]:
                 self.assertEqual(before[ctor], after[ctor], ctor)
         self.assertNotIn("_", after)  # still exhaustive: no wildcard appeared
         j = json.loads(rec.read_text())
@@ -153,13 +173,19 @@ class MockTransform(unittest.TestCase):
         self.assertEqual(j["fork_overrides"]["StoaAuditFix"]["from"], "_H_AUDIT")
         self.assertEqual(j["latest_behavior_height"], CLONE + 61)
         self.assertIn("nodeLatestBehaviorHeight will read 867998", r.stdout)
+        if "ForkAtBlockHeight stoaAuditFixHeight" in fork_line(src, "StoaAuditFix"):
+            # the verifier-set rule names the same binding: it moves with the fork
+            self.assertEqual(j["fork_overrides"]["StoaAuditFix"]["binding"], "stoaAuditFixHeight")
+            self.assertTrue(j["fork_overrides"]["StoaAuditFix"]["moves_with_it"])
+            self.assertIn("these uses move with it", r.stdout)
+            self.assertIn("(ForkAtBlockHeight stoaAuditFixHeight, Set.fromList", r.stdout)
 
     def test_absolute_height(self) -> None:
         p = self.stage(read(STOA_HS))
         r = self.run_mmv("--file", str(p), "--fork", "StoaAuditFix=868_100",
                          "--clone-height", str(CLONE))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("BlockHeight 868_100)", fork_line(read(p), "StoaAuditFix"))
+        self.assertIn("BlockHeight 868_100", height_line(read(p), "StoaAuditFix"))
 
     def test_check_does_not_write(self) -> None:
         p = self.stage(read(STOA_HS))
@@ -239,7 +265,7 @@ class MockTransform(unittest.TestCase):
         out = read(p)
         self.assertNotIn("880_000", out)
         self.assertIn("(ForkAtBlockHeight (BlockHeight 868_087), post32GasModel) `Above`", out)
-        self.assertIn("BlockHeight 868_087)", fork_line(out, "StoaAuditFix"))
+        self.assertIn("BlockHeight 868_087", height_line(out, "StoaAuditFix"))
         self.assertIn("2 line(s)", r.stdout)
         # the other gas boundary (516,500) did not move
         self.assertIn("(ForkAtBlockHeight (BlockHeight 516_500), post32GasModel)", out)
@@ -272,6 +298,42 @@ class MockTransform(unittest.TestCase):
                          "--clone-height", str(CLONE))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("-- was BlockHeight 880_000 in the draft", read(p))
+
+    # --- the height in the fork line vs in a named binding --------------------
+
+    def test_direct_hole_shape_still_works(self) -> None:
+        # the pre-T3 shape: the hole written in the fork line itself
+        src = read(STOA_HS).replace("StoaAuditFix -> AllChains (ForkAtBlockHeight stoaAuditFixHeight)",
+                                    "StoaAuditFix -> AllChains (ForkAtBlockHeight $ BlockHeight _H_AUDIT)")
+        self.assertIn("$ BlockHeight _H_AUDIT)", fork_line(src, "StoaAuditFix"))
+        p = self.stage(src)
+        r = self.run_mmv("--file", str(p), "--fork", "StoaAuditFix=+60",
+                         "--clone-height", str(CLONE))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(fork_line(read(p), "StoaAuditFix"),
+                         "StoaAuditFix -> AllChains (ForkAtBlockHeight $ BlockHeight 867_997)")
+        self.assertEqual([l for l in code_lines(read(p)) if "_H_AUDIT" in l], [])
+
+    def test_binding_named_by_two_forks_is_refused(self) -> None:
+        src = read(STOA_HS)
+        if "ForkAtBlockHeight stoaAuditFixHeight" not in fork_line(src, "StoaAuditFix"):
+            self.skipTest("this tree writes the height in the fork line")
+        src = src.replace("StoaMinGasPrice -> AllChains (ForkAtBlockHeight $ BlockHeight 600_000)",
+                          "StoaMinGasPrice -> AllChains (ForkAtBlockHeight stoaAuditFixHeight)")
+        p = self.stage(src)
+        r = self.run_mmv("--file", str(p), "--fork", "StoaAuditFix=+60",
+                         "--clone-height", str(CLONE))
+        self.assert_refused(r, "also named by StoaMinGasPrice")
+
+    def test_binding_that_is_not_a_plain_height_is_refused(self) -> None:
+        src = read(STOA_HS)
+        if "stoaAuditFixHeight = BlockHeight _H_AUDIT" not in src:
+            self.skipTest("this tree has no stoaAuditFixHeight binding")
+        p = self.stage(src.replace("stoaAuditFixHeight = BlockHeight _H_AUDIT",
+                                   "stoaAuditFixHeight = succ (BlockHeight 900_000)"))
+        r = self.run_mmv("--file", str(p), "--fork", "StoaAuditFix=+60",
+                         "--clone-height", str(CLONE))
+        self.assert_refused(r, "is bound to `succ (BlockHeight 900_000)`")
 
     # --- 3.2.1 shape: a `_ ->` wildcard -------------------------------------
 
