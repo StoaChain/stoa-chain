@@ -1149,9 +1149,10 @@ guardDisableStoaRowGasFixFlags txCtx
 
 -- | 'FlagDisableRetiredNatives' at and after 'StoaAuditFix': from the fork
 -- on, the natives StoaChain retires (Kadena's Hyperlane token-bridge
--- natives) no longer resolve, on any evaluation site; absent below it, where
--- they did. Unlike the flags above this one switches no engine fix off: it
--- takes a feature away.
+-- natives, and @poseidon-hash-hack-a-chain@, the duplicate name of
+-- @hash-poseidon@) no longer resolve, on any evaluation site; absent below
+-- it, where they did. Unlike the flags above this one switches no engine
+-- fix off: it takes a feature away.
 guardDisableRetiredNativesFlags :: TxContext -> Set ExecutionFlag
 guardDisableRetiredNativesFlags txCtx
   | guardCtx stoaAuditFix txCtx = Set.singleton FlagDisableRetiredNatives
