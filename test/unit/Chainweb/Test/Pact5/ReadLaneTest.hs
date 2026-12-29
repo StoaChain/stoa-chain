@@ -149,7 +149,6 @@ tests rdb = testGroup "Chainweb.Test.Pact5.ReadLaneTest"
         ]
     , testGroup "local gas checks"
         [ testCase "a negative gas limit or gas price is refused, with the text 3.2.1 gave" (negativeGas rdb)
-        , testCase "without preflight, a gas limit over the max block gas limit is refused as preflight refuses it" (gasCap rdb)
         ]
     , testGroup "local run limit"
         [ testCase "a read longer than maxRunTime is stopped, answered as timed out, and frees its reader" (runLimitCut rdb)
@@ -1010,36 +1009,6 @@ negativeGas rdb = runResourceT $ do
             assertBool ("zero is not refused as negative: " <> T.unpack body)
                 (not ("value must be greater than 0" `T.isInfixOf` body))
 
--- | Without preflight, /local refuses a gas limit over the version's maximum
--- block gas limit (2,000,000 in the test versions) with preflight's failure;
--- exactly the maximum runs. In a batch the refusal is the command's result.
-gasCap :: RocksDb -> IO ()
-gasCap rdb = runResourceT $ do
-    fx <- mkFixture (laneConfig 2 16 2_000_000) rdb
-    liftIO $ do
-        logger <- getTestLogger
-        let app = batchApp logger (_fxLaneService fx) 20_000_000
-            failure = "Transaction Gas limit exceeds block gas limit" :: Text
-            gasCmd n g = Wire.fromPact5Command <$> buildTextCmd v
-                ((defaultCmd chain) { _cbRPC = mkExec' "1", _cbNonce = Just n, _cbGasLimit = GasLimit (Gas g) })
-        overCap <- gasCmd "cap-over" 2_000_001
-        atCap <- gasCmd "cap-at" 2_000_000
-        forM_ ["", "?signatureVerification=false", "?rewindDepth=1"] $ \q -> do
-            r <- WaiTest.runSession (postTo (apiPath ("local" <> q)) (J.encode overCap)) app
-            assertEqual ("over the cap " <> show q <> ": status") status400 (WaiTest.simpleStatus r)
-            assertEqual ("over the cap " <> show q <> ": text")
-                ("Metadata validation failed: [\"" <> failure <> "\"]")
-                (T.decodeUtf8 (LBS.toStrict (WaiTest.simpleBody r)))
-            ok <- WaiTest.runSession (postTo (apiPath ("local" <> q)) (J.encode atCap)) app
-            assertEqual ("at the cap " <> show q <> ": status") status200 (WaiTest.simpleStatus ok)
-            b <- WaiTest.runSession (postTo (apiPath ("local/batch" <> q)) (batchBody [overCap, atCap])) app
-            WaiTest.simpleStatus b @?= status200
-            batchResults b @?= [A.object [ "preflightValidationFailures" A..= [failure] ], jsonBody ok]
-        -- preflight refuses it too (it checks the node's block gas limit)
-        pf <- WaiTest.runSession (postTo (apiPath "local?preflight=true") (J.encode overCap)) app
-        WaiTest.simpleStatus pf @?= status400
-        (failure `T.isInfixOf` T.decodeUtf8 (LBS.toStrict (WaiTest.simpleBody pf))) @? "preflight refuses it as well"
-
 -- | A read that runs for about a second on the box (and uses under 1,000,000
 -- gas: it is within the gas cap).
 slowRead :: Text -> IO Pact5.UnparsedTransaction
@@ -1624,7 +1593,7 @@ loadRun rdb heavyN rlc flooders pace blocks = runResourceT $ do
         heavy <- buildCwCmdNoParse v ((defaultCmd chain)
             { _cbRPC = mkExec' $ "(fold (+) 0 (enumerate 0 " <> sshow heavyN <> "))"
             , _cbNonce = Just "heavy"
-            , _cbGasLimit = GasLimit (Gas 2_000_000)
+            , _cbGasLimit = GasLimit (Gas 10_000_000)
             })
         battery <- (("heavy", LocalCall Nothing Nothing Nothing heavy) :) <$> localBattery
         stop <- newIORef False

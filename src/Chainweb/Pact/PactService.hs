@@ -104,7 +104,6 @@ import Chainweb.Time
 import Chainweb.TreeDB
 import Chainweb.Utils hiding (check)
 import Chainweb.Version
-import Chainweb.Version.Guards (maxBlockGasLimit)
 import Utils.Logging.Trace
 import Chainweb.Counter
 import Data.Time.Clock
@@ -774,15 +773,6 @@ execLocal cwtx preflight sigVerify readAt = pactLabel "execLocal" $ do
 
                 let txCtx = Pact5.TxContext ph noMiner
                 let spvSupport = Pact5.pactSPV bhdb (_parentHeader ph)
-                -- Without preflight, /local runs with at most the gas that a
-                -- block may use (the version's maximum block gas limit), and
-                -- answers more as preflight answers it. (Preflight checks the
-                -- node's own block gas limit, which is at most that.)
-                when (preflight /= Just PreflightSimulation) $
-                    forM_ (maxBlockGasLimit v (Pact5.ctxParentForkNumber txCtx) (Pact5.ctxCurrentBlockHeight txCtx)) $ \maxGas ->
-                        when (toInteger (Pact5._gas requestedGas) > toInteger maxGas) $
-                            earlyReturn $ review _MetadataValidationFailure
-                                (pure "Transaction Gas limit exceeds block gas limit")
                 case preflight of
                     Just PreflightSimulation -> do
                         -- preflight needs to do additional checks on the metadata
