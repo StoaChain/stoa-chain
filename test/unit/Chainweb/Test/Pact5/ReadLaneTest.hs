@@ -144,6 +144,9 @@ tests rdb = testGroup "Chainweb.Test.Pact5.ReadLaneTest"
         , testCase "a batch over its gas budget is answered with 413 and runs nothing" (batchGasBudget rdb)
         , testCase "a saturated lane answers a batch with 429 and Retry-After" (batch429 rdb)
         ]
+    , testGroup "local gas checks"
+        [ testCase "a negative gas limit or gas price is refused, with the text 3.2.1 gave" (negativeGas rdb)
+        ]
     , testCase "load: block latency under a /local flood (set CHAINWEB_READLANE_LOAD=1 to run)" (loadTest rdb)
     ]
 
@@ -910,6 +913,56 @@ batchGasBudget rdb = runResourceT $ do
         body ^? A.key "summedGasLimit" . A._Integer @?= Just 4_000
         body ^? A.key "maxBatchGasLimit" . A._Integer @?= Just 3_000
         admitted >>= (@?= before)
+
+-- | A command with no signers whose meta carries the given gas limit and gas
+-- price, as JSON text, with the hash of its payload.
+rawGasCmd :: Text -> Text -> Text -> Wire.Command Text
+rawGasCmd nonce gasLimit gasPrice =
+    Wire.Command payload [] (Wire.Hash (Pact5.unHash (Pact5.hash (T.encodeUtf8 payload))))
+  where
+    payload = T.concat
+        [ "{\"networkId\":\"", toText (_versionName v), "\""
+        , ",\"payload\":{\"exec\":{\"data\":{},\"code\":\"1\"}}"
+        , ",\"signers\":[]"
+        , ",\"meta\":{\"chainId\":\"", chainIdToText chain, "\",\"sender\":\"sender00\""
+        , ",\"gasLimit\":", gasLimit, ",\"gasPrice\":", gasPrice
+        , ",\"ttl\":600,\"creationTime\":0}"
+        , ",\"nonce\":\"", nonce, "\"}"
+        ]
+
+-- | A negative gas limit or gas price is refused by /local, as Chainweb 3.2.1
+-- refused it, with the same text, in every form Pact 5 reads; in a batch it is
+-- the command's result. Zero is not negative.
+negativeGas :: RocksDb -> IO ()
+negativeGas rdb = runResourceT $ do
+    fx <- mkFixture (laneConfig 2 16 2_000_000) rdb
+    liftIO $ do
+        logger <- getTestLogger
+        let app = batchApp logger (_fxLaneService fx) 20_000_000
+            refusedLimit = "Validation failed: Error in $.meta.gasLimit: value must be greater than 0"
+            refusedPrice = "Validation failed: Error in $.meta.gasPrice: value must be greater than 0"
+            refused =
+                [ ("gas limit -1", rawGasCmd "n1" "-1" "0.00000001", refusedLimit)
+                , ("gas price -1", rawGasCmd "n2" "1000" "-1", refusedPrice)
+                , ("both negative", rawGasCmd "n3" "-1" "-1", refusedLimit)
+                , ("gas limit as string", rawGasCmd "n4" "\"-5\"" "0.00000001", refusedLimit)
+                , ("gas limit as int object", rawGasCmd "n5" "{\"int\":-3}" "0.00000001", refusedLimit)
+                , ("gas price as string", rawGasCmd "n6" "1000" "\"-0.5\"", refusedPrice)
+                , ("tiny negative gas price", rawGasCmd "n7" "1000" "-0.000000000001", refusedPrice)
+                ]
+        forM_ refused $ \(name, c, expected) -> forM_ ["", "?preflight=true", "?signatureVerification=false"] $ \q -> do
+            r <- WaiTest.runSession (postTo (apiPath ("local" <> q)) (J.encode c)) app
+            assertEqual (name <> " " <> show q <> ": status") status400 (WaiTest.simpleStatus r)
+            assertEqual (name <> " " <> show q <> ": text") expected (T.decodeUtf8 (LBS.toStrict (WaiTest.simpleBody r)))
+            b <- WaiTest.runSession (postTo (apiPath ("local/batch" <> q)) (batchBody [c])) app
+            assertEqual (name <> " " <> show q <> ": batch status") status200 (WaiTest.simpleStatus b)
+            assertEqual (name <> " " <> show q <> ": batch result")
+                [A.object [ "preflightValidationFailures" A..= [expected] ]] (batchResults b)
+        forM_ [rawGasCmd "z1" "0" "0.00000001", rawGasCmd "z2" "1000" "0"] $ \c -> do
+            r <- WaiTest.runSession (postTo (apiPath "local") (J.encode c)) app
+            let body = T.decodeUtf8 (LBS.toStrict (WaiTest.simpleBody r))
+            assertBool ("zero is not refused as negative: " <> T.unpack body)
+                (not ("value must be greater than 0" `T.isInfixOf` body))
 
 -- | With the only reader held and no queue, a batch is answered with 429 and
 -- Retry-After; once the reader is free, with 200.

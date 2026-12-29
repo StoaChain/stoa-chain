@@ -44,6 +44,8 @@ import Control.Monad.Reader
 import Control.Monad.Trans.Except (ExceptT, runExceptT, except)
 
 import Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KM
+import qualified Data.Aeson.Types as AT
 import Data.Bifunctor (second)
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.ByteString.Lazy.Char8 as BSL8
@@ -58,6 +60,7 @@ import qualified Data.List as L
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NEL
 import Data.Maybe
+import Data.Scientific (Scientific)
 import Data.Singletons
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -75,6 +78,8 @@ import Prelude hiding (init, lookup)
 import Servant
 
 import System.LogLevel
+
+import Text.Read (readMaybe)
 
 -- internal modules
 
@@ -437,26 +442,64 @@ localHandler logger pact preflight sigVerify rewindDepth cmd = do
 
 -- | What @\/local@ checks before it runs a command: the command must read as a
 -- Pact 5 command, and, without signature verification, its hash must match its
--- payload.
+-- payload; and its gas limit and gas price must not be negative
+-- ('refuseNegativeGas').
 --
 validateLocalCommand
     :: Maybe LocalSignatureVerification
     -> Command Text
     -> Either String Pact5.UnparsedTransaction
-validateLocalCommand sigVerify cmd
-    | Just NoVerify <- sigVerify = do
-        --
-        -- desnote(emily): This workflow is 'Pact.Types.Command.verifyCommand'
-        -- lite - only decode the pact command, no sig checking.
-        -- We at least check the consistency of the payload hash. Further
-        -- down in the 'execLocal' code, 'noSigVerify' triggers a nop on
-        -- checking again if 'preflight' is set.
-        --
-        let payloadBS = encodeUtf8 (_cmdPayload cmd)
+validateLocalCommand sigVerify cmd = do
+    tx <- readCommand
+    tx <$ refuseNegativeGas (_cmdPayload cmd)
+  where
+    readCommand
+      | Just NoVerify <- sigVerify = do
+          --
+          -- desnote(emily): This workflow is 'Pact.Types.Command.verifyCommand'
+          -- lite - only decode the pact command, no sig checking.
+          -- We at least check the consistency of the payload hash. Further
+          -- down in the 'execLocal' code, 'noSigVerify' triggers a nop on
+          -- checking again if 'preflight' is set.
+          --
+          let payloadBS = encodeUtf8 (_cmdPayload cmd)
 
-        void $ Pact5.verifyHash (toPact5Hash (_cmdHash cmd)) payloadBS
-        toPact5Unparsed cmd
-    | otherwise = toPact5Unparsed cmd
+          void $ Pact5.verifyHash (toPact5Hash (_cmdHash cmd)) payloadBS
+          toPact5Unparsed cmd
+      | otherwise = toPact5Unparsed cmd
+
+-- | Chainweb 3.2.1 read a command for @\/local@ with Pact 4, which refused a
+-- negative gas limit or gas price, the gas limit first:
+-- @Error in $.meta.gasLimit: value must be greater than 0@ (or @gasPrice@).
+-- Pact 5 reads both, and turns a negative gas limit into a huge one. This
+-- refuses them again, with the same text, once Pact 5 has read the command.
+-- Each value is taken as Pact 5 takes it: the gas limit as a JSON number
+-- (which Pact 5 rounds), a string with an integer, or @{"int": ...}@; the gas
+-- price as a JSON number or a string with a number. (@\/send@ refuses both
+-- when the mempool checks the command.)
+--
+refuseNegativeGas :: Text -> Either String ()
+refuseNegativeGas payload = case Aeson.decodeStrict' (encodeUtf8 payload) of
+    Just (Object o) -> AT.parseEither (const (void (AT.explicitParseFieldMaybe meta o "meta"))) ()
+    _ -> Right ()
+  where
+    meta (Object m) = do
+        void $ AT.explicitParseFieldMaybe (refuseIf negativeInteger) m "gasLimit"
+        void $ AT.explicitParseFieldMaybe (refuseIf negativeDecimal) m "gasPrice"
+    meta _ = return ()
+
+    refuseIf :: (Value -> Bool) -> Value -> AT.Parser ()
+    refuseIf negative v = when (negative v) $ fail "value must be greater than 0"
+
+    -- a JSON number that Pact 5 rounds below 0
+    negativeInteger (Number n) = n < -0.5
+    negativeInteger (String s) = maybe False (< 0) (readMaybe @Integer (T.unpack s))
+    negativeInteger (Object o) = maybe False negativeInteger (KM.lookup "int" o)
+    negativeInteger _ = False
+
+    negativeDecimal (Number n) = n < 0
+    negativeDecimal (String s) = maybe False (< 0) (readMaybe @Scientific (T.unpack s))
+    negativeDecimal _ = False
 
 -- -------------------------------------------------------------------------- --
 -- Local Batch Handler
