@@ -24,9 +24,12 @@
 --   public key. Block validation does not check that, so this is admission
 --   policy only: a node applies it from the moment it runs, without a fork.
 --
--- * The minimum gas price of the node configuration (@minGasPrice@,
---   @--min-gas-price@) is not misread when it is given as a JSON string
---   (golden file @test/golden/min-gas-price-config-expected.txt@).
+-- * The gas settings of the node configuration, the minimum gas price
+--   (@minGasPrice@, @--min-gas-price@) and the block gas limit
+--   (@gasLimitOfBlock@, @--block-gas-limit@), are not misread when they are
+--   given as JSON strings (golden files
+--   @test/golden/min-gas-price-config-expected.txt@ and
+--   @test/golden/block-gas-limit-config-expected.txt@).
 --
 -- None of this is consensus: the mempool decides what this node accepts and
 -- puts into its own blocks, never whether a block is valid.
@@ -112,6 +115,7 @@ tests rdb = testGroup "Chainweb.Test.Stoa.MempoolAdmission"
         , signerAddressSendTest rdb
         ]
     , minGasPriceGolden
+    , blockGasLimitGolden
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -421,19 +425,30 @@ signerAddressSendTest rdb = testCase "/send refuses it with 400 and the reason, 
             send fx v chain0 [admitted]
 
 -- -------------------------------------------------------------------------- --
--- The minimum gas price in the node configuration
+-- The gas settings in the node configuration
 
--- | @minGasPrice@ (configuration file) and @--min-gas-price@ (command line),
--- for a fixed list of JSON inputs, next to the node's plain 'GasPrice' decoder,
--- which reads JSON strings the way Pact 4 did.
+-- | A gas setting of the node configuration for a fixed list of JSON inputs:
+-- what the configuration file and the command line give for each, next to the
+-- node's plain decoder for the setting's type, which reads JSON strings the way
+-- Pact 4 did.
 --
 -- They differ exactly on the strings that Pact 4 misreads: one that is exactly
--- a JSON number is read as that number, and one that is not, but starts with
--- one, is rejected.
+-- a JSON number the setting can take is read as that number, and one that is
+-- not, but starts with a number, is rejected.
 --
-minGasPriceGolden :: TestTree
-minGasPriceGolden = golden "min-gas-price-config"
-    $ pure $ BL.fromStrict $ T.encodeUtf8 $ T.unlines $ concatMap render minGasPriceInputs
+configGolden
+    :: forall a. (Aeson.FromJSON a, Show a, J.Encode a)
+    => String
+        -- ^ the name of the golden file
+    -> Aeson.Key
+        -- ^ the key in the configuration file
+    -> String
+        -- ^ the command line option
+    -> (ChainwebConfiguration -> a)
+    -> [T.Text]
+    -> TestTree
+configGolden goldenName configKey cliOption getter inputs = golden goldenName
+    $ pure $ BL.fromStrict $ T.encodeUtf8 $ T.unlines $ concatMap render inputs
   where
     render input =
         [ input
@@ -442,7 +457,7 @@ minGasPriceGolden = golden "min-gas-price-config"
         , "  plain decoder:      " <> outcome (plainDecoder input)
         ]
 
-    outcome :: Either String GasPrice -> T.Text
+    outcome :: Either String a -> T.Text
     outcome (Right p) = "accepted " <> sshow p <> ", printed as "
         <> T.decodeUtf8 (BL.toStrict (Aeson.encode (J.toJsonViaEncode p)))
     outcome (Left e) = "rejected: " <> T.pack e
@@ -453,18 +468,42 @@ minGasPriceGolden = golden "min-gas-price-config"
     configFile input = do
         val <- json input
         f <- Aeson.parseEither (Aeson.parseJSON @(ChainwebConfiguration -> ChainwebConfiguration))
-            (Aeson.object ["minGasPrice" Aeson..= val])
-        pure (_configMinGasPrice (f (defaultChainwebConfiguration v)))
+            (Aeson.object [configKey Aeson..= val])
+        pure (getter (f (defaultChainwebConfiguration v)))
 
     commandLine input =
         case O.execParserPure O.defaultPrefs (O.info pChainwebConfiguration mempty)
-                ["--min-gas-price", T.unpack input] of
-            O.Success f -> Right (_configMinGasPrice (f (defaultChainwebConfiguration v)))
+                [cliOption, T.unpack input] of
+            O.Success f -> Right (getter (f (defaultChainwebConfiguration v)))
             O.Failure failure ->
                 Left (takeWhile (/= '\n') (fst (O.renderFailure failure "chainweb-node")))
             O.CompletionInvoked _ -> Left "completion invoked"
 
-    plainDecoder input = json input >>= Aeson.parseEither (Aeson.parseJSON @GasPrice)
+    plainDecoder input = json input >>= Aeson.parseEither (Aeson.parseJSON @a)
+
+minGasPriceGolden :: TestTree
+minGasPriceGolden = configGolden "min-gas-price-config" "minGasPrice" "--min-gas-price"
+    _configMinGasPrice minGasPriceInputs
+
+blockGasLimitGolden :: TestTree
+blockGasLimitGolden = configGolden "block-gas-limit-config" "gasLimitOfBlock" "--block-gas-limit"
+    _configBlockGasLimit blockGasLimitInputs
+
+blockGasLimitInputs :: [T.Text]
+blockGasLimitInputs =
+    -- JSON numbers
+    [ "2000000", "1600000", "1e6", "1E3", "1.6e6", "2000000.0", "1999999.5", "1.5", "2.5"
+    , "0", "-1", "99999999999999999999999", "1e30"
+    -- JSON strings that are exactly a JSON number
+    , "\"2000000\"", "\"1e6\"", "\"1E3\"", "\"1.6e6\"", "\"2.0e6\"", "\"2000000.0\"", "\"0\""
+    , "\"-5\"", "\"1.5\"", "\"2000000.5\"", "\"1e-3\""
+    -- JSON strings that are not
+    , "\"12abc\"", "\"1.\"", "\"1. 5\"", "\"1.;x\"", "\"5 \"", "\" 5\"", "\"+1\"", "\"0x10\""
+    , "\"abc\"", "\"\""
+    -- Pact integer objects, other JSON values, and no JSON at all
+    , "{\"int\":2000000}", "{\"int\":\"2000000\"}", "{\"int\":2.5}", "{\"decimal\":\"1.5\"}"
+    , "null", "true", "[1]", "abc"
+    ]
 
 minGasPriceInputs :: [T.Text]
 minGasPriceInputs =

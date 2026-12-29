@@ -1,0 +1,168 @@
+2000000
+  configuration file: accepted 2000000, printed as 2000000
+  command line:       accepted 2000000, printed as 2000000
+  plain decoder:      accepted 2000000, printed as 2000000
+1600000
+  configuration file: accepted 1600000, printed as 1600000
+  command line:       accepted 1600000, printed as 1600000
+  plain decoder:      accepted 1600000, printed as 1600000
+1e6
+  configuration file: accepted 1000000, printed as 1000000
+  command line:       accepted 1000000, printed as 1000000
+  plain decoder:      accepted 1000000, printed as 1000000
+1E3
+  configuration file: accepted 1000, printed as 1000
+  command line:       accepted 1000, printed as 1000
+  plain decoder:      accepted 1000, printed as 1000
+1.6e6
+  configuration file: accepted 1600000, printed as 1600000
+  command line:       accepted 1600000, printed as 1600000
+  plain decoder:      accepted 1600000, printed as 1600000
+2000000.0
+  configuration file: accepted 2000000, printed as 2000000
+  command line:       accepted 2000000, printed as 2000000
+  plain decoder:      accepted 2000000, printed as 2000000
+1999999.5
+  configuration file: accepted 2000000, printed as 2000000
+  command line:       accepted 2000000, printed as 2000000
+  plain decoder:      accepted 2000000, printed as 2000000
+1.5
+  configuration file: accepted 2, printed as 2
+  command line:       accepted 2, printed as 2
+  plain decoder:      accepted 2, printed as 2
+2.5
+  configuration file: accepted 2, printed as 2
+  command line:       accepted 2, printed as 2
+  plain decoder:      accepted 2, printed as 2
+0
+  configuration file: accepted 0, printed as 0
+  command line:       accepted 0, printed as 0
+  plain decoder:      accepted 0, printed as 0
+-1
+  configuration file: rejected: Error in $: value must be greater than 0
+  command line:       rejected: option --block-gas-limit: Error in $: value must be greater than 0
+  plain decoder:      rejected: Error in $: value must be greater than 0
+99999999999999999999999
+  configuration file: accepted 99999999999999999999999, printed as 99999999999999999999999
+  command line:       accepted 99999999999999999999999, printed as 99999999999999999999999
+  plain decoder:      accepted 99999999999999999999999, printed as 99999999999999999999999
+1e30
+  configuration file: accepted 1000000000000000000000000000000, printed as 1000000000000000000000000000000
+  command line:       accepted 1000000000000000000000000000000, printed as 1000000000000000000000000000000
+  plain decoder:      accepted 1000000000000000000000000000000, printed as 1000000000000000000000000000000
+"2000000"
+  configuration file: accepted 2000000, printed as 2000000
+  command line:       accepted 2000000, printed as 2000000
+  plain decoder:      accepted 2000000, printed as 2000000
+"1e6"
+  configuration file: accepted 1000000, printed as 1000000
+  command line:       accepted 1000000, printed as 1000000
+  plain decoder:      accepted 1, printed as 1
+"1E3"
+  configuration file: accepted 1000, printed as 1000
+  command line:       accepted 1000, printed as 1000
+  plain decoder:      accepted 1, printed as 1
+"1.6e6"
+  configuration file: accepted 1600000, printed as 1600000
+  command line:       accepted 1600000, printed as 1600000
+  plain decoder:      rejected: Error in $: Failure parsing integer string: "1.6e6"
+"2.0e6"
+  configuration file: accepted 2000000, printed as 2000000
+  command line:       accepted 2000000, printed as 2000000
+  plain decoder:      rejected: Error in $: Failure parsing integer string: "2.0e6"
+"2000000.0"
+  configuration file: accepted 2000000, printed as 2000000
+  command line:       accepted 2000000, printed as 2000000
+  plain decoder:      rejected: Error in $: Failure parsing integer string: "2000000.0"
+"0"
+  configuration file: accepted 0, printed as 0
+  command line:       accepted 0, printed as 0
+  plain decoder:      accepted 0, printed as 0
+"-5"
+  configuration file: rejected: Error in $: value must be greater than 0
+  command line:       rejected: option --block-gas-limit: Error in $: value must be greater than 0
+  plain decoder:      rejected: Error in $: value must be greater than 0
+"1.5"
+  configuration file: rejected: Error in $: Failure parsing integer string: "1.5"
+  command line:       rejected: option --block-gas-limit: Error in $: Failure parsing integer string: "1.5"
+  plain decoder:      rejected: Error in $: Failure parsing integer string: "1.5"
+"2000000.5"
+  configuration file: rejected: Error in $: Failure parsing integer string: "2000000.5"
+  command line:       rejected: option --block-gas-limit: Error in $: Failure parsing integer string: "2000000.5"
+  plain decoder:      rejected: Error in $: Failure parsing integer string: "2000000.5"
+"1e-3"
+  configuration file: rejected: Error in $: Failure parsing the block gas limit: "1e-3" is not an integer (give a JSON integer, such as 2000000, or a JSON string that is exactly one)
+  command line:       rejected: option --block-gas-limit: Error in $: Failure parsing the block gas limit: "1e-3" is not an integer (give a JSON integer, such as 2000000, or a JSON string that is exactly one)
+  plain decoder:      accepted 1, printed as 1
+"12abc"
+  configuration file: rejected: Error in $: Failure parsing the block gas limit: "12abc" is not an integer (give a JSON integer, such as 2000000, or a JSON string that is exactly one)
+  command line:       rejected: option --block-gas-limit: Error in $: Failure parsing the block gas limit: "12abc" is not an integer (give a JSON integer, such as 2000000, or a JSON string that is exactly one)
+  plain decoder:      accepted 12, printed as 12
+"1."
+  configuration file: rejected: Error in $: Failure parsing the block gas limit: "1." is not an integer (give a JSON integer, such as 2000000, or a JSON string that is exactly one)
+  command line:       rejected: option --block-gas-limit: Error in $: Failure parsing the block gas limit: "1." is not an integer (give a JSON integer, such as 2000000, or a JSON string that is exactly one)
+  plain decoder:      accepted 1, printed as 1
+"1. 5"
+  configuration file: rejected: Error in $: Failure parsing integer string: "1. 5"
+  command line:       rejected: option --block-gas-limit: Error in $: Failure parsing integer string: "1. 5"
+  plain decoder:      rejected: Error in $: Failure parsing integer string: "1. 5"
+"1.;x"
+  configuration file: rejected: Error in $: Failure parsing the block gas limit: "1.;x" is not an integer (give a JSON integer, such as 2000000, or a JSON string that is exactly one)
+  command line:       rejected: option --block-gas-limit: Error in $: Failure parsing the block gas limit: "1.;x" is not an integer (give a JSON integer, such as 2000000, or a JSON string that is exactly one)
+  plain decoder:      accepted 1, printed as 1
+"5 "
+  configuration file: rejected: Error in $: Failure parsing the block gas limit: "5 " is not an integer (give a JSON integer, such as 2000000, or a JSON string that is exactly one)
+  command line:       rejected: option --block-gas-limit: Error in $: Failure parsing the block gas limit: "5 " is not an integer (give a JSON integer, such as 2000000, or a JSON string that is exactly one)
+  plain decoder:      accepted 5, printed as 5
+" 5"
+  configuration file: rejected: Error in $: Failure parsing integer string: " 5"
+  command line:       rejected: option --block-gas-limit: Error in $: Failure parsing integer string: " 5"
+  plain decoder:      rejected: Error in $: Failure parsing integer string: " 5"
+"+1"
+  configuration file: rejected: Error in $: Failure parsing integer string: "+1"
+  command line:       rejected: option --block-gas-limit: Error in $: Failure parsing integer string: "+1"
+  plain decoder:      rejected: Error in $: Failure parsing integer string: "+1"
+"0x10"
+  configuration file: rejected: Error in $: Failure parsing the block gas limit: "0x10" is not an integer (give a JSON integer, such as 2000000, or a JSON string that is exactly one)
+  command line:       rejected: option --block-gas-limit: Error in $: Failure parsing the block gas limit: "0x10" is not an integer (give a JSON integer, such as 2000000, or a JSON string that is exactly one)
+  plain decoder:      accepted 0, printed as 0
+"abc"
+  configuration file: rejected: Error in $: Failure parsing integer string: "abc"
+  command line:       rejected: option --block-gas-limit: Error in $: Failure parsing integer string: "abc"
+  plain decoder:      rejected: Error in $: Failure parsing integer string: "abc"
+""
+  configuration file: rejected: Error in $: Failure parsing integer string: ""
+  command line:       rejected: option --block-gas-limit: Error in $: Failure parsing integer string: ""
+  plain decoder:      rejected: Error in $: Failure parsing integer string: ""
+{"int":2000000}
+  configuration file: accepted 2000000, printed as 2000000
+  command line:       accepted 2000000, printed as 2000000
+  plain decoder:      accepted 2000000, printed as 2000000
+{"int":"2000000"}
+  configuration file: accepted 2000000, printed as 2000000
+  command line:       accepted 2000000, printed as 2000000
+  plain decoder:      accepted 2000000, printed as 2000000
+{"int":2.5}
+  configuration file: accepted 2, printed as 2
+  command line:       accepted 2, printed as 2
+  plain decoder:      accepted 2, printed as 2
+{"decimal":"1.5"}
+  configuration file: rejected: Error in $: Failure parsing integer PactValue object: Object (fromList [("decimal",String "1.5")])
+  command line:       rejected: option --block-gas-limit: Error in $: Failure parsing integer PactValue object: Object (fromList [("decimal",String "1.5")])
+  plain decoder:      rejected: Error in $: Failure parsing integer PactValue object: Object (fromList [("decimal",String "1.5")])
+null
+  configuration file: rejected: Error in $: Failure parsing integer: Null
+  command line:       rejected: option --block-gas-limit: Error in $: Failure parsing integer: Null
+  plain decoder:      rejected: Error in $: Failure parsing integer: Null
+true
+  configuration file: rejected: Error in $: Failure parsing integer: Bool True
+  command line:       rejected: option --block-gas-limit: Error in $: Failure parsing integer: Bool True
+  plain decoder:      rejected: Error in $: Failure parsing integer: Bool True
+[1]
+  configuration file: rejected: Error in $: Failure parsing integer: Array [Number 1.0]
+  command line:       rejected: option --block-gas-limit: Error in $: Failure parsing integer: Array [Number 1.0]
+  plain decoder:      rejected: Error in $: Failure parsing integer: Array [Number 1.0]
+abc
+  configuration file: rejected: Unexpected "abc", expecting JSON value
+  command line:       rejected: option --block-gas-limit: Unexpected "abc", expecting JSON value
+  plain decoder:      rejected: Unexpected "abc", expecting JSON value

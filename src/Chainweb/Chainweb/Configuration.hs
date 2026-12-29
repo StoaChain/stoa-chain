@@ -88,10 +88,12 @@ import Control.Monad.Writer
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Types as Aeson
 import qualified Data.ByteString.Lazy.Char8 as BL8
+import Data.Decimal (DecimalRaw(..))
 import Data.Foldable
 import qualified Data.HashMap.Strict as HM
 import qualified Data.HashSet as HS
 import Data.Maybe
+import Data.Scientific (Scientific, isInteger, scientific)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 
@@ -115,7 +117,7 @@ import Chainweb.HostAddress
 import qualified Chainweb.Mempool.Mempool as Mempool
 import Chainweb.Mempool.P2pConfig
 import Chainweb.Miner.Config
-import Chainweb.Pact.Gas (ParsedDecimal)
+import Chainweb.Pact.Gas (ParsedDecimal(..), ParsedInteger(..))
 import Chainweb.Pact.Types (defaultReorgLimit, defaultModuleCacheLimit, defaultPreInsertCheckTimeout)
 import Chainweb.Pact.Types (RewindLimit(..))
 import Chainweb.Payload.RestAPI (PayloadBatchLimit(..), defaultServicePayloadBatchLimit)
@@ -513,7 +515,7 @@ instance FromJSON (ChainwebConfiguration -> ChainwebConfiguration) where
         <*< configP2p %.: "p2p" % o
         <*< configThrottling %.: "throttling" % o
         <*< configMempoolP2p %.: "mempoolP2p" % o
-        <*< configBlockGasLimit ..: "gasLimitOfBlock" % o
+        <*< setProperty configBlockGasLimit "gasLimitOfBlock" parseBlockGasLimit o
         <*< configLogGas ..: "logGas" % o
         <*< setProperty configMinGasPrice "minGasPrice" parseMinGasPrice o
         <*< configPactQueueSize ..: "pactQueueSize" % o
@@ -541,13 +543,13 @@ pChainwebConfiguration = id
     <*< configP2p %:: pP2pConfiguration
     <*< configMempoolP2p %::
         pEnableConfig "mempool-p2p" pMempoolP2pConfig
-    <*< configBlockGasLimit .:: jsonOption
+    <*< configBlockGasLimit .:: option (gasSettingReader parseBlockGasLimit)
         % long "block-gas-limit"
         <> help "the sum of all transaction gas fees in a block must not exceed this number"
     <*< configLogGas .:: boolOption_
         % long "log-gas"
         <> help "log gas consumed by Pact commands"
-    <*< configMinGasPrice .:: option minGasPriceReader
+    <*< configMinGasPrice .:: option (gasSettingReader parseMinGasPrice)
         % long "min-gas-price"
         <> help "the gas price of an individual transaction in a block must not be beneath this number"
     <*< configPactQueueSize .:: jsonOption
@@ -589,46 +591,81 @@ pChainwebConfiguration = id
         % long "enable-local-timeout"
         <> help "Enable timeout support on /local endpoints"
 
--- | The minimum gas price, @minGasPrice@ in a configuration file and
--- @--min-gas-price@ on the command line, both JSON.
+-- | The gas settings of the node configuration: the minimum gas price
+-- (@minGasPrice@, @--min-gas-price@) and the block gas limit
+-- (@gasLimitOfBlock@, @--block-gas-limit@). Both are JSON, in a configuration
+-- file and on the command line.
 --
--- The node's 'Mempool.GasPrice' decoder reads a JSON string the way Pact 4
--- read number strings: only a prefix of the string has to be a number, and
--- that number has no exponent. Here that misreads without a word: @"1e-8"@
--- would be a minimum gas price of 1. So a JSON string is checked first:
+-- The node's decoders for them, 'Mempool.GasPrice' and 'Mempool.GasLimit',
+-- read a JSON string the way Pact 4 read number strings: only a prefix of the
+-- string has to be a number, and that number has no exponent. For a setting
+-- that misreads without a word: @"1e-8"@ would be a minimum gas price of 1, and
+-- @"1e6"@ a block gas limit of 1, with which the node mines only empty blocks.
+-- So a JSON string is checked first:
 --
--- * If it is exactly a JSON number, it is read as that number: @"1e-8"@ is
---   1e-8.
+-- * If it is exactly a JSON number that the setting can take (any number for
+--   the gas price, an integer for the gas limit), it is read as that number:
+--   @"1e-8"@ is 1e-8, @"1e6"@ is 1,000,000.
 --
 -- * If it is not, but Pact 4 reads a number from its beginning, it is
---   rejected: @"12abc"@ (Pact 4: 12), @"1."@ (Pact 4: 1).
+--   rejected: @"12abc"@ (Pact 4: 12), @"1."@ (Pact 4: 1), and as a gas limit
+--   @"1e-3"@ (Pact 4: 1).
 --
 -- Every other value, and every string on which the two readings agree, is
 -- decoded exactly as before, with the same errors.
 --
-parseMinGasPrice :: Aeson.Value -> Aeson.Parser Mempool.GasPrice
-parseMinGasPrice v = case v of
-    Aeson.String s -> case (jsonNumber s, pact4Number) of
-        (Just n, Just d) | d == fromRational (toRational n) -> parseJSON v
-        (Just n, _) -> parseJSON (Aeson.Number n)
-        (Nothing, Just _) -> fail $ "Failure parsing the minimum gas price: "
-            <> show s <> " is not a number (give a JSON number, such as 1e-8,"
-            <> " or a JSON string that is exactly one)"
-        (Nothing, Nothing) -> parseJSON v
+parseGasSetting
+    :: FromJSON a
+    => String
+        -- ^ the setting, for the error message
+    -> (String, String)
+        -- ^ what it must be, with and without the article, for the error
+        -- message, e.g. @("a number", "number")@
+    -> String
+        -- ^ an example, for the error message
+    -> (Scientific -> Bool)
+        -- ^ the JSON numbers the setting can take
+    -> (Aeson.Value -> Maybe Scientific)
+        -- ^ the number that Pact 4 reads from the value, if any
+    -> Aeson.Value
+    -> Aeson.Parser a
+parseGasSetting settingName (aKind, kind) example takes pact4 v = case v of
+    Aeson.String s -> case (exactNumber s, pact4 v) of
+        (Just n, Just p) | takes n && n == p -> parseJSON v
+        (Just n, _) | takes n -> parseJSON (Aeson.Number n)
+        (_, Nothing) -> parseJSON v
+        (_, Just _) -> fail $ "Failure parsing the " <> settingName <> ": " <> show s
+            <> " is not " <> aKind <> " (give a JSON " <> kind <> ", such as "
+            <> example <> ", or a JSON string that is exactly one)"
     _ -> parseJSON v
   where
-    pact4Number = Aeson.parseMaybe (parseJSON @ParsedDecimal) v
-    jsonNumber s
+    exactNumber s
         | T.strip s /= s = Nothing
         | otherwise = case Aeson.decodeStrict' (T.encodeUtf8 s) of
             Just (Aeson.Number n) -> Just n
             _ -> Nothing
 
--- | @--min-gas-price@: JSON, like a 'jsonOption', read with 'parseMinGasPrice'.
+-- | The minimum gas price; see 'parseGasSetting'.
 --
-minGasPriceReader :: ReadM Mempool.GasPrice
-minGasPriceReader = eitherReader $ \arg ->
-    Aeson.eitherDecode' (BL8.pack arg) >>= Aeson.parseEither parseMinGasPrice
+parseMinGasPrice :: Aeson.Value -> Aeson.Parser Mempool.GasPrice
+parseMinGasPrice = parseGasSetting "minimum gas price" ("a number", "number") "1e-8"
+    (const True)
+    (fmap (\(ParsedDecimal (Decimal places m)) -> scientific m (negate (fromIntegral places)))
+        . Aeson.parseMaybe (parseJSON @ParsedDecimal))
+
+-- | The block gas limit; see 'parseGasSetting'.
+--
+parseBlockGasLimit :: Aeson.Value -> Aeson.Parser Mempool.GasLimit
+parseBlockGasLimit = parseGasSetting "block gas limit" ("an integer", "integer") "2000000"
+    isInteger
+    (fmap (\(ParsedInteger i) -> fromInteger i) . Aeson.parseMaybe (parseJSON @ParsedInteger))
+
+-- | The command line option of a gas setting: JSON, like a 'jsonOption', read
+-- with 'parseGasSetting'.
+--
+gasSettingReader :: (Aeson.Value -> Aeson.Parser a) -> ReadM a
+gasSettingReader p = eitherReader $ \arg ->
+    Aeson.eitherDecode' (BL8.pack arg) >>= Aeson.parseEither p
 
 parseVersion :: MParser ChainwebVersion
 parseVersion = constructVersion
