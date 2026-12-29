@@ -34,6 +34,12 @@ module Chainweb.Pact5.TransactionExec
   , applyLocal
   , applyCmd
 
+  -- * The gas meter of a user command, for @/local@
+  , cmdGasEnv
+  , readGasConsumed
+  , applyLocalWithGasEnv
+  , applyCmdWithGasEnv
+
   -- * Semipublic API, only used by the mempool
   , buyGas
 
@@ -240,9 +246,28 @@ applyLocal
       -- ^ command with payload to execute
     -> IO (CommandResult [TxLog ByteString] (Pact5.PactError Info))
 applyLocal logger maybeGasLogger coreDb txCtx spvSupport cmd = do
-  let gasLogsEnabled = maybe GasLogsDisabled (const GasLogsEnabled) maybeGasLogger
-  let gasLimitGas :: Gas = cmd ^. cmdPayload . pMeta . pmGasLimit . _GasLimit
-  gasEnv <- mkTableGasEnv (MilliGasLimit (gasToMilliGas gasLimitGas)) gasLogsEnabled
+  gasEnv <- cmdGasEnv maybeGasLogger cmd
+  applyLocalWithGasEnv gasEnv logger coreDb txCtx spvSupport cmd
+
+-- | 'applyLocal' on the given gas environment of the command ('cmdGasEnv').
+-- The caller can read what its meter counted afterwards ('readGasConsumed').
+--
+applyLocalWithGasEnv
+    :: (Logger logger)
+    => GasEnv CoreBuiltin Info
+      -- ^ the gas environment of the command
+    -> logger
+      -- ^ Pact logger
+    -> PactDb CoreBuiltin Info
+      -- ^ Pact db environment
+    -> TxContext
+      -- ^ tx metadata and parent header
+    -> SPVSupport
+      -- ^ SPV support (validates cont proofs)
+    -> Command (Payload PublicMeta ParsedCode)
+      -- ^ command with payload to execute
+    -> IO (CommandResult [TxLog ByteString] (Pact5.PactError Info))
+applyLocalWithGasEnv gasEnv logger coreDb txCtx spvSupport cmd = do
   let runLocal = do
         runVerifiers txCtx cmd
         runPayload Local (execSiteFlags ExecLocal txCtx) coreDb spvSupport [] managedNamespacePolicy gasEnv txCtx (TxBlockIdx 0) cmd
@@ -307,11 +332,36 @@ applyCmd
       -- ^ command with payload to execute
     -> IO (Either Pact5GasPurchaseFailure (CommandResult [TxLog ByteString] (Pact5.PactError Info)))
 applyCmd logger maybeGasLogger db txCtx txIdxInBlock spv initialGas cmd = do
+  gasEnv <- cmdGasEnv maybeGasLogger cmd
+  applyCmdWithGasEnv gasEnv logger maybeGasLogger db txCtx txIdxInBlock spv initialGas cmd
+
+-- | 'applyCmd' on the given gas environment of the command ('cmdGasEnv').
+-- The caller can read what its meter counted afterwards ('readGasConsumed').
+--
+applyCmdWithGasEnv
+    :: forall logger. (Logger logger)
+    => GasEnv CoreBuiltin Info
+      -- ^ the gas environment of the command
+    -> logger
+      -- ^ Pact logger
+    -> Maybe logger
+      -- ^ Pact gas logger
+    -> PactDb CoreBuiltin Info
+      -- ^ Pact db environment
+    -> TxContext
+      -- ^ tx metadata
+    -> TxIdxInBlock
+    -> SPVSupport
+      -- ^ SPV support (validates cont proofs)
+    -> Gas
+      -- ^ initial gas cost
+    -> Command (Payload PublicMeta ParsedCode)
+      -- ^ command with payload to execute
+    -> IO (Either Pact5GasPurchaseFailure (CommandResult [TxLog ByteString] (Pact5.PactError Info)))
+applyCmdWithGasEnv gasEnv logger maybeGasLogger db txCtx txIdxInBlock spv initialGas cmd = do
   logDebug_ logger $ "applyCmd: " <> sshow (_cmdHash cmd)
   let flags = execSiteFlags ExecCmd txCtx
 
-  let gasLogsEnabled = maybe GasLogsDisabled (const GasLogsEnabled) maybeGasLogger
-  gasEnv <- mkTableGasEnv (MilliGasLimit $ gasToMilliGas $ gasLimit ^. _GasLimit) gasLogsEnabled
   let !requestKey = cmdToRequestKey cmd
   -- this process is "paid for", i.e. it's powered by a supply of gas that was
   -- purchased by a user already. any errors here will result in the entire gas
@@ -942,6 +992,28 @@ initialGasOf v cid bh fn tx = Gas $ ceiling $ sizeCost + sizePenaltyCost + sigsC
 
     sigsCost = sum $ map ((model ^. signatureCost) . fromMaybe defPPKScheme . view siScheme)
                   $ tx ^. cmdPayload . payloadObj . pSigners
+
+-- | The gas environment a user command runs on: the table gas model, metering
+-- up to the command's gas limit, with gas logs when there is a gas logger.
+-- 'applyCmd' and 'applyLocal' each run a command on a fresh one.
+--
+cmdGasEnv :: Maybe logger -> Command (Payload PublicMeta ParsedCode) -> IO (GasEnv CoreBuiltin Info)
+cmdGasEnv maybeGasLogger cmd = mkTableGasEnv
+    (MilliGasLimit $ gasToMilliGas $ cmd ^. cmdPayload . pMeta . pmGasLimit . _GasLimit)
+    (maybe GasLogsDisabled (const GasLogsEnabled) maybeGasLogger)
+
+-- | The gas that the meter of a command's gas environment ('cmdGasEnv') has
+-- counted, at most the command's gas limit. A charge that runs past the limit
+-- is counted before it stops the evaluation; the command then used all of its
+-- gas.
+--
+-- This is what the evaluation actually used. The gas a failed transaction is
+-- charged ('_crGas') is its whole gas limit, whatever the meter counted.
+--
+readGasConsumed :: Command (Payload PublicMeta ParsedCode) -> GasEnv CoreBuiltin Info -> IO Gas
+readGasConsumed cmd gasEnv = do
+    counted <- milliGasToGas <$> readIORef (_geGasRef gasEnv)
+    return $! min counted (cmd ^. cmdPayload . pMeta . pmGasLimit . _GasLimit)
 
 
 -- | Chainweb's namespace policy for ordinary transactions.

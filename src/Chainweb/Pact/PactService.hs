@@ -720,8 +720,9 @@ execLocal cwtx preflight sigVerify rdepth = pactLabel "execLocal" $ do
                 -- compatibility mismatch" result it could produce) is gone;
                 -- only a genuine parse error remains.
                 pact5Cmd <- case Pact5.parseUnparsedTransaction cwtx of
+                    -- nothing was metered: the code did not parse
                     Left (fmap Pact5.spanInfoToLineInfo -> parseError) ->
-                        earlyReturn $ Pact5LocalResultLegacy Pact5.CommandResult
+                        earlyReturn $ localResultLegacy (Pact5.Gas 0) Pact5.CommandResult
                             { _crReqKey = pact5RequestKey
                             , _crTxId = Nothing
                             , _crResult = Pact5.PactResultErr $
@@ -762,14 +763,17 @@ execLocal cwtx preflight sigVerify rdepth = pactLabel "execLocal" $ do
                             Left err -> earlyReturn $ review _MetadataValidationFailure err
                             Right () -> return ()
                         let initialGas = Pact5.initialGasOf v cid (Pact5.ctxCurrentBlockHeight txCtx) (Pact5.ctxParentForkNumber txCtx) pact5Cmd
+                        let cmd5 = view Pact5.payloadObj <$> pact5Cmd
+                        gasEnv <- liftIO $ Pact5.cmdGasEnv _psGasLogger cmd5
                         applyCmdResult <- lift $ Pact5.pactTransaction Nothing (\dbEnv ->
-                            Pact5.applyCmd
+                            Pact5.applyCmdWithGasEnv gasEnv
                                 _psLogger _psGasLogger dbEnv
-                                txCtx (TxBlockIdx 0) spvSupport initialGas (view Pact5.payloadObj <$> pact5Cmd)
+                                txCtx (TxBlockIdx 0) spvSupport initialGas cmd5
                                 )
+                        gasConsumed <- liftIO $ Pact5.readGasConsumed cmd5 gasEnv
                         commandResult <- case applyCmdResult of
                             Left err ->
-                                earlyReturn $ Pact5LocalResultWithWarns Pact5.CommandResult
+                                earlyReturn $ localResultWithWarns gasConsumed Pact5.CommandResult
                                     { _crReqKey = pact5RequestKey
                                     , _crTxId = Nothing
                                     , _crResult = Pact5.PactResultErr $
@@ -791,15 +795,18 @@ execLocal cwtx preflight sigVerify rdepth = pactLabel "execLocal" $ do
                         let metadata = J.toJsonViaEncode $ Pact5.StableEncoding $ Pact5.ctxToPublicData pact5Pm txCtx
                         let commandResult' = hashPact5TxLogs $ set Pact5.crMetaData (Just metadata) commandResult
                         -- TODO: once Pact 5 has warnings, include them here.
-                        pure $ Pact5LocalResultWithWarns
+                        pure $ localResultWithWarns gasConsumed
                             (Pact5.pactErrorToOnChainError <$> commandResult')
                             []
                     _ -> lift $ do
                         -- default is legacy mode: use applyLocal, don't buy gas, don't do any
                         -- metadata checks beyond signature and hash checking
+                        let cmd5 = view Pact5.payloadObj <$> pact5Cmd
+                        gasEnv <- liftIO $ Pact5.cmdGasEnv _psGasLogger cmd5
                         cr <- Pact5.pactTransaction Nothing $ \dbEnv -> do
-                            fmap Pact5.pactErrorToOnChainError <$> Pact5.applyLocal _psLogger _psGasLogger dbEnv txCtx spvSupport (view Pact5.payloadObj <$> pact5Cmd)
-                        pure $ Pact5LocalResultLegacy (hashPact5TxLogs cr)
+                            fmap Pact5.pactErrorToOnChainError <$> Pact5.applyLocalWithGasEnv gasEnv _psLogger dbEnv txCtx spvSupport cmd5
+                        gasConsumed <- liftIO $ Pact5.readGasConsumed cmd5 gasEnv
+                        pure $ localResultLegacy gasConsumed (hashPact5TxLogs cr)
 
     let doLocal = Checkpointer.readFromNthParent (fromIntegral rewindDepth)
             $ SomeBlockM localPact5
