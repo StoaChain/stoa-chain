@@ -1,0 +1,144 @@
+0.00000001
+  configuration file: accepted 0.00000001, printed as 1.0e-8
+  command line:       accepted 0.00000001, printed as 1.0e-8
+  plain decoder:      accepted 0.00000001, printed as 1.0e-8
+1e-8
+  configuration file: accepted 0.00000001, printed as 1.0e-8
+  command line:       accepted 0.00000001, printed as 1.0e-8
+  plain decoder:      accepted 0.00000001, printed as 1.0e-8
+1.0e-8
+  configuration file: accepted 0.00000001, printed as 1.0e-8
+  command line:       accepted 0.00000001, printed as 1.0e-8
+  plain decoder:      accepted 0.00000001, printed as 1.0e-8
+1E-8
+  configuration file: accepted 0.00000001, printed as 1.0e-8
+  command line:       accepted 0.00000001, printed as 1.0e-8
+  plain decoder:      accepted 0.00000001, printed as 1.0e-8
+0.000000010
+  configuration file: accepted 0.00000001, printed as 1.0e-8
+  command line:       accepted 0.00000001, printed as 1.0e-8
+  plain decoder:      accepted 0.00000001, printed as 1.0e-8
+0
+  configuration file: accepted 0, printed as 0
+  command line:       accepted 0, printed as 0
+  plain decoder:      accepted 0, printed as 0
+1
+  configuration file: accepted 1, printed as 1
+  command line:       accepted 1, printed as 1
+  plain decoder:      accepted 1, printed as 1
+0.1
+  configuration file: accepted 0.1, printed as 0.1
+  command line:       accepted 0.1, printed as 0.1
+  plain decoder:      accepted 0.1, printed as 0.1
+1e-20
+  configuration file: accepted 0.00000000000000000001, printed as 1.0e-20
+  command line:       accepted 0.00000000000000000001, printed as 1.0e-20
+  plain decoder:      accepted 0.00000000000000000001, printed as 1.0e-20
+-1e-8
+  configuration file: rejected: Error in $: value must be greater than 0
+  command line:       rejected: option --min-gas-price: Error in $: value must be greater than 0
+  plain decoder:      rejected: Error in $: value must be greater than 0
+123456789012345678901234567890.5
+  configuration file: accepted 123456789012345678901234567890.5, printed as 1.234567890123456789012345678905e29
+  command line:       accepted 123456789012345678901234567890.5, printed as 1.234567890123456789012345678905e29
+  plain decoder:      accepted 123456789012345678901234567890.5, printed as 1.234567890123456789012345678905e29
+"0.00000001"
+  configuration file: accepted 0.00000001, printed as 1.0e-8
+  command line:       accepted 0.00000001, printed as 1.0e-8
+  plain decoder:      accepted 0.00000001, printed as 1.0e-8
+"1e-8"
+  configuration file: accepted 0.00000001, printed as 1.0e-8
+  command line:       accepted 0.00000001, printed as 1.0e-8
+  plain decoder:      accepted 1, printed as 1
+"1.0e-8"
+  configuration file: accepted 0.00000001, printed as 1.0e-8
+  command line:       accepted 0.00000001, printed as 1.0e-8
+  plain decoder:      accepted 1.0, printed as 1
+"1E-8"
+  configuration file: accepted 0.00000001, printed as 1.0e-8
+  command line:       accepted 0.00000001, printed as 1.0e-8
+  plain decoder:      accepted 1, printed as 1
+"0.1e1"
+  configuration file: accepted 1, printed as 1
+  command line:       accepted 1, printed as 1
+  plain decoder:      accepted 0.1, printed as 0.1
+"0.000000010"
+  configuration file: accepted 0.000000010, printed as 1.0e-8
+  command line:       accepted 0.000000010, printed as 1.0e-8
+  plain decoder:      accepted 0.000000010, printed as 1.0e-8
+"0.000000000001"
+  configuration file: accepted 0.000000000001, printed as 1.0e-12
+  command line:       accepted 0.000000000001, printed as 1.0e-12
+  plain decoder:      accepted 0.000000000001, printed as 1.0e-12
+"0.000000009"
+  configuration file: accepted 0.000000009, printed as 9.0e-9
+  command line:       accepted 0.000000009, printed as 9.0e-9
+  plain decoder:      accepted 0.000000009, printed as 9.0e-9
+"0"
+  configuration file: accepted 0, printed as 0
+  command line:       accepted 0, printed as 0
+  plain decoder:      accepted 0, printed as 0
+"-0.1"
+  configuration file: rejected: Error in $: value must be greater than 0
+  command line:       rejected: option --min-gas-price: Error in $: value must be greater than 0
+  plain decoder:      rejected: Error in $: value must be greater than 0
+"12abc"
+  configuration file: rejected: Error in $: Failure parsing the minimum gas price: "12abc" is not a number (give a JSON number, such as 1e-8, or a JSON string that is exactly one)
+  command line:       rejected: option --min-gas-price: Error in $: Failure parsing the minimum gas price: "12abc" is not a number (give a JSON number, such as 1e-8, or a JSON string that is exactly one)
+  plain decoder:      accepted 12, printed as 12
+"1."
+  configuration file: rejected: Error in $: Failure parsing the minimum gas price: "1." is not a number (give a JSON number, such as 1e-8, or a JSON string that is exactly one)
+  command line:       rejected: option --min-gas-price: Error in $: Failure parsing the minimum gas price: "1." is not a number (give a JSON number, such as 1e-8, or a JSON string that is exactly one)
+  plain decoder:      accepted 1, printed as 1
+"1. 5"
+  configuration file: rejected: Error in $: Failure parsing the minimum gas price: "1. 5" is not a number (give a JSON number, such as 1e-8, or a JSON string that is exactly one)
+  command line:       rejected: option --min-gas-price: Error in $: Failure parsing the minimum gas price: "1. 5" is not a number (give a JSON number, such as 1e-8, or a JSON string that is exactly one)
+  plain decoder:      accepted 1.5, printed as 1.5
+"1.5;x"
+  configuration file: rejected: Error in $: Failure parsing the minimum gas price: "1.5;x" is not a number (give a JSON number, such as 1e-8, or a JSON string that is exactly one)
+  command line:       rejected: option --min-gas-price: Error in $: Failure parsing the minimum gas price: "1.5;x" is not a number (give a JSON number, such as 1e-8, or a JSON string that is exactly one)
+  plain decoder:      accepted 1.5, printed as 1.5
+"5 "
+  configuration file: rejected: Error in $: Failure parsing the minimum gas price: "5 " is not a number (give a JSON number, such as 1e-8, or a JSON string that is exactly one)
+  command line:       rejected: option --min-gas-price: Error in $: Failure parsing the minimum gas price: "5 " is not a number (give a JSON number, such as 1e-8, or a JSON string that is exactly one)
+  plain decoder:      accepted 5, printed as 5
+" 5"
+  configuration file: rejected: Error in $: Failure parsing decimal string: " 5"
+  command line:       rejected: option --min-gas-price: Error in $: Failure parsing decimal string: " 5"
+  plain decoder:      rejected: Error in $: Failure parsing decimal string: " 5"
+"+1"
+  configuration file: rejected: Error in $: Failure parsing decimal string: "+1"
+  command line:       rejected: option --min-gas-price: Error in $: Failure parsing decimal string: "+1"
+  plain decoder:      rejected: Error in $: Failure parsing decimal string: "+1"
+".5"
+  configuration file: rejected: Error in $: Failure parsing decimal string: ".5"
+  command line:       rejected: option --min-gas-price: Error in $: Failure parsing decimal string: ".5"
+  plain decoder:      rejected: Error in $: Failure parsing decimal string: ".5"
+"abc"
+  configuration file: rejected: Error in $: Failure parsing decimal string: "abc"
+  command line:       rejected: option --min-gas-price: Error in $: Failure parsing decimal string: "abc"
+  plain decoder:      rejected: Error in $: Failure parsing decimal string: "abc"
+""
+  configuration file: rejected: Error in $: Failure parsing decimal string: ""
+  command line:       rejected: option --min-gas-price: Error in $: Failure parsing decimal string: ""
+  plain decoder:      rejected: Error in $: Failure parsing decimal string: ""
+{"decimal":"1"}
+  configuration file: rejected: Error in $: Failure parsing decimal: Object (fromList [("decimal",String "1")])
+  command line:       rejected: option --min-gas-price: Error in $: Failure parsing decimal: Object (fromList [("decimal",String "1")])
+  plain decoder:      rejected: Error in $: Failure parsing decimal: Object (fromList [("decimal",String "1")])
+null
+  configuration file: rejected: Error in $: Failure parsing decimal: Null
+  command line:       rejected: option --min-gas-price: Error in $: Failure parsing decimal: Null
+  plain decoder:      rejected: Error in $: Failure parsing decimal: Null
+true
+  configuration file: rejected: Error in $: Failure parsing decimal: Bool True
+  command line:       rejected: option --min-gas-price: Error in $: Failure parsing decimal: Bool True
+  plain decoder:      rejected: Error in $: Failure parsing decimal: Bool True
+[1]
+  configuration file: rejected: Error in $: Failure parsing decimal: Array [Number 1.0]
+  command line:       rejected: option --min-gas-price: Error in $: Failure parsing decimal: Array [Number 1.0]
+  plain decoder:      rejected: Error in $: Failure parsing decimal: Array [Number 1.0]
+abc
+  configuration file: rejected: Unexpected "abc", expecting JSON value
+  command line:       rejected: option --min-gas-price: Unexpected "abc", expecting JSON value
+  plain decoder:      rejected: Unexpected "abc", expecting JSON value

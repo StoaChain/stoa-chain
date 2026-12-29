@@ -85,11 +85,15 @@ import Control.Monad.Catch (MonadThrow, throwM)
 import Control.Monad.Except
 import Control.Monad.Writer
 
+import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Types as Aeson
+import qualified Data.ByteString.Lazy.Char8 as BL8
 import Data.Foldable
 import qualified Data.HashMap.Strict as HM
 import qualified Data.HashSet as HS
 import Data.Maybe
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as T
 
 import GHC.Generics hiding (from)
 
@@ -111,6 +115,7 @@ import Chainweb.HostAddress
 import qualified Chainweb.Mempool.Mempool as Mempool
 import Chainweb.Mempool.P2pConfig
 import Chainweb.Miner.Config
+import Chainweb.Pact.Gas (ParsedDecimal)
 import Chainweb.Pact.Types (defaultReorgLimit, defaultModuleCacheLimit, defaultPreInsertCheckTimeout)
 import Chainweb.Pact.Types (RewindLimit(..))
 import Chainweb.Payload.RestAPI (PayloadBatchLimit(..), defaultServicePayloadBatchLimit)
@@ -510,7 +515,7 @@ instance FromJSON (ChainwebConfiguration -> ChainwebConfiguration) where
         <*< configMempoolP2p %.: "mempoolP2p" % o
         <*< configBlockGasLimit ..: "gasLimitOfBlock" % o
         <*< configLogGas ..: "logGas" % o
-        <*< configMinGasPrice ..: "minGasPrice" % o
+        <*< setProperty configMinGasPrice "minGasPrice" parseMinGasPrice o
         <*< configPactQueueSize ..: "pactQueueSize" % o
         <*< configReorgLimit ..: "reorgLimit" % o
         <*< configAllowReadsInLocal ..: "allowReadsInLocal" % o
@@ -542,7 +547,7 @@ pChainwebConfiguration = id
     <*< configLogGas .:: boolOption_
         % long "log-gas"
         <> help "log gas consumed by Pact commands"
-    <*< configMinGasPrice .:: jsonOption
+    <*< configMinGasPrice .:: option minGasPriceReader
         % long "min-gas-price"
         <> help "the gas price of an individual transaction in a block must not be beneath this number"
     <*< configPactQueueSize .:: jsonOption
@@ -583,6 +588,47 @@ pChainwebConfiguration = id
     <*< configEnableLocalTimeout .:: option auto
         % long "enable-local-timeout"
         <> help "Enable timeout support on /local endpoints"
+
+-- | The minimum gas price, @minGasPrice@ in a configuration file and
+-- @--min-gas-price@ on the command line, both JSON.
+--
+-- The node's 'Mempool.GasPrice' decoder reads a JSON string the way Pact 4
+-- read number strings: only a prefix of the string has to be a number, and
+-- that number has no exponent. Here that misreads without a word: @"1e-8"@
+-- would be a minimum gas price of 1. So a JSON string is checked first:
+--
+-- * If it is exactly a JSON number, it is read as that number: @"1e-8"@ is
+--   1e-8.
+--
+-- * If it is not, but Pact 4 reads a number from its beginning, it is
+--   rejected: @"12abc"@ (Pact 4: 12), @"1."@ (Pact 4: 1).
+--
+-- Every other value, and every string on which the two readings agree, is
+-- decoded exactly as before, with the same errors.
+--
+parseMinGasPrice :: Aeson.Value -> Aeson.Parser Mempool.GasPrice
+parseMinGasPrice v = case v of
+    Aeson.String s -> case (jsonNumber s, pact4Number) of
+        (Just n, Just d) | d == fromRational (toRational n) -> parseJSON v
+        (Just n, _) -> parseJSON (Aeson.Number n)
+        (Nothing, Just _) -> fail $ "Failure parsing the minimum gas price: "
+            <> show s <> " is not a number (give a JSON number, such as 1e-8,"
+            <> " or a JSON string that is exactly one)"
+        (Nothing, Nothing) -> parseJSON v
+    _ -> parseJSON v
+  where
+    pact4Number = Aeson.parseMaybe (parseJSON @ParsedDecimal) v
+    jsonNumber s
+        | T.strip s /= s = Nothing
+        | otherwise = case Aeson.decodeStrict' (T.encodeUtf8 s) of
+            Just (Aeson.Number n) -> Just n
+            _ -> Nothing
+
+-- | @--min-gas-price@: JSON, like a 'jsonOption', read with 'parseMinGasPrice'.
+--
+minGasPriceReader :: ReadM Mempool.GasPrice
+minGasPriceReader = eitherReader $ \arg ->
+    Aeson.eitherDecode' (BL8.pack arg) >>= Aeson.parseEither parseMinGasPrice
 
 parseVersion :: MParser ChainwebVersion
 parseVersion = constructVersion

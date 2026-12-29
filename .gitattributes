@@ -29,3 +29,7 @@ pact/** text eol=lf
 # Pact 4 did, byte for byte, and are never regenerated; keep them exactly as
 # written (LF, no line ending conversion on any platform).
 test/golden/pact4-reference/** -text
+
+# A golden file is compared byte for byte with the output of its test, which
+# writes LF; keep it LF on every platform.
+test/golden/min-gas-price-config-expected.txt text eol=lf

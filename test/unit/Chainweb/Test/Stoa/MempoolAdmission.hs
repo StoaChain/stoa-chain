@@ -24,6 +24,10 @@
 --   public key. Block validation does not check that, so this is admission
 --   policy only: a node applies it from the moment it runs, without a fork.
 --
+-- * The minimum gas price of the node configuration (@minGasPrice@,
+--   @--min-gas-price@) is not misread when it is given as a JSON string
+--   (golden file @test/golden/min-gas-price-config-expected.txt@).
+--
 -- None of this is consensus: the mempool decides what this node accepts and
 -- puts into its own blocks, never whether a block is valid.
 --
@@ -33,6 +37,8 @@ module Chainweb.Test.Stoa.MempoolAdmission
 
 import Chainweb.BlockHeader (genesisBlockHeader)
 import Chainweb.Chainweb (validatingMempoolConfig)
+import Chainweb.Chainweb.Configuration
+    (ChainwebConfiguration(..), defaultChainwebConfiguration, pChainwebConfiguration)
 import Chainweb.Graph (petersenChainGraph, singletonChainGraph)
 import Chainweb.Logger (GenericLogger, genericLogger)
 import Chainweb.Mempool.Consensus (MempoolConsensus(..))
@@ -46,6 +52,7 @@ import Chainweb.Storage.Table.RocksDB (RocksDb)
 import Chainweb.Test.Pact5.CmdBuilder
 import Chainweb.Test.Pact5.RemotePactTest (_FailureResponse, mkFixture, send, textContains)
 import Chainweb.Test.TestVersions (pact5InstantCpmTestVersion)
+import Chainweb.Test.Utils (golden)
 import Chainweb.Time
 import Chainweb.Utils (T2(..), codecEncode, sshow, toText)
 import Chainweb.Version
@@ -58,7 +65,10 @@ import Control.Monad (forM_, void)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Resource (runResourceT)
 
+import Data.Aeson qualified as Aeson
+import Data.Aeson.Types qualified as Aeson
 import Data.ByteString qualified as BS
+import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short qualified as SB
 import Data.Either (isLeft)
 import Data.IORef
@@ -68,6 +78,8 @@ import Data.Text.Encoding qualified as T
 import Data.Vector qualified as V
 
 import Network.HTTP.Types.Status (badRequest400)
+
+import Options.Applicative qualified as O
 
 import Pact.Core.ChainData qualified as PCD
 import Pact.Core.Command.Client (mkCommandWithDynKeys')
@@ -99,6 +111,7 @@ tests rdb = testGroup "Chainweb.Test.Stoa.MempoolAdmission"
         [ signerAddressCheckTest
         , signerAddressSendTest rdb
         ]
+    , minGasPriceGolden
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -406,3 +419,64 @@ signerAddressSendTest rdb = testCase "/send refuses it with 400 and the reason, 
                     ]
             admitted <- signerTx "no-address" webAuthn
             send fx v chain0 [admitted]
+
+-- -------------------------------------------------------------------------- --
+-- The minimum gas price in the node configuration
+
+-- | @minGasPrice@ (configuration file) and @--min-gas-price@ (command line),
+-- for a fixed list of JSON inputs, next to the node's plain 'GasPrice' decoder,
+-- which reads JSON strings the way Pact 4 did.
+--
+-- They differ exactly on the strings that Pact 4 misreads: one that is exactly
+-- a JSON number is read as that number, and one that is not, but starts with
+-- one, is rejected.
+--
+minGasPriceGolden :: TestTree
+minGasPriceGolden = golden "min-gas-price-config"
+    $ pure $ BL.fromStrict $ T.encodeUtf8 $ T.unlines $ concatMap render minGasPriceInputs
+  where
+    render input =
+        [ input
+        , "  configuration file: " <> outcome (configFile input)
+        , "  command line:       " <> outcome (commandLine input)
+        , "  plain decoder:      " <> outcome (plainDecoder input)
+        ]
+
+    outcome :: Either String GasPrice -> T.Text
+    outcome (Right p) = "accepted " <> sshow p <> ", printed as "
+        <> T.decodeUtf8 (BL.toStrict (Aeson.encode (J.toJsonViaEncode p)))
+    outcome (Left e) = "rejected: " <> T.pack e
+
+    json :: T.Text -> Either String Aeson.Value
+    json = Aeson.eitherDecodeStrict' . T.encodeUtf8
+
+    configFile input = do
+        val <- json input
+        f <- Aeson.parseEither (Aeson.parseJSON @(ChainwebConfiguration -> ChainwebConfiguration))
+            (Aeson.object ["minGasPrice" Aeson..= val])
+        pure (_configMinGasPrice (f (defaultChainwebConfiguration v)))
+
+    commandLine input =
+        case O.execParserPure O.defaultPrefs (O.info pChainwebConfiguration mempty)
+                ["--min-gas-price", T.unpack input] of
+            O.Success f -> Right (_configMinGasPrice (f (defaultChainwebConfiguration v)))
+            O.Failure failure ->
+                Left (takeWhile (/= '\n') (fst (O.renderFailure failure "chainweb-node")))
+            O.CompletionInvoked _ -> Left "completion invoked"
+
+    plainDecoder input = json input >>= Aeson.parseEither (Aeson.parseJSON @GasPrice)
+
+minGasPriceInputs :: [T.Text]
+minGasPriceInputs =
+    -- JSON numbers
+    [ "0.00000001", "1e-8", "1.0e-8", "1E-8", "0.000000010", "0", "1", "0.1", "1e-20", "-1e-8"
+    , "123456789012345678901234567890.5"
+    -- JSON strings that are exactly a JSON number
+    , "\"0.00000001\"", "\"1e-8\"", "\"1.0e-8\"", "\"1E-8\"", "\"0.1e1\"", "\"0.000000010\""
+    , "\"0.000000000001\"", "\"0.000000009\"", "\"0\"", "\"-0.1\""
+    -- JSON strings that are not
+    , "\"12abc\"", "\"1.\"", "\"1. 5\"", "\"1.5;x\"", "\"5 \"", "\" 5\"", "\"+1\"", "\".5\""
+    , "\"abc\"", "\"\""
+    -- other JSON values, and no JSON at all
+    , "{\"decimal\":\"1\"}", "null", "true", "[1]", "abc"
+    ]
