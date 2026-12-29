@@ -18,27 +18,35 @@
 --   chain's newest block (@currentBlockHeight@) and how many blocks are on top
 --   of the one it is in (@confirmationDepth@).
 --
+-- * @\/poll@ reports a transaction that can no longer be mined, because its
+--   time to live ran out while this node's mempool held it, as a @TxExpired@
+--   failure. For a transaction the node never held it says nothing.
+--
 module Chainweb.Test.Stoa.ReadPathApi
     ( tests
     ) where
 
+import Control.Concurrent (threadDelay)
 import Control.Lens (set, view, (^.))
-import Control.Monad (replicateM_)
+import Control.Monad (replicateM_, when)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Resource (runResourceT)
 import Data.Aeson qualified as A
 import Data.Aeson.KeyMap qualified as A.KeyMap
 import Data.HashMap.Strict qualified as HM
+import Data.Int (Int64)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Lazy qualified as TL
 import Data.Text.Lazy.Encoding qualified as TL
+import Data.Vector qualified as V
 import Test.QuickCheck
 import Test.Tasty
 import Test.Tasty.HUnit
 import Test.Tasty.QuickCheck (testProperty)
 
 import Pact.Core.Capabilities (PactEvent(..))
+import Pact.Core.ChainData (TTLSeconds(..), TxCreationTime(..))
 import Pact.Core.Command.Types
 import Pact.Core.DefPacts.Types (DefPactContinuation(..), DefPactExec(..))
 import Pact.Core.Errors
@@ -46,7 +54,7 @@ import Pact.Core.Gas.Types
 import Pact.Core.Info (LineInfo(..))
 import Pact.Core.Literal (Literal(..))
 import Pact.Core.Names
-import Pact.Core.PactValue (PactValue(..))
+import Pact.Core.PactValue
 import Pact.JSON.Encode qualified as J
 
 import Chainweb.BlockHeader (blockHeight)
@@ -55,19 +63,27 @@ import Chainweb.ChainId
 import Chainweb.Cut (_cutMap)
 import Chainweb.CutDB (cut)
 import Chainweb.Graph (singletonChainGraph)
+import Chainweb.Mempool.InMem qualified as InMem
+import Chainweb.Mempool.InMemTypes (InMemConfig(..))
+import Chainweb.Mempool.Mempool qualified as Mempool
+import Chainweb.Pact.Gas (ParsedDecimal(..))
 import Chainweb.Pact.Types
 import Chainweb.Storage.Table.RocksDB
 import Chainweb.Test.Orphans.Pact (arbitraryCommandResultWithEvents, arbitraryMaybe, arbitraryPactIdentifier)
 import Chainweb.Test.Pact5.CmdBuilder
 import Chainweb.Test.Pact5.CutFixture qualified as CutFixture
-import Chainweb.Test.Pact5.RemotePactTest (Fixture, local, mkFixture, pollWithDepth, send)
+import Chainweb.Test.Pact5.RemotePactTest (Fixture, local, mkFixture, poll, pollWithDepth, send)
 import Chainweb.Test.TestVersions
 import Chainweb.Test.Utils (withResourceT)
+import Chainweb.Time (Micros(..), Time(..), TimeSpan(..), getCurrentTimeIntegral)
+import Chainweb.Utils (Codec(..))
 
 tests :: RocksDb -> TestTree
 tests rdb = testGroup "Chainweb.Test.Stoa.ReadPathApi"
     [ localGasConsumedTests rdb
     , pollDepthTests rdb
+    , mempoolExpiredTests
+    , pollExpiredTests rdb
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -238,7 +254,164 @@ pollDepthTests rdb = testCase "/poll reports the chain's height and the depth of
         number "confirmationDepth" o @?= Just depth
 
 -- -------------------------------------------------------------------------- --
+-- The mempool's record of transactions whose time to live ran out
+
+mempoolExpiredTests :: TestTree
+mempoolExpiredTests = testGroup "the mempool remembers transactions whose time to live ran out"
+    [ testCase "while it holds them, and after it drops them" $ do
+        mp <- mockMempool
+        now <- getCurrentTimeIntegral
+        let lapsed = mockTx 1 (secondsBefore 10 now)
+            fresh = mockTx 2 (secondsAfter 600 now)
+            neverHeld = mockTx 3 (secondsBefore 10 now)
+            check deadline = checkExpired mp deadline [lapsed, fresh, neverHeld]
+        insertTxs mp [lapsed, fresh]
+        check now >>= (@?= [True, False, False])
+        -- not before its expiry time
+        check (secondsBefore 11 now) >>= (@?= [False, False, False])
+        Mempool.mempoolPrune mp
+        isPending mp [lapsed, fresh] >>= (@?= [False, True])
+        check now >>= (@?= [True, False, False])
+        check (secondsBefore 11 now) >>= (@?= [False, False, False])
+    , testCase "it forgets them two hours after their expiry" $ do
+        mp <- mockMempool
+        now <- getCurrentTimeIntegral
+        let old = mockTx 1 (secondsBefore (2 * 3600 + 60) now)
+            recent = mockTx 2 (secondsBefore (2 * 3600 - 60) now)
+        insertTxs mp [old, recent]
+        Mempool.mempoolPrune mp
+        checkExpired mp now [old, recent] >>= (@?= [False, True])
+    , testCase "it remembers at most 10000, those that expired last" $ do
+        mp <- mockMempool
+        now <- getCurrentTimeIntegral
+        -- they expired 60 to 70 seconds ago, the highest nonce first
+        let earlier n = mockTx n (millisBefore (60_000 + n) now)
+            latest = mockTx 10_001 (secondsBefore 1 now)
+        insertTxs mp (earlier <$> [1 .. 10_000])
+        Mempool.mempoolPrune mp
+        insertTxs mp [latest]
+        Mempool.mempoolPrune mp
+        checkExpired mp now [earlier 10_000, earlier 9_999, earlier 1, latest]
+            >>= (@?= [False, True, True, True])
+    ]
+  where
+    mockMempool = InMem.startInMemoryMempoolTest $ InMemConfig
+        mockTxConfig Mempool.mockBlockGasLimit 0 2048 Right (pure . V.map Right) (1024 * 10)
+
+    -- without the insert checks, which refuse a transaction that has expired
+    insertTxs mp txs = Mempool.mempoolInsert mp Mempool.UncheckedInsert (V.fromList txs)
+
+    checkExpired mp deadline txs =
+        V.toList <$> Mempool.mempoolCheckExpired mp deadline (V.fromList (mockHash <$> txs))
+
+    isPending mp txs = fmap pending . V.toList <$> Mempool.mempoolLookup mp (V.fromList (mockHash <$> txs))
+      where
+        pending (Mempool.Pending _) = True
+        pending Mempool.Missing = False
+
+mockTxConfig :: Mempool.TransactionConfig Mempool.MockTx
+mockTxConfig = Mempool.TransactionConfig
+    Mempool.mockCodec
+    (Mempool.chainwebTestHasher . codecEncode Mempool.mockCodec)
+    Mempool.chainwebTestHashMeta
+    Mempool.mockGasPrice
+    Mempool.mockGasLimit
+    Mempool.mockMeta
+
+mockHash :: Mempool.MockTx -> Mempool.TransactionHash
+mockHash = Mempool.txHasher mockTxConfig
+
+-- | A transaction with the given nonce and expiry time.
+--
+mockTx :: Int64 -> Time Micros -> Mempool.MockTx
+mockTx nonce expiry = Mempool.MockTx
+    { Mempool.mockNonce = nonce
+    , Mempool.mockGasPrice = Mempool.GasPrice (ParsedDecimal 0.001)
+    , Mempool.mockGasLimit = Mempool.mockBlockGasLimit `div` 50_000
+    , Mempool.mockMeta = Mempool.TransactionMetadata (secondsBefore 3600 expiry) expiry
+    }
+
+-- -------------------------------------------------------------------------- --
+-- /poll: TxExpired
+
+pollExpiredTests :: RocksDb -> TestTree
+pollExpiredTests rdb = testCase "/poll reports a transaction whose time to live ran out" $ runResourceT $ do
+    fx <- mkFixture v rdb
+    liftIO $ do
+        Time (TimeSpan (Micros nowMicros)) <- getCurrentTimeIntegral
+        let nowSecs = nowMicros `div` 1_000_000
+            -- created 10 seconds ago with a time to live of 14 seconds: it
+            -- expires 3 to 4 seconds from now
+            expiry = Time (TimeSpan (Micros ((nowSecs + 4) * 1_000_000)))
+            shortLived code = buildTextCmd v
+                $ set cbCreationTime (Just (TxCreationTime (fromIntegral nowSecs - 10)))
+                $ set cbTTL (TTLSeconds 14)
+                $ set cbRPC (mkExec' code)
+                $ defaultCmd cid
+        mined <- shortLived "(+ 1 1)"
+        send fx v cid [mined]
+        CutFixture.advanceAllChains_ fx
+        lapsed <- shortLived "(+ 2 2)"
+        neverSent <- shortLived "(+ 3 3)"
+        send fx v cid [lapsed]
+
+        -- pending, and its time to live has not run out: nothing to report
+        poll fx v cid [cmdToRequestKey lapsed] >>= (@?= [Nothing])
+
+        waitUntilAfter expiry
+        -- The first block after the expiry; the mempool drops the transaction.
+        -- That block's parent was created before the expiry, so /poll still
+        -- reports nothing (the deadline in internalPoll).
+        CutFixture.advanceAllChains_ fx
+        poll fx v cid [cmdToRequestKey lapsed] >>= (@?= [Nothing])
+
+        CutFixture.advanceAllChains_ fx
+        poll fx v cid (cmdToRequestKey <$> [lapsed, mined, neverSent]) >>= \case
+            [Just e, Just m, Nothing] -> do
+                isExpired (cmdToRequestKey lapsed) e
+                -- a transaction mined before its time to live ran out
+                _crResult m @?= PactResultOk (PInteger 2)
+            r -> assertFailure ("unexpected poll results: " <> show r)
+
+        -- at ?confirmationDepth=1, one block later
+        pollWithDepth fx v cid [cmdToRequestKey lapsed] (Just (ConfirmationDepth 1))
+            >>= (@?= [Nothing])
+        CutFixture.advanceAllChains_ fx
+        pollWithDepth fx v cid [cmdToRequestKey lapsed] (Just (ConfirmationDepth 1)) >>= \case
+            [Just e] -> isExpired (cmdToRequestKey lapsed) e
+            r -> assertFailure ("unexpected poll results: " <> show r)
+  where
+    v = pact5InstantCpmTestVersion singletonChainGraph
+    cid = unsafeChainId 0
+
+    waitUntilAfter t = do
+        now <- getCurrentTimeIntegral
+        when (now <= t) $ threadDelay 100_000 >> waitUntilAfter t
+
+    isExpired rk cr = do
+        _crReqKey cr @?= rk
+        _crTxId cr @?= Nothing
+        _crGas cr @?= Gas 0
+        _crLogs cr @?= Nothing
+        _crContinuation cr @?= Nothing
+        _crMetaData cr @?= Nothing
+        _crEvents cr @?= []
+        case _crResult cr of
+            PactResultErr e -> do
+                _peType e @?= ErrorType "TxExpired"
+                _boundedText (_peMsg e) @?= "Transaction time-to-live has elapsed; it can no longer be mined."
+            r -> assertFailure ("not a failure: " <> show r)
+
+-- -------------------------------------------------------------------------- --
 -- Utils
+
+-- | Shift a time back by a number of microseconds, seconds or milliseconds.
+--
+microsBefore, secondsBefore, secondsAfter, millisBefore :: Int64 -> Time Micros -> Time Micros
+microsBefore d (Time (TimeSpan (Micros t))) = Time (TimeSpan (Micros (t - d)))
+secondsBefore s = microsBefore (s * 1_000_000)
+secondsAfter s = microsBefore (negate (s * 1_000_000))
+millisBefore ms = microsBefore (ms * 1_000)
 
 -- | An integer value of an object.
 --
