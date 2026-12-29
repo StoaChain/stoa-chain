@@ -25,6 +25,7 @@ module Chainweb.Test.Pact5.ReadLaneTest
 
 import Control.Concurrent hiding (throwTo)
 import Control.Concurrent.Async
+import Control.Concurrent.STM (atomically, newTVarIO, readTVar, writeTVar)
 import Control.Exception (AsyncException(..))
 import Control.Exception.Safe
 import Control.Lens hiding (only)
@@ -113,7 +114,9 @@ tests rdb = testGroup "Chainweb.Test.Pact5.ReadLaneTest"
         [ testCase "admits up to the pool, queues up to the depth, rejects beyond" gateAdmission
         , testCase "never loses a resource under cancellation" gateCancellation
         , testCase "a pause gives out nothing, and is given up while a resource stays in use" gatePause
+        , testCase "a held gate gives out nothing until the hold ends" gateHold
         ]
+    , testCase "block work counts submitted block messages until they finish, and only those" (blockWorkCount rdb)
     , testGroup "read lane"
         [ testCase "opening the lane does not touch the database file" (openingTouchesNothing rdb)
         , testCase "connections are read-only, the block path keeps its durability settings" (connectionsReadOnly rdb)
@@ -225,6 +228,43 @@ gatePause = do
   where
     admittedOk = either (const False) (const True)
 
+-- | While its hold condition is true the gate gives out nothing, though
+-- resources are free; a request waits, and is served when the hold ends, or
+-- times out.
+gateHold :: IO ()
+gateHold = do
+    held <- newTVarIO True
+    gate <- newGateHeldBy (readTVar held) [1 :: Int] 4
+    withGate gate 30_000 return >>= (@?= Left GateTimeout)
+    waiter <- async $ withGate gate 5_000_000 return
+    waitUntil "one request waiting" $ (== 1) <$> gateWaiting gate
+    gateBusy gate >>= (@?= 0)
+    atomically $ writeTVar held False
+    wait waiter >>= (@?= Right 1)
+    withGate gate 30_000 return >>= (@?= Right 1)
+
+-- | 'pactQueueBlockWork': true from the submission of a block message until
+-- its caller is done with it, and not for other messages. No Pact service
+-- runs on this queue, so the messages stay pending until cancelled.
+blockWorkCount :: RocksDb -> IO ()
+blockWorkCount _ = do
+    q <- newPactQueue 16
+    let blockWork = atomically (pactQueueBlockWork q)
+    blockWork >>= (@?= False)
+    cmd <- buildCwCmdNoParse v ((defaultCmd chain) { _cbRPC = mkExec' "1" })
+    localCall <- async $ local Nothing Nothing Nothing cmd q
+    threadDelay 50_000
+    blockWork >>= (@?= False)
+    let gh = ParentHeader (genesisBlockHeader v chain)
+    nb1 <- async $ newBlock noMiner NewBlockEmpty gh q
+    nb2 <- async $ newBlock noMiner NewBlockEmpty gh q
+    waitUntil "block work after a new block request" blockWork
+    cancel nb1
+    blockWork >>= (@?= True)
+    cancel nb2
+    waitUntil "no block work after the requests ended" (not <$> blockWork)
+    cancel localCall
+
 -- -------------------------------------------------------------------------- --
 -- Fixture: one chain, its Pact state in a SQLite file, the read lane on it
 
@@ -282,7 +322,7 @@ mkFixture rlc baseRdb = do
     laneVar <- liftIO newEmptyMVar
     doneVar <- liftIO newEmptyMVar
     (_, laneThread) <- allocate
-        (async $ withReadLane logger v chain bhdb (_bdbPayloadDb tdb) dbFile psConfig $ \ml ->
+        (async $ withReadLane logger v chain bhdb (_bdbPayloadDb tdb) dbFile psConfig (pactQueueBlockWork queue) $ \ml ->
             putMVar laneVar ml >> takeMVar doneVar)
         (\a -> putMVar doneVar () >> void (waitCatch a))
     lane <- liftIO $ either (\_ -> error "withReadLane failed") id
@@ -450,7 +490,7 @@ openingTouchesNothing rdb = runResourceT $ do
     bhdb <- liftIO $ getWebBlockHeaderDb (_bdbWebBlockHeaderDb tdb) chain
     logger <- liftIO getTestLogger
     let psConfig = testPactServiceConfig { _pactReadLane = laneConfig 4 4 1_000_000 }
-    liftIO $ withReadLane logger v chain bhdb (_bdbPayloadDb tdb) dbFile psConfig $ \case
+    liftIO $ withReadLane logger v chain bhdb (_bdbPayloadDb tdb) dbFile psConfig (return False) $ \case
         Nothing -> assertFailure "the read lane did not open"
         Just lane -> do
             length (readLaneConnections lane) @?= 4
@@ -752,56 +792,94 @@ configTests = do
 -- -------------------------------------------------------------------------- --
 -- Load test
 
--- | Block validation and production latency, with no /local, with a /local
--- flood on the Pact service worker (the 3.2.1 path), and with the same flood on
--- the read lane. Prints the numbers; asserts only that every block validated.
--- Runs only with CHAINWEB_READLANE_LOAD set (CHAINWEB_READLANE_LOAD_CAPS sets
--- the number of capabilities, default 8).
+-- | Block validation and production latency with no /local, and with the same
+-- /local load on the Pact service worker (the 3.2.1 path) and on the read lane
+-- (its defaults). Two loads: paced (a fixed number of /local per second, which
+-- both paths can serve, so both do the same work) and saturating (every client
+-- sends its next /local as soon as the last one is answered). The runs are
+-- interleaved, round by round, so that a change of the machine's load affects
+-- both paths alike. Prints the numbers; asserts only that every block
+-- validated. Runs only with CHAINWEB_READLANE_LOAD set; CHAINWEB_READLANE_LOAD_
+-- CAPS, _BLOCKS, _FLOODERS, _HEAVY, _RATE and _ROUNDS set its parameters.
 loadTest :: RocksDb -> IO ()
 loadTest rdb = lookupEnv "CHAINWEB_READLANE_LOAD" >>= \case
     Nothing -> return ()
     Just _ -> do
-        caps <- maybe 8 read <$> lookupEnv "CHAINWEB_READLANE_LOAD_CAPS"
-        blocks <- maybe 30 read <$> lookupEnv "CHAINWEB_READLANE_LOAD_BLOCKS"
-        flooders <- maybe 8 read <$> lookupEnv "CHAINWEB_READLANE_LOAD_FLOODERS"
+        let env :: String -> Int -> IO Int
+            env name d = maybe d read <$> lookupEnv ("CHAINWEB_READLANE_LOAD_" <> name)
+        caps <- env "CAPS" 8
+        blocks <- env "BLOCKS" 100
+        flooders <- env "FLOODERS" 8
+        heavyN <- env "HEAVY" 4000
+        rate <- env "RATE" 200
+        rounds <- env "ROUNDS" 3
         caps0 <- getNumCapabilities
         setNumCapabilities caps
         flip finally (setNumCapabilities caps0) $ do
             Text.putStrLn $ T.pack $ printf
-                "\nread lane load test: %d capabilities, %d blocks per run, %d flood threads" caps blocks flooders
-            let paused rlc = rlc { _readLanePauseEvery = _readLanePauseEvery defaultReadLaneConfig }
-            results <- sequence
-                [ loadRun rdb "no /local" disabledReadLaneConfig 0 blocks
-                , loadRun rdb "flood on the Pact service worker (3.2.1)" disabledReadLaneConfig flooders blocks
-                , loadRun rdb "flood on the read lane, 2 readers, no pauses" (laneConfig 2 64 2_000_000) flooders blocks
-                , loadRun rdb "flood on the read lane, 2 readers (default)" (paused $ laneConfig 2 64 2_000_000) flooders blocks
-                , loadRun rdb "flood on the read lane, 4 readers" (paused $ laneConfig 4 64 2_000_000) flooders blocks
-                ]
-            forM_ results (Text.putStrLn . T.pack)
+                "\nread lane load test: %d capabilities, %d blocks per run, %d clients, heavy call (enumerate 0 %d), %d interleaved rounds"
+                caps blocks flooders heavyN rounds
+            let lane = (laneConfig 2 64 2_000_000) { _readLanePauseEvery = _readLanePauseEvery defaultReadLaneConfig }
+                modes = [("3.2.1 (/local on the Pact service worker)", disabledReadLaneConfig), ("read lane (2 readers, defaults)", lane)]
+                loads = [(printf "paced %d/s" rate, Just rate), ("saturating", Nothing)]
+            base <- forM [1 .. rounds] $ \_ -> loadRun rdb heavyN disabledReadLaneConfig 0 Nothing blocks
+            Text.putStrLn $ T.pack $ summary "no /local" base
+            forM_ loads $ \(loadName, pace) -> do
+                rs <- forM [1 .. rounds] $ \_ -> forM modes $ \(_, rlc) -> loadRun rdb heavyN rlc flooders pace blocks
+                forM_ (zip [0 :: Int ..] modes) $ \(i, (modeName, _)) ->
+                    Text.putStrLn $ T.pack $ summary (loadName <> ", " <> modeName) (map (!! i) rs)
 
-loadRun :: RocksDb -> String -> ReadLaneConfig -> Int -> Int -> IO String
-loadRun rdb label rlc flooders blocks = runResourceT $ do
+data LoadResult = LoadResult
+    { _lrNewBlock :: ![Double]
+    , _lrValidate :: ![Double]
+    , _lrServed :: !Int
+    , _lrBusy :: !Int
+    , _lrPerSecond :: !Double
+    , _lrLocal :: ![Double]
+    , _lrWal :: !Integer
+    }
+
+-- | Over the rounds: the median of the per-run p50 and p95, the largest max.
+summary :: String -> [LoadResult] -> String
+summary label rs = printf
+    "%-55s newBlock ms p50 %5.1f p95 %5.1f max %6.1f | validateBlock ms p50 %5.1f p95 %5.1f max %6.1f | /local %5.0f/s (ms p50 %5.1f p95 %6.1f), 429 %d | WAL max %d bytes"
+    label
+    (med (pct 50 . _lrNewBlock)) (med (pct 95 . _lrNewBlock)) (mx _lrNewBlock)
+    (med (pct 50 . _lrValidate)) (med (pct 95 . _lrValidate)) (mx _lrValidate)
+    (med _lrPerSecond) (1000 * med (pct 50 . _lrLocal)) (1000 * med (pct 95 . _lrLocal))
+    (sum (map _lrBusy rs)) (maximum (0 : map _lrWal rs))
+  where
+    med f = pct 50 (map f rs)
+    mx f = maximum (0 : concatMap f rs)
+
+loadRun :: RocksDb -> Int -> ReadLaneConfig -> Int -> Maybe Int -> Int -> IO LoadResult
+loadRun rdb heavyN rlc flooders pace blocks = runResourceT $ do
     fx <- mkFixture rlc rdb
     liftIO $ do
         seedHistory fx
         -- a heavier /local next to the cheap ones of the battery
         heavy <- buildCwCmdNoParse v ((defaultCmd chain)
-            { _cbRPC = mkExec' "(fold (+) 0 (enumerate 0 4000))"
+            { _cbRPC = mkExec' $ "(fold (+) 0 (enumerate 0 " <> sshow heavyN <> "))"
             , _cbNonce = Just "heavy"
-            , _cbGasLimit = GasLimit (Gas 100_000)
+            , _cbGasLimit = GasLimit (Gas 10_000_000)
             })
         battery <- (("heavy", LocalCall Nothing Nothing Nothing heavy) :) <$> localBattery
         stop <- newIORef False
         served <- newIORef (0 :: Int)
         busyN <- newIORef (0 :: Int)
         localTimes <- newIORef ([] :: [Double])
-        let flooder = forever' stop $ forM_ battery $ \(_, call) -> do
+        -- paced: each client keeps to its share of the rate
+        let interval = maybe 0 (\r -> fromIntegral flooders / fromIntegral r) pace :: Double
+            -- only calls that end while blocks are produced count
+            flooder = forever' stop $ forM_ battery $ \(_, call) -> readIORef stop >>= \s -> unless s $ do
                 (r, t) <- timed $ try (runLocal (_fxLaneService fx) call)
-                case r of
+                counting <- not <$> readIORef stop
+                when counting $ case r of
                     Left (_ :: ReadLaneBusy) -> atomicModifyIORef' busyN (\n -> (n + 1, ()))
                     Right _ -> do
                         atomicModifyIORef' served (\n -> (n + 1, ()))
                         atomicModifyIORef' localTimes (\ts -> (t : ts, ()))
+                when (interval > t) $ threadDelay (round ((interval - t) * 1_000_000))
         (newBlockTimes, validateTimes, elapsed) <- withAsync (replicateConcurrently_ flooders flooder) $ \flood -> do
             (res, el) <- timed $ forM [1 .. blocks] $ \i -> do
                 xfer <- buildCwCmd v ((transfer (fromIntegral (i `mod` 50 + 1))) { _cbNonce = Just ("load-" <> sshow i) })
@@ -814,15 +892,15 @@ loadRun rdb label rlc flooders blocks = runResourceT $ do
         lts <- readIORef localTimes
         walBytes <- either (\(_ :: IOException) -> 0) id
             <$> try (withBinaryFile (_fxDbFile fx <> "-wal") ReadMode hFileSize)
-        return $ printf
-            "%-45s newBlock ms p50 %7.1f p95 %7.1f max %7.1f | validateBlock ms p50 %7.1f p95 %7.1f max %7.1f | /local served %6d (%6.0f/s, p50 %6.1f ms) 429 %5d | WAL %8d bytes"
-            label
-            (pct 50 newBlockTimes) (pct 95 newBlockTimes) (maximum' newBlockTimes)
-            (pct 50 validateTimes) (pct 95 validateTimes) (maximum' validateTimes)
-            n (fromIntegral n / elapsed) (pct 50 lts) b walBytes
-  where
-    maximum' [] = 0
-    maximum' xs = maximum xs
+        return LoadResult
+            { _lrNewBlock = newBlockTimes
+            , _lrValidate = validateTimes
+            , _lrServed = n
+            , _lrBusy = b
+            , _lrPerSecond = fromIntegral n / elapsed
+            , _lrLocal = lts
+            , _lrWal = walBytes
+            }
 
 -- | 'advance', timing newBlock and validateBlock (milliseconds).
 timedAdvance :: Fixture -> [Pact5.Transaction] -> IO (Double, Double)

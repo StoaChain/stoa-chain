@@ -36,6 +36,12 @@
 -- * block validation and block production keep the Pact service worker to
 --   themselves: their queue, their order and their SQLite connection are
 --   untouched (the block path's connection keeps 'chainwebPragmas');
+-- * blocks first: while the chain's Pact service has block work submitted or
+--   running (validation, production, sync), the lane starts no new read.
+--   Block work never waits for @/local@; it shares the machine at most with
+--   the reads that were already running when it was submitted (in 3.2.1
+--   @/local@ queued behind block work in the same way, but block work also
+--   waited for a @/local@ that was running);
 -- * the lane cannot write: its connections are opened read-only with
 --   @query_only@ on, and @/local@ only ever reads (its effects stay in memory
 --   and are rolled back, as before);
@@ -87,6 +93,7 @@ module Chainweb.Pact.Service.ReadLane
 
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+import Control.Concurrent.STM (STM)
 import Control.DeepSeq (NFData)
 import Control.Exception.Safe
 import Control.Monad (forever, unless, void)
@@ -230,16 +237,20 @@ withReadLane
     -> FilePath
         -- ^ the chain's Pact SQLite database file
     -> PactServiceConfig
+    -> STM Bool
+        -- ^ whether the chain's Pact service has block work submitted or
+        -- running ('Chainweb.Pact.Service.PactQueue.pactQueueBlockWork'):
+        -- while it has, the lane starts no new read
     -> (Maybe ReadLane -> IO a)
     -> IO a
-withReadLane logger v cid bhdb pdb dbFile config inner
+withReadLane logger v cid bhdb pdb dbFile config blockWork inner
     | not (readLaneEnabled rlc) = do
         logg Info "read lane off: /local is served by the Pact service worker"
         inner Nothing
     | otherwise = withReaders (int (_readLaneWorkers rlc)) [] $ \case
         [] -> inner Nothing
         readers -> do
-            gate <- newGate readers (int (_readLaneQueueDepth rlc))
+            gate <- newGateHeldBy blockWork readers (int (_readLaneQueueDepth rlc))
             walRef <- newIORef Nothing
             walLock <- newMVar ()
             logg Info $ "read lane on: " <> sshow (length readers) <> " read-only readers"

@@ -49,6 +49,7 @@ import qualified Chainweb.Mempool.InMemTypes as Mempool
 import Chainweb.Mempool.Mempool (MempoolBackend)
 import Chainweb.Pact.Backend.Utils (chainDbFileName)
 import Chainweb.Pact.Service.PactInProcApi
+import Chainweb.Pact.Service.PactQueue (pactQueueBlockWork)
 import Chainweb.Pact.Service.ReadLane (withReadLane, readLaneService)
 import Chainweb.Pact.Types
 import Chainweb.Payload.PayloadStore
@@ -111,7 +112,7 @@ withChainResources
           -- /local runs on read-only readers of its own, next to the Pact
           -- service worker, unless the read lane is configured off
           withReadLane logger v cid cdb payloadDb (pactDbDir </> chainDbFileName cid)
-                       pactConfig $ \readLane -> do
+                       pactConfig (pactQueueBlockWork requestQ) $ \readLane -> do
             let pex = pes requestQ readLane
             putMVar pexMv pex
 

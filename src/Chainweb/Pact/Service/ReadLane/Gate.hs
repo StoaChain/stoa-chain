@@ -18,7 +18,8 @@
 -- @Retry-After@: the node gets louder under load instead of only slower.
 --
 -- The gate can also be paused ('pauseGate'): for a moment it gives out no
--- resource, so that none is in use.
+-- resource, so that none is in use. And it can be held by a condition
+-- ('newGateHeldBy'): while the condition holds it gives out no resource.
 --
 -- The gate knows nothing about Pact or SQLite, so that it can be tested on its
 -- own.
@@ -26,6 +27,7 @@
 module Chainweb.Pact.Service.ReadLane.Gate
 ( Gate
 , newGate
+, newGateHeldBy
 , gateSize
 , gateQueueDepth
 , Rejection(..)
@@ -64,6 +66,8 @@ data Gate r = Gate
         -- ^ number of requests in the waiting room
     , _gateClosed :: !(TVar Bool)
         -- ^ while 'True' no request is given a resource ('pauseGate')
+    , _gateHold :: !(STM Bool)
+        -- ^ while 'True' no request is given a resource ('newGateHeldBy')
     , _gateCounters :: !(TVar GateCounters)
     }
 
@@ -111,12 +115,21 @@ zeroCounters = GateCounters 0 0 0 0 0 0 0
 -- A negative depth is treated as 0 (no waiting room).
 --
 newGate :: [r] -> Int -> IO (Gate r)
-newGate rs depth = Gate
+newGate = newGateHeldBy (return False)
+
+-- | Like 'newGate', but while the given condition holds no request is given a
+-- resource: requests wait in the waiting room as when every resource is busy,
+-- and are served once it no longer holds. Resources already given out are not
+-- taken back.
+--
+newGateHeldBy :: STM Bool -> [r] -> Int -> IO (Gate r)
+newGateHeldBy hold rs depth = Gate
     <$> newTVarIO rs
     <*> pure (length rs)
     <*> pure (max 0 depth)
     <*> newTVarIO 0
     <*> newTVarIO False
+    <*> pure hold
     <*> newTVarIO zeroCounters
 
 gateSize :: Gate r -> Int
@@ -184,8 +197,8 @@ withGate g maxWait act = mask $ \restore -> do
                 Nothing -> return (Left GateTimeout)
                 Just r -> Right <$> run restore r
   where
-    -- a free resource, unless the gate is paused
-    takeFree = readTVar (_gateClosed g) >>= \case
+    -- a free resource, unless the gate is paused or held
+    takeFree = ((||) <$> readTVar (_gateClosed g) <*> _gateHold g) >>= \case
         True -> return Nothing
         False -> readTVar (_gateFree g) >>= \case
             r : rest -> do

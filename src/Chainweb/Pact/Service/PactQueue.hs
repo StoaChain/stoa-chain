@@ -25,6 +25,7 @@ module Chainweb.Pact.Service.PactQueue
 , getNextRequest
 , getPactQueueStats
 , newPactQueue
+, pactQueueBlockWork
 , resetPactQueueStats
 , PactQueue
 , PactQueueStats(..)
@@ -63,6 +64,9 @@ data PactQueue = PactQueue
     , _pactQueuePactQueueValidateBlockMsgCounters :: !(IORef PactQueueCounters)
     , _pactQueuePactQueueNewBlockMsgCounters :: !(IORef PactQueueCounters)
     , _pactQueuePactQueueOtherMsgCounters :: !(IORef PactQueueCounters)
+    , _pactQueueBlockWork :: !(TVar Int)
+        -- ^ block messages (validate, new block, continue block, sync) that
+        -- were submitted and have not finished yet ('pactQueueBlockWork')
     }
 
 initPactQueueCounters :: PactQueueCounters
@@ -81,6 +85,25 @@ newPactQueue sz = PactQueue
     <*> newIORef initPactQueueCounters
     <*> newIORef initPactQueueCounters
     <*> newIORef initPactQueueCounters
+    <*> newTVarIO 0
+
+-- | Whether the Pact service has block work: a block validation, block
+-- production or chain sync message was submitted and has not finished yet.
+-- The @/local@ read lane starts no new read while it has (blocks first, see
+-- "Chainweb.Pact.Service.ReadLane").
+--
+pactQueueBlockWork :: PactQueue -> STM Bool
+pactQueueBlockWork q = (> 0) <$> readTVar (_pactQueueBlockWork q)
+
+-- | Messages counted by 'pactQueueBlockWork'.
+--
+isBlockWork :: RequestMsg r -> Bool
+isBlockWork = \case
+    ValidateBlockMsg {} -> True
+    NewBlockMsg {} -> True
+    ContinueBlockMsg {} -> True
+    SyncToBlockMsg {} -> True
+    _ -> False
 
 -- | Add a request to the Pact execution queue
 --
@@ -125,9 +148,14 @@ waitForSubmittedRequest statusRef = atomically $ do
 --
 submitRequestAnd :: PactQueue -> RequestMsg r -> (TVar (RequestStatus r) -> IO a) -> IO a
 submitRequestAnd q msg k = uninterruptibleMask $ \restore -> do
-    status <- addRequest q msg
-    restore (k status) `onException`
-        uninterruptibleMask_ (cancelSubmittedRequest status)
+    blockWork 1
+    flip finally (blockWork (-1)) $ do
+        status <- addRequest q msg
+        restore (k status) `onException`
+            uninterruptibleMask_ (cancelSubmittedRequest status)
+  where
+    blockWork d = when (isBlockWork msg) $
+        atomically $ modifyTVar' (_pactQueueBlockWork q) (+ d)
 
 -- | Submit a request and wait for it to finish; if interrupted by an
 -- asynchronous exception, *cancel the request*.
