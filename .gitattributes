@@ -33,3 +33,8 @@ test/golden/pact4-reference/** -text
 # A golden file is compared byte for byte with the output of its test, which
 # writes LF; keep it LF on every platform.
 test/golden/min-gas-price-config-expected.txt text eol=lf
+
+# The Pact files left in test/pact/ stay LF on every platform too, so that a
+# copy of a Windows checkout (the build boxes copy one) holds the bytes git
+# stores.
+test/pact/*.pact text eol=lf
