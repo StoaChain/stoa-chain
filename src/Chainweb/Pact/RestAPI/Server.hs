@@ -28,7 +28,6 @@ module Chainweb.Pact.RestAPI.Server
 , spvHandler
 , somePactServer
 , somePactServers
-, validatePact5Command
 ) where
 
 import Control.Applicative
@@ -47,11 +46,12 @@ import Data.Bifunctor (second)
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.ByteString.Lazy.Char8 as BSL8
 import qualified Data.ByteString.Short as SB
-import Data.Either (partitionEithers, isRight)
+import Data.Either (partitionEithers)
 import Data.Foldable
 import Data.Function
 import Data.HashMap.Strict (HashMap)
 import qualified Data.HashMap.Strict as HM
+import qualified Data.HashSet as HS
 import qualified Data.List as L
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NEL
@@ -121,10 +121,8 @@ import qualified Pact.JSON.Encode as J
 
 import qualified Pact.Core.ChainData as Pact5 (ChainId(..))
 import qualified Pact.Core.Command.Types as Pact5
-import qualified Pact.Core.Pretty as Pact5
 import qualified Chainweb.Pact5.Transaction as Pact5
 import qualified Chainweb.Pact5.Types as Pact5
-import qualified Chainweb.Pact5.Validations as Pact5
 import Data.Coerce
 import qualified Pact.Core.Command.Server as Pact5
 import qualified Pact.Core.Errors as Pact5
@@ -446,7 +444,11 @@ spvHandler l cdb cid (SpvRequest rk (Pact5.ChainId ptid)) = do
         <> sshow e
       Right i -> return i
 
-    tid <- chainIdFromText ptid
+    -- The target must be a chain of this network. Anything else (a number
+    -- outside the chain graph, or no number at all) is the client's error.
+    tid <- case chainIdFromText ptid of
+      Just t | HS.member t (chainIds cdb) -> return t
+      _ -> toErr $ "Invalid target chain: " <> ptid
     p <- liftIO (try $ createTransactionOutputProof cdb tid cid bhe idx) >>= \case
       Left e@SpvExceptionTargetNotReachable{} ->
         toErr $ "SPV target not reachable: " <> _spvExceptionMsg e
@@ -716,18 +718,6 @@ barf e = maybe (throwError e) return
 toPact5Unparsed :: Command Text -> Either String Pact5.UnparsedTransaction
 toPact5Unparsed c =
     Pact5.unparsedCommand =<< Aeson.eitherDecodeStrict' (J.encodeStrict c)
-
--- TODO: all of the functions in this module can instead grab the current block height from consensus
--- and pass it here to get a better estimate of what behavior is correct.
-validatePact5Command :: ChainwebVersion -> Pact5.Command Text -> Either String Pact5.Transaction
-validatePact5Command _v cmdText = case parsedCmd of
-  Right (commandParsed :: Pact5.Transaction) ->
-    if isRight (Pact5.assertCommand commandParsed)
-    then Right commandParsed
-    else Left "Command failed validation"
-  Left e -> Left $ "Pact parsing error: " ++ Pact5.renderCompactString e
-  where
-    parsedCmd = Pact5.parseCommand cmdText
 
 -- | Validate the length of the request key's underlying hash.
 --

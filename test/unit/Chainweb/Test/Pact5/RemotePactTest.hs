@@ -154,6 +154,7 @@ tests rdb = withResource' (evaluate httpManager >> evaluate cert) $ \_ ->
     testGroup "Pact5 RemotePactTest"
         [ testCaseSteps "crosschainTest" (crosschainTest rdb)
         , testCaseSteps "spvExpirationTest" (spvExpirationTest rdb)
+        , testCaseSteps "spvTargetChainTest" (spvTargetChainTest rdb)
         , testCaseSteps "spv2ProofTest" (spv2ProofTest rdb)
         , sendInvalidTxsTest rdb
         , testCaseSteps "caplistTest" (caplistTest rdb)
@@ -426,6 +427,34 @@ spvExpirationTest baseRdb _step = runResourceT $ do
             ? P.checkAll
                 [ P.fun _crResult ? P.match _PactResultErr ? P.fun _peMsg ? P.equals "Continuation error: spv verification failed: target header is not in the chain or is out of bounds"
                 ]
+
+-- | @/spv@ answers a target chain that is not a chain of the network with a
+-- 400 that names it (this used to fail with a 500), and still makes the proof
+-- for a valid target chain.
+spvTargetChainTest :: RocksDb -> Step -> IO ()
+spvTargetChainTest baseRdb step = runResourceT $ do
+    let v = pact5InstantCpmTestVersion singletonChainGraph
+    let cid = unsafeChainId 0
+    fx <- mkFixture v baseRdb
+
+    liftIO $ do
+        tx <- buildTextCmd v (defaultCmd cid)
+        send fx v cid [tx]
+        let rk = cmdToRequestKey tx
+        advanceAllChains_ fx
+
+        -- the graph has the single chain 0
+        forM_ ["1", "99", "abc", ""] $ \target -> do
+            step $ "target chain " <> show target
+            spvTxOutProofTo fx v target cid rk
+                & P.throws ? P.match _FailureResponse ? P.checkAll
+                    [ P.fun responseStatusCode ? P.equals badRequest400
+                    , P.fun responseBody ? P.equals ("Invalid target chain: " <> target)
+                    ]
+
+        step "a valid target chain"
+        TransactionOutputProofB64 _ <- spvTxOutProofTo fx v "0" cid rk
+        return ()
 
 -- | @/spv2@ over a real block. The result proof runs to the payload hash in
 -- the header of the block that holds the transaction, and its subject is the
@@ -1423,9 +1452,21 @@ spvTxOutProof :: (HasCallStack, HasFixture fx)
     -> ChainId
     -> RequestKey
     -> IO TransactionOutputProofB64
-spvTxOutProof fx v trgChain srcChain reqKey = do
+spvTxOutProof fx v trgChain = spvTxOutProofTo fx v (toText trgChain)
+
+-- | Like 'spvTxOutProof', with the target chain given as the text of the
+-- request, which need not be a chain id.
+--
+spvTxOutProofTo :: (HasCallStack, HasFixture fx)
+    => fx
+    -> ChainwebVersion
+    -> Text
+    -> ChainId
+    -> RequestKey
+    -> IO TransactionOutputProofB64
+spvTxOutProofTo fx v trgChain srcChain reqKey = do
     clientEnv <- _serviceClientEnv <$> remotePactTestFixture fx
-    let pactTrgChain = Pact5.ChainId $ toText trgChain
+    let pactTrgChain = Pact5.ChainId trgChain
     let wireReqKey = Wire.fromPact5RequestKey reqKey
     r <- runClientM (pactSpvApiClient v srcChain (SpvRequest wireReqKey pactTrgChain)) clientEnv
     either (throwM . ClientException callStack) return r
