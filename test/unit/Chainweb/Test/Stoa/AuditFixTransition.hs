@@ -63,6 +63,12 @@
 --   control, and the large one moves away by exactly its work charge, then
 --   stays there in the block at 21.
 --
+-- * The argument checks ('FlagDisableStoaArgCheckFix' cleared from the
+--   height on): an index of 2^64 acts like 0 in the block at 19 and is refused
+--   in the blocks at 20 and 21. The shift and make-list range refusal is
+--   behind no flag: an out-of-range distance or count is refused in all
+--   three blocks.
+--
 module Chainweb.Test.Stoa.AuditFixTransition
 ( tests
 ) where
@@ -151,7 +157,7 @@ chain0 = unsafeChainId 0
 forkHeight :: BlockHeight
 forkHeight = BlockHeight 20
 
--- | What the fork clears at its height: the engine's three Stoa disable flags on
+-- | What the fork clears at its height: the engine's four Stoa disable flags on
 -- every evaluation site, and 'FlagDisablePact54Fix' on @/local@ and
 -- transactions.
 switchedFlags :: ExecSite -> Set ExecutionFlag
@@ -159,7 +165,7 @@ switchedFlags site
     | site `elem` [ExecLocal, ExecCmd] = Set.insert FlagDisablePact54Fix stoaFlags
     | otherwise = stoaFlags
   where
-    stoaFlags = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaRowGasFix, FlagDisableStoaWorkGasFix]
+    stoaFlags = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaRowGasFix, FlagDisableStoaWorkGasFix, FlagDisableStoaArgCheckFix]
 
 -- | What the fork adds at its height, on every evaluation site: the flag that
 -- retires natives.
@@ -322,6 +328,7 @@ tests baseRdb = testGroup "StoaAuditFix transition (test version)"
     , retiredNativesTest baseRdb
     , retiredPoseidonNameTest baseRdb
     , workGasTest baseRdb
+    , argCheckTest baseRdb
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -975,3 +982,46 @@ emptyOutputTest baseRdb = testCase "an evaluation without output: no result belo
                         resultAt pactDb atCmd forkHeight >>= assertEqual "at the height" PUnit
                     )
             return ()
+
+-- | An index of 2^64: it acts like 0 below the height, and is refused from it.
+argCheckCall :: Text
+argCheckCall = "(at 18446744073709551616 [1 2 3])"
+
+-- | A shift distance and a make-list count below the Int range, refused at
+-- every height. Both wrap to small values, so they stay harmless on an engine
+-- without the refusal too.
+shiftRefusedCall, makeListRefusedCall :: Text
+shiftRefusedCall = "(shift 1 -18446744073709551615)"
+makeListRefusedCall = "(length (make-list -18446744073709551614 7))"
+
+argCheckTest :: RocksDb -> TestTree
+argCheckTest baseRdb = testCaseSteps "the argument checks: an index of 2^64 works in the block at 19 and is refused from 20; shift and make-list refuse out-of-range values in every block" $ \step ->
+    runResourceT $ do
+        fx <- mkFixture v baseRdb
+        liftIO $ do
+            let callTx :: Text -> Text -> IO (Command Text)
+                callTx nonce code = buildTextCmd v
+                    $ set cbNonce (Just nonce)
+                    $ set cbRPC (mkExec' code)
+                    $ set cbGasLimit (GasLimit (Gas 10_000))
+                    $ defaultCmd chain0
+                block :: Text -> IO [Maybe TestPact5CommandResult]
+                block tag = do
+                    idx <- callTx ("ac-at-" <> tag) argCheckCall
+                    sh <- callTx ("ac-sh-" <> tag) shiftRefusedCall
+                    ml <- callTx ("ac-ml-" <> tag) makeListRefusedCall
+                    sendMineAndPoll fx [idx, sh, ml]
+                refusedAt h =
+                    [ failedAt h "shift distance out of range"
+                    , failedAt h "make-list count out of range"
+                    ]
+
+            step "mine until the newest blocks are at 18"
+            mineTo fx (forkHeight - 2)
+
+            step "the block at 19: the index acts like 0; shift and make-list are refused"
+            block "19" >>= P.list (okAt (forkHeight - 1) : refusedAt (forkHeight - 1))
+
+            step "the blocks at 20 and 21: the index is refused too"
+            block "20" >>= P.list (failedAt forkHeight "Array index out of bounds" : refusedAt forkHeight)
+            block "21" >>= P.list (failedAt (forkHeight + 1) "Array index out of bounds" : refusedAt (forkHeight + 1))
