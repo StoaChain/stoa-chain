@@ -400,7 +400,6 @@ library
         , mwc-random >= 0.13
         , network >= 3.1.2
         , optparse-applicative >= 0.14
-        , pact >= 4.2.0.1
         , pact-json >= 0.1
         , pact-time >=0.3.0.1
         , pact-time:numeric >=0.3.0.1
@@ -627,7 +626,6 @@ library chainweb-test-utils
         , network >= 3.1.2
         , patience >= 0.3
         , http-client-tls >=0.3
-        , pact
         , pact-json >= 0.1
         , pact-time:numeric >=0.3.0.1
         , pact-tng >=5.0
@@ -793,7 +791,6 @@ test-suite chainweb-tests
         , mtl >= 2.3
         , network >= 3.1.2
         , optparse-applicative >= 0.14
-        , pact
         , pact-json >= 0.1
         , pact-time:numeric >=0.3.0.1
         , pact-tng
