@@ -61,7 +61,6 @@ module Chainweb.Difficulty
 
 -- * Difficulty Adjustment
 , adjust
-, legacyAdjust
 ) where
 
 import Control.DeepSeq
@@ -335,29 +334,3 @@ adjust (BlockDelay bd) (WindowWidth ww) (TimeSpan delta) (HashTarget oldTarget) 
         $ ceiling
         $ (actualEpochTime / targetedEpochTime)
         * int oldTarget
-
--- | legacy target computation
---
--- This is used when 'oldDaGuard' is active.
---
-legacyAdjust
-    :: BlockDelay
-    -> WindowWidth
-    -> TimeSpan Micros
-        -- ^ the actual time of the last epoch: creation time minus the epoch
-        -- start time of the last block in the (previous) epoch
-    -> HashTarget
-        -- ^ the hash target of the (previous) epoch, i.e. the hash target of
-        -- the last header in the (previous) epoch
-    -> HashTarget
-        -- ^ the hash target of the new epoch
-legacyAdjust (BlockDelay bd) (WindowWidth ww) (TimeSpan delta) (HashTarget oldTarget) = newTarget
-  where
-    newDiff :: Rational
-    newDiff = oldDiff * int bd * int ww / int delta
-
-    oldDiff :: Rational
-    oldDiff = int maxTargetWord / int oldTarget
-
-    newTarget :: HashTarget
-    newTarget = HashTarget . PowHashNat $ maxTargetWord `div` ceiling newDiff

@@ -6,33 +6,38 @@
 -- License: MIT
 -- Stability: experimental
 --
--- The header guards behind the legacy difficulty adjustment and header
--- validation rules are constant on stoa.
+-- The retired header guards were constant on stoa.
 --
--- Each of these guards switched an old rule on BELOW its fork:
+-- Four guards switched an old difficulty adjustment or header validation rule
+-- on BELOW their fork:
 --
--- * 'slowEpochGuard': the emergency difficulty adjustment after a slow epoch;
--- * 'oldTargetGuard': the epoch start and target taken from the creation time
---   of the new block itself, instead of its parent;
--- * 'oldDaGuard': the legacy difficulty adjustment ('legacyAdjust') and the
---   weaker creation time and epoch start checks that went with it;
--- * 'skipFeatureFlagValidationGuard': no fork vote and fork number checks.
+-- * @slowEpochGuard@ ('SlowEpoch'): the emergency difficulty adjustment after
+--   a slow epoch;
+-- * @oldTargetGuard@ ('OldTargetGuard'): the epoch start and target taken from
+--   the creation time of the new block itself, instead of its parent;
+-- * @oldDaGuard@ ('OldDAGuard'): the legacy difficulty adjustment
+--   (@legacyAdjust@) and the weaker creation time and epoch start checks that
+--   went with it;
+-- * @skipFeatureFlagValidationGuard@ ('SkipFeatureFlagValidation'): no fork
+--   vote and fork number checks.
 --
--- On stoa all four forks are at genesis, so each guard is False at every
--- height of every chain: no stoa header was ever produced or validated under
--- one of these rules.
+-- Each was @checkFork before@ its fork: @ForkAtBlockHeight h < forkHeight@.
+-- On stoa all four forks are at genesis, the least fork height, so each guard
+-- was False at every height of every chain, and no stoa header was ever
+-- produced or validated under one of these rules. The guards and the rules
+-- are gone; this keeps the fact their removal rests on. (Before the removal
+-- the same test called the guards themselves.)
 --
 module Chainweb.Test.Stoa.RetiredHeaderGuards
 ( tests
 ) where
 
+import Control.Lens
 import Control.Monad (forM_)
 import Data.Foldable (toList)
 
 import Chainweb.BlockHeight
 import Chainweb.Version
-import Chainweb.Version.Guards
-    (oldDaGuard, oldTargetGuard, skipFeatureFlagValidationGuard, slowEpochGuard)
 import Chainweb.Version.Stoa (stoa)
 
 import Test.Tasty
@@ -44,20 +49,23 @@ tests = testGroup "Stoa: the legacy header guards are constant"
         assertEqual "chains" 10 (length stoaChains)
 
     , testCase "each guard is False at every height on every chain" $
-        forM_ guards $ \(name, g) -> forM_ stoaChains $ \cid -> forM_ heights $ \h ->
-            assertBool (name <> " " <> show (cid, h)) (not (g stoa cid h))
+        forM_ retiredForks $ \f -> forM_ stoaChains $ \cid -> forM_ heights $ \h ->
+            assertBool (show (f, cid, h)) (not (ForkAtBlockHeight h < forkHeight f cid))
+
+    , testCase "each fork is at genesis on every chain" $
+        forM_ retiredForks $ \f -> forM_ stoaChains $ \cid ->
+            assertEqual (show (f, cid)) ForkAtGenesis (forkHeight f cid)
     ]
 
-guards :: [(String, ChainwebVersion -> ChainId -> BlockHeight -> Bool)]
-guards =
-    [ ("slowEpochGuard", slowEpochGuard)
-    , ("oldTargetGuard", oldTargetGuard)
-    , ("oldDaGuard", oldDaGuard)
-    , ("skipFeatureFlagValidationGuard", skipFeatureFlagValidationGuard)
-    ]
+-- | The forks of the retired guards.
+retiredForks :: [Fork]
+retiredForks = [SlowEpoch, OldTargetGuard, OldDAGuard, SkipFeatureFlagValidation]
+
+forkHeight :: Fork -> ChainId -> ForkHeight
+forkHeight f cid = stoa ^?! versionForks . at f . _Just . atChain cid
 
 -- | Genesis, the first blocks, both sides of every stoa fork height, the tip
--- when this was written, and far above. The header code calls 'oldDaGuard'
+-- when this was written, and far above. The header code called @oldDaGuard@
 -- with the height of the new block, one above its parent; the list covers
 -- both.
 heights :: [BlockHeight]

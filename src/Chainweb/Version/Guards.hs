@@ -2,9 +2,6 @@
 {-# LANGUAGE ImportQualifiedPost #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
--- TODO Remove this when checkFork' will be used for real
-{-# OPTIONS_GHC -Wno-unused-top-binds #-}
-
 -- |
 -- Module: Chainweb.Version.Guards
 -- Copyright: Copyright © 2023 Kadena LLC.
@@ -40,12 +37,6 @@ module Chainweb.Version.Guards
     , minimumBlockHeaderHistory
     , activeInitialGasModel
     , pact5Serialiser
-
-    -- ** BlockHeader Validation Guards
-    , slowEpochGuard
-    , oldTargetGuard
-    , skipFeatureFlagValidationGuard
-    , oldDaGuard
     ) where
 
 import Chainweb.BlockHeight
@@ -79,10 +70,6 @@ checkFork'
     -> Fork -> ChainwebVersion -> ChainId -> ForkNumber -> Bool
 checkFork' p f v cid fn = p (ForkAtForkNumber fn) (getForkHeight f v cid)
 
-
-after :: ForkHeight -> ForkHeight -> Bool
-after = (>)
-
 atOrAfter :: ForkHeight -> ForkHeight -> Bool
 atOrAfter = (>=)
 
@@ -90,7 +77,7 @@ before :: ForkHeight -> ForkHeight -> Bool
 before = (<)
 
 -- -------------------------------------------------------------------------- --
--- Header Validation Guards
+-- Guards
 --
 -- The guards in this section encode when changes to validation rules for blocks
 -- on the chain become effective.
@@ -114,51 +101,6 @@ before = (<)
 -- and provides all information needed for maintaining the code or code that
 -- depends on it.
 --
-
--- | Turn off slow epochs (emergency DA) for blocks.
---
--- Emergency DA is considered a misfeature.
---
--- It's intended purpose is to prevent chain hopping attacks, where an attacker
--- temporarily adds a large amount of hash power, thus increasing the
--- difficulty. When the hash power is removed, the remaining hash power may not
--- be enough to reach the next block in reasonable time.
---
--- In practice, emergency DAs cause more problems than they solve. In
--- particular, they increase the chance of deep forks. Also they make the
--- behavior of the system unpredictable in states of emergency, when stability
--- is usually more important than throughput.
---
-slowEpochGuard
-    :: ChainwebVersion
-    -> ChainId
-    -> BlockHeight
-        -- ^ BlockHeight of parent Header
-    -> Bool
-slowEpochGuard = checkFork before SlowEpoch
-
--- | Use the current block time for computing epoch start date and
--- target.
---
--- When this guard is switched off, there will be a single epoch of just 119
--- blocks. The target computation won't compensate for that, since the effects
--- are marginal.
---
-oldTargetGuard :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-oldTargetGuard = checkFork before OldTargetGuard
-
--- | Skip validation of feature flags.
---
--- Unused feature flag bits are supposed to be set to 0. As of Chainweb 1.7, the
--- Feature Flag bytes and Nonce bytes have switched places in `BlockHeader`. For
--- live chains, enforcing the following condition must be ignored for the
--- historical blocks for which both the Nonce and Flags could be anything.
---
-skipFeatureFlagValidationGuard :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-skipFeatureFlagValidationGuard = checkFork before SkipFeatureFlagValidation
-
-oldDaGuard :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-oldDaGuard = checkFork before OldDAGuard
 
 -----------------
 -- Payload validation guards
