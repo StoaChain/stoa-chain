@@ -21,6 +21,7 @@ import System.Environment
 import System.LogLevel
 
 import Test.Tasty
+import Test.Tasty.Ingredients.Basic (listingTests)
 import Test.Tasty.JsonReporter
 import Test.Tasty.QuickCheck
 
@@ -93,8 +94,13 @@ main = do
     withTempRocksDb "chainweb-tests" $ \rdb ->
         runResourceT $ do
             (h0, db) <- withToyDB rdb toyChainId
+            -- tasty uses the first ingredient that applies, and the console
+            -- and JSON reporter always applies. listingTests must come
+            -- before it, or -l (--list-tests) runs the whole suite instead
+            -- of printing the test names.
             liftIO
-                $ defaultMainWithIngredients (consoleAndJsonReporter : defaultIngredients)
+                $ defaultMainWithIngredients
+                    (listingTests : consoleAndJsonReporter : defaultIngredients)
                 $ adjustOption adj
                 $ testGroup "Chainweb Tests"
                 $ mempoolTestSuite db h0
