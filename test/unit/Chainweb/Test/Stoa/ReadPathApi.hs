@@ -14,13 +14,21 @@
 --   command stopped. @gas@ stays what it was, the gas the command is charged,
 --   which for a command that fails is its whole gas limit, as in a block.
 --
+-- * @\/poll@ reports, for a transaction found in a block, the height of the
+--   chain's newest block (@currentBlockHeight@) and how many blocks are on top
+--   of the one it is in (@confirmationDepth@).
+--
 module Chainweb.Test.Stoa.ReadPathApi
     ( tests
     ) where
 
-import Control.Lens (set)
+import Control.Lens (set, view, (^.))
+import Control.Monad (replicateM_)
+import Control.Monad.IO.Class (liftIO)
+import Control.Monad.Trans.Resource (runResourceT)
 import Data.Aeson qualified as A
 import Data.Aeson.KeyMap qualified as A.KeyMap
+import Data.HashMap.Strict qualified as HM
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Lazy qualified as TL
@@ -41,19 +49,25 @@ import Pact.Core.Names
 import Pact.Core.PactValue (PactValue(..))
 import Pact.JSON.Encode qualified as J
 
+import Chainweb.BlockHeader (blockHeight)
+import Chainweb.BlockHeight (BlockHeight)
 import Chainweb.ChainId
+import Chainweb.Cut (_cutMap)
+import Chainweb.CutDB (cut)
 import Chainweb.Graph (singletonChainGraph)
 import Chainweb.Pact.Types
 import Chainweb.Storage.Table.RocksDB
 import Chainweb.Test.Orphans.Pact (arbitraryCommandResultWithEvents, arbitraryMaybe, arbitraryPactIdentifier)
 import Chainweb.Test.Pact5.CmdBuilder
-import Chainweb.Test.Pact5.RemotePactTest (local, mkFixture)
+import Chainweb.Test.Pact5.CutFixture qualified as CutFixture
+import Chainweb.Test.Pact5.RemotePactTest (Fixture, local, mkFixture, pollWithDepth, send)
 import Chainweb.Test.TestVersions
 import Chainweb.Test.Utils (withResourceT)
 
 tests :: RocksDb -> TestTree
 tests rdb = testGroup "Chainweb.Test.Stoa.ReadPathApi"
     [ localGasConsumedTests rdb
+    , pollDepthTests rdb
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -181,7 +195,57 @@ genCommandResult = do
             }
 
 -- -------------------------------------------------------------------------- --
+-- /poll: currentBlockHeight and confirmationDepth
+
+pollDepthTests :: RocksDb -> TestTree
+pollDepthTests rdb = testCase "/poll reports the chain's height and the depth of the block" $ runResourceT $ do
+    fx <- mkFixture v rdb
+    liftIO $ do
+        cmd <- buildTextCmd v (defaultCmd cid)
+        let rk = cmdToRequestKey cmd
+        send fx v cid [cmd]
+        CutFixture.advanceAllChains_ fx
+        mined <- tipHeight fx
+        pollMetaData fx rk Nothing >>= depthIs mined mined 0
+
+        replicateM_ 2 (CutFixture.advanceAllChains_ fx)
+        tip <- tipHeight fx
+        tip @?= mined + 2
+        pollMetaData fx rk Nothing >>= depthIs mined tip 2
+
+        -- it is the depth that ?confirmationDepth= asks for
+        pollMetaData fx rk (Just (ConfirmationDepth 2)) >>= depthIs mined tip 2
+        pollWithDepth fx v cid [rk] (Just (ConfirmationDepth 3)) >>= (@?= [Nothing])
+  where
+    v = pact5InstantCpmTestVersion singletonChainGraph
+    cid = unsafeChainId 0
+
+    tipHeight :: Fixture -> IO BlockHeight
+    tipHeight fx = do
+        cf <- CutFixture.cutFixture fx
+        c <- cf ^. CutFixture.fixtureCutDb . cut
+        maybe (assertFailure "no block on the chain") (return . view blockHeight) (HM.lookup cid (_cutMap c))
+
+    pollMetaData :: Fixture -> RequestKey -> Maybe ConfirmationDepth -> IO A.Object
+    pollMetaData fx rk depth = pollWithDepth fx v cid [rk] depth >>= \case
+        [Just cr] | Just (A.Object o) <- _crMetaData cr -> return o
+        r -> assertFailure ("no result with metadata: " <> show r)
+
+    depthIs :: BlockHeight -> BlockHeight -> Integer -> A.Object -> IO ()
+    depthIs mined current depth o = do
+        number "blockHeight" o @?= Just (fromIntegral mined)
+        number "currentBlockHeight" o @?= Just (fromIntegral current)
+        number "confirmationDepth" o @?= Just depth
+
+-- -------------------------------------------------------------------------- --
 -- Utils
+
+-- | An integer value of an object.
+--
+number :: A.Key -> A.Object -> Maybe Integer
+number k o = case A.KeyMap.lookup k o of
+    Just (A.Number n) -> Just (floor n)
+    _ -> Nothing
 
 -- | The command result of a @\/local@ response as a JSON object, with every
 -- key the node sent.

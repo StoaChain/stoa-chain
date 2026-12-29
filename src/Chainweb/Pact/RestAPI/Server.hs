@@ -286,7 +286,10 @@ pollHandler
     -> Handler Pact5.PollResponse
 pollHandler logger cdb cid pact mem confDepth (Pact5.PollRequest request) = do
     liftIO $! logg Info $ PactCmdLogPoll $ fmap Pact5.requestKeyToB64Text request
-    Pact5.PollResponse <$!> liftIO (internalPoll logger pdb bdb mem pact confDepth request)
+    -- The chain's newest block, read once, before the lookup. The results say
+    -- how deep they are below it.
+    tip <- liftIO $ HM.lookup cid . _cutMap <$> CutDB._cut cdb
+    Pact5.PollResponse <$!> liftIO (internalPoll logger pdb bdb mem pact tip confDepth request)
   where
     pdb = view CutDB.cutDbPayloadDb cdb
     bdb = fromJuste $ preview (CutDB.cutDbBlockHeaderDb cid) cdb
@@ -328,7 +331,7 @@ listenHandler logger cdb cid pact mem (Pact5.ListenRequest key) = do
 
         poll :: BlockHeader -> Handler Pact5.ListenResponse
         poll bh = do
-          hm <- liftIO $ internalPoll logger pdb bdb mem pact Nothing (pure key)
+          hm <- liftIO $ internalPoll logger pdb bdb mem pact Nothing Nothing (pure key)
           if HM.null hm
           then go bh
           else pure $! Pact5.ListenResponse $ snd $ unsafeHead "Chainweb.Pact.RestAPI.Server.listenHandler.poll" $ HM.toList hm
@@ -535,10 +538,13 @@ internalPoll
     -> BlockHeaderDb
     -> MempoolBackend Pact5.UnparsedTransaction
     -> PactExecutionService
+    -> Maybe BlockHeader
+        -- ^ The newest block of the chain, if the results report how deep they
+        -- are below it (@\/poll@ does, @\/listen@ does not).
     -> Maybe ConfirmationDepth
     -> NonEmpty Pact5.RequestKey
     -> IO (HashMap Pact5.RequestKey (Pact5.CommandResult Pact5.Hash Pact5.PactOnChainError))
-internalPoll logger pdb bhdb mempool pactEx confDepth requestKeys0 = do
+internalPoll logger pdb bhdb mempool pactEx tip confDepth requestKeys0 = do
     let dbg txt = logFunctionText logger Debug txt
     -- get leaf block header for our chain from current best cut
     results0 <- _pactLookup pactEx cid confDepth (coerce requestKeys)
@@ -623,12 +629,27 @@ internalPoll logger pdb bhdb mempool pactEx confDepth requestKeys0 = do
 
     enrichCR :: BlockHeader -> Pact5.CommandResult i e -> Pact5.CommandResult i e
     enrichCR bh = set Pact5.crMetaData
-      (Just $ object
+      (Just $ object $
        [ "blockHeight" .= view blockHeight bh
        , "blockTime" .= view blockCreationTime bh
        , "blockHash" .= view blockHash bh
        , "prevBlockHash" .= view blockParent bh
-       ])
+       ] <> depthBelowTip bh)
+
+    -- @currentBlockHeight@, the height of the chain's newest block, and
+    -- @confirmationDepth@, the number of blocks on top of the block @bh@ (0 if
+    -- it is the newest). It is the depth that @?confirmationDepth=@ asks for:
+    -- a request with @?confirmationDepth=n@ finds the transaction once this
+    -- number is @n@ or more. The lookup can see a block newer than the tip read
+    -- before it; then that block is the newest.
+    depthBelowTip :: BlockHeader -> [(Aeson.Key, Aeson.Value)]
+    depthBelowTip bh = case tip of
+        Nothing -> []
+        Just t ->
+            let current = max (view blockHeight t) (view blockHeight bh)
+            in [ "currentBlockHeight" .= current
+               , "confirmationDepth" .= (current - view blockHeight bh)
+               ]
 
 -- -------------------------------------------------------------------------- --
 -- Misc Utils

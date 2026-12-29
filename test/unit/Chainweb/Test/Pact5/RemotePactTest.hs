@@ -1251,6 +1251,8 @@ pollingMetadataTest baseRdb _step = runResourceT $ do
                 [ ("blockHash", P.match A._String P.succeed)
                 , ("blockHeight", P.equals (A.Number 2))
                 , ("blockTime", P.match A._Number P.succeed)
+                , ("confirmationDepth", P.equals (A.Number 0))
+                , ("currentBlockHeight", P.equals (A.Number 2))
                 , ("prevBlockHash", P.match A._String P.succeed)
                 ]
             ]
