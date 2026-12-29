@@ -149,7 +149,7 @@ tests rdb = testGroup "Chainweb.Test.Pact5.ReadLaneTest"
         ]
     , testGroup "local gas checks"
         [ testCase "a negative gas limit or gas price is refused, with the text 3.2.1 gave" (negativeGas rdb)
-        , testCase "without preflight, a gas limit over the max block gas limit is refused as preflight refuses it" (gasCap rdb)
+        , testCase "with the defaults, a /local with gas limit 100,000,000 runs past 2,000,000 gas to completion" (bigGasRead rdb)
         ]
     , testGroup "local run limit"
         [ testCase "a read longer than maxRunTime is stopped, answered as timed out, and frees its reader" (runLimitCut rdb)
@@ -1010,38 +1010,8 @@ negativeGas rdb = runResourceT $ do
             assertBool ("zero is not refused as negative: " <> T.unpack body)
                 (not ("value must be greater than 0" `T.isInfixOf` body))
 
--- | Without preflight, /local refuses a gas limit over the version's maximum
--- block gas limit (2,000,000 in the test versions) with preflight's failure;
--- exactly the maximum runs. In a batch the refusal is the command's result.
-gasCap :: RocksDb -> IO ()
-gasCap rdb = runResourceT $ do
-    fx <- mkFixture (laneConfig 2 16 2_000_000) rdb
-    liftIO $ do
-        logger <- getTestLogger
-        let app = batchApp logger (_fxLaneService fx) 20_000_000
-            failure = "Transaction Gas limit exceeds block gas limit" :: Text
-            gasCmd n g = Wire.fromPact5Command <$> buildTextCmd v
-                ((defaultCmd chain) { _cbRPC = mkExec' "1", _cbNonce = Just n, _cbGasLimit = GasLimit (Gas g) })
-        overCap <- gasCmd "cap-over" 2_000_001
-        atCap <- gasCmd "cap-at" 2_000_000
-        forM_ ["", "?signatureVerification=false", "?rewindDepth=1"] $ \q -> do
-            r <- WaiTest.runSession (postTo (apiPath ("local" <> q)) (J.encode overCap)) app
-            assertEqual ("over the cap " <> show q <> ": status") status400 (WaiTest.simpleStatus r)
-            assertEqual ("over the cap " <> show q <> ": text")
-                ("Metadata validation failed: [\"" <> failure <> "\"]")
-                (T.decodeUtf8 (LBS.toStrict (WaiTest.simpleBody r)))
-            ok <- WaiTest.runSession (postTo (apiPath ("local" <> q)) (J.encode atCap)) app
-            assertEqual ("at the cap " <> show q <> ": status") status200 (WaiTest.simpleStatus ok)
-            b <- WaiTest.runSession (postTo (apiPath ("local/batch" <> q)) (batchBody [overCap, atCap])) app
-            WaiTest.simpleStatus b @?= status200
-            batchResults b @?= [A.object [ "preflightValidationFailures" A..= [failure] ], jsonBody ok]
-        -- preflight refuses it too (it checks the node's block gas limit)
-        pf <- WaiTest.runSession (postTo (apiPath "local?preflight=true") (J.encode overCap)) app
-        WaiTest.simpleStatus pf @?= status400
-        (failure `T.isInfixOf` T.decodeUtf8 (LBS.toStrict (WaiTest.simpleBody pf))) @? "preflight refuses it as well"
-
 -- | A read that runs for about a second on the box (and uses under 1,000,000
--- gas: it is within the gas cap).
+-- gas).
 slowRead :: Text -> IO Pact5.UnparsedTransaction
 slowRead n = buildCwCmdNoParse v ((defaultCmd chain)
     { _cbRPC = mkExec' "(fold (+) 0 (enumerate 0 4000000))"
@@ -1132,6 +1102,42 @@ runLimitBigNumber rdb = runResourceT $ do
         _readLaneStatsStopped s @?= 1
         _readLaneStatsBusy s @?= 0
         forM_ (readLaneConnections (theLane fx)) $ \c -> SQ3.getAutoCommit c >>= (@?= True)
+
+-- | With the lane's defaults, as they ship, there is no run limit and no gas
+-- cap: a /local with gas limit 100,000,000 that uses more than 2,000,000 gas
+-- runs to completion on the lane, and its reader is free afterwards. The read
+-- adds up small lists of small numbers, over and over: harmless, only long
+-- (about 3 s on the box). CHAINWEB_READLANE_BIGREAD_LISTS sets how many lists
+-- of 1,000 numbers it adds up, to make it longer (it prints its gas and run
+-- time then).
+bigGasRead :: RocksDb -> IO ()
+bigGasRead rdb = runResourceT $ do
+    lists <- liftIO $ lookupEnv "CHAINWEB_READLANE_BIGREAD_LISTS"
+    let n = maybe 10000 read lists :: Int
+    budget <- liftIO $ newReadBudget defaultReadLaneConfig
+    fx <- mkFixtureWith budget defaultReadLaneConfig rdb
+    liftIO $ do
+        logger <- getTestLogger
+        cmd <- Wire.fromPact5Command <$> buildTextCmd v ((defaultCmd chain)
+            { _cbRPC = mkExec' $ "(fold (+) 0 (map (lambda (i) (fold (+) 0 (enumerate 1 1000))) (enumerate 1 " <> sshow n <> ")))"
+            , _cbNonce = Just "big-gas-read"
+            , _cbGasLimit = GasLimit (Gas 100_000_000)
+            })
+        let app = batchApp logger (_fxLaneService fx) 20_000_000
+        (r, t) <- timed $ WaiTest.runSession (postTo (apiPath "local") (J.encode cmd)) app
+        let body = jsonBody r
+            gasUsed = body ^? A.key "gas" . A._Integer
+            answer = body ^? A.key "result" . A.key "data" . A.key "int" . A._Integer
+        when (isJust lists) $ Text.putStrLn $ T.pack $ printf
+            "\nbig read: %d lists, gas %s of 100,000,000, %.1f s, status %s" n (show gasUsed) t (show (WaiTest.simpleStatus r))
+        WaiTest.simpleStatus r @?= status200
+        assertEqual "it ran to completion" (Just "success") (body ^? A.key "result" . A.key "status" . A._String)
+        assertEqual "its result" (Just (fromIntegral n * 500500)) answer
+        assertBool ("it used more than 2,000,000 gas, and less than its limit: " <> show gasUsed)
+            (maybe False (\g -> g > 2_000_000 && g < 100_000_000) gasUsed)
+        st <- readLaneStats (theLane fx)
+        _readLaneStatsStopped st @?= 0
+        _readLaneStatsBusy st @?= 0
 
 -- -------------------------------------------------------------------------- --
 -- /local at a height, and one block per batch
@@ -1432,7 +1438,8 @@ configTests = do
     _readLanePauseEvery defaultReadLaneConfig @?= 250_000
     _readLaneBatchGasLimit defaultReadLaneConfig @?= 20_000_000
     _readLaneMaxRunTime defaultReadLaneConfig @?= defaultReadLaneMaxRunTime
-    defaultReadLaneMaxRunTime @?= 10_000_000
+    -- no run limit unless an operator sets one
+    defaultReadLaneMaxRunTime @?= 0
     _readLaneNodeReaders defaultReadLaneConfig @?= 8
     let rlc = defaultReadLaneConfig
             { _readLaneWorkers = 5
@@ -1624,7 +1631,7 @@ loadRun rdb heavyN rlc flooders pace blocks = runResourceT $ do
         heavy <- buildCwCmdNoParse v ((defaultCmd chain)
             { _cbRPC = mkExec' $ "(fold (+) 0 (enumerate 0 " <> sshow heavyN <> "))"
             , _cbNonce = Just "heavy"
-            , _cbGasLimit = GasLimit (Gas 2_000_000)
+            , _cbGasLimit = GasLimit (Gas 10_000_000)
             })
         battery <- (("heavy", LocalCall Nothing Nothing Nothing heavy) :) <$> localBattery
         stop <- newIORef False
