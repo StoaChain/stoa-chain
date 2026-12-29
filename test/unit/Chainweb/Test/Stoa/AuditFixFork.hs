@@ -168,14 +168,14 @@ ctxAt v cid h = TxContext
     }
 
 disableFlags :: Set ExecutionFlag
-disableFlags = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaRowGasFix]
+disableFlags = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaRowGasFix, FlagDisableStoaWorkGasFix, FlagDisableStoaArgCheckFix]
 
 -- | The sites that carry 'FlagDisablePact54Fix' below the fork: @/local@ and
 -- transactions.
 pact54FixSites :: [ExecSite]
 pact54FixSites = [ExecLocal, ExecCmd]
 
--- | Everything a site drops at the activation height: the engine's two Stoa
+-- | Everything a site drops at the activation height: the engine's three Stoa
 -- disable flags everywhere, and 'FlagDisablePact54Fix' on @/local@ and
 -- transactions.
 switchedFlags :: ExecSite -> Set ExecutionFlag
@@ -193,12 +193,12 @@ allSites = [minBound .. maxBound]
 
 stoaFlagTests :: [TestTree]
 stoaFlagTests =
-    [ testCase "below the height every site carries both disable flags" $
+    [ testCase "below the height every site carries every disable flag" $
         forM_ stoaChains $ \cid -> forM_ preForkHeights $ \h -> forM_ allSites $ \site ->
             assertBool (show (site, cid, h))
                 (disableFlags `Set.isSubsetOf` execSiteFlags site (ctxAt stoa cid h))
 
-    , testCase "at and after the height no site carries either" $
+    , testCase "at and after the height no site carries any of them" $
         forM_ stoaChains $ \cid -> forM_ postForkHeights $ \h -> forM_ allSites $ \site ->
             assertBool (show (site, cid, h))
                 (Set.disjoint disableFlags (execSiteFlags site (ctxAt stoa cid h)))
@@ -287,7 +287,7 @@ testVersionTests =
                 (Just (AllChains ForkNever))
                 (v ^. versionForks . at StoaAuditFix)
 
-    , testCase "so every site of every other test version carries both disable flags" $
+    , testCase "so every site of every other test version carries every disable flag" $
         forM_ (filter (not . isTransitionVersion) testVersionSample) $ \v -> forM_ (toList (chainIds v)) $ \cid ->
             forM_ [BlockHeight 1, BlockHeight 20, BlockHeight 1_000, BlockHeight 10_000_000] $ \h ->
                 forM_ allSites $ \site ->

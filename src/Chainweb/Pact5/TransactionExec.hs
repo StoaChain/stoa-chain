@@ -1092,7 +1092,8 @@ data ExecSite
 
 -- | The execution flags of an evaluation site in a transaction context: the
 -- site's own flags, plus the engine's Stoa disable flags below 'StoaAuditFix'
--- ('guardDisableStoaYieldFixFlags', 'guardDisableStoaRowGasFixFlags'). Every
+-- ('guardDisableStoaYieldFixFlags', 'guardDisableStoaRowGasFixFlags',
+-- 'guardDisableStoaWorkGasFixFlags', 'guardDisableStoaArgCheckFixFlags'). Every
 -- site carries those, so no evaluation of a block below the fork runs the
 -- engine's post-fork behaviour. @/local@ and transactions also carry
 -- 'FlagDisablePact54Fix' below the fork ('guardDisablePact54FixFlags'). At
@@ -1102,6 +1103,8 @@ execSiteFlags :: ExecSite -> TxContext -> Set ExecutionFlag
 execSiteFlags site txCtx = siteFlags site
     `Set.union` guardDisableStoaYieldFixFlags txCtx
     `Set.union` guardDisableStoaRowGasFixFlags txCtx
+    `Set.union` guardDisableStoaWorkGasFixFlags txCtx
+    `Set.union` guardDisableStoaArgCheckFixFlags txCtx
     `Set.union` guardDisableRetiredNativesFlags txCtx
   where
   siteFlags = \case
@@ -1148,6 +1151,24 @@ guardDisableStoaRowGasFixFlags :: TxContext -> Set ExecutionFlag
 guardDisableStoaRowGasFixFlags txCtx
   | guardCtx stoaAuditFix txCtx = Set.empty
   | otherwise = Set.singleton FlagDisableStoaRowGasFix
+
+-- | 'FlagDisableStoaWorkGasFix' below 'StoaAuditFix' (the engine's pre-fork
+-- costs: no work charges); absent at and after it, where the natives whose
+-- work outgrows their charge on large arguments pay for that work.
+guardDisableStoaWorkGasFixFlags :: TxContext -> Set ExecutionFlag
+guardDisableStoaWorkGasFixFlags txCtx
+  | guardCtx stoaAuditFix txCtx = Set.empty
+  | otherwise = Set.singleton FlagDisableStoaWorkGasFix
+
+-- | 'FlagDisableStoaArgCheckFix' below 'StoaAuditFix' (the engine's pre-fork
+-- behaviour); absent at and after it, where natives refuse the arguments
+-- they would otherwise cut: an index outside the list, a rounding
+-- precision outside 0..255, a time outside the 64-bit microsecond range,
+-- a keyset name the parser would shorten.
+guardDisableStoaArgCheckFixFlags :: TxContext -> Set ExecutionFlag
+guardDisableStoaArgCheckFixFlags txCtx
+  | guardCtx stoaAuditFix txCtx = Set.empty
+  | otherwise = Set.singleton FlagDisableStoaArgCheckFix
 
 -- | 'FlagDisableRetiredNatives' at and after 'StoaAuditFix': from the fork
 -- on, the natives StoaChain retires (Kadena's Hyperlane token-bridge
