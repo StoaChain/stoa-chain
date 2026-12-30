@@ -422,14 +422,11 @@ doReadRowWithLength d k = do
             -- of the block, and inserting it costs more than reading the row
             -- again. A later read gets the same value and the same stored
             -- length from the database. The cached keys of a table also feed
-            -- 'doKeys'; that is only invisible where 'doKeys' removes
-            -- duplicates ('chainweb230Pact'), so below that fork rows are
-            -- still cached.
-            v <- view blockHandlerVersion
-            cid <- view blockHandlerChainId
-            bh <- view blockHandlerBlockHeight
+            -- 'doKeys', which always removes duplicates (its pre-dedup arm
+            -- was for a fork at genesis on stoa and is gone), so not caching
+            -- a user-table row is invisible to it.
             let cacheRead = case d of
-                    Pact.DUserTables _ -> not (chainweb230Pact v cid bh)
+                    Pact.DUserTables _ -> False
                     _ -> True
             when cacheRead $
                 bsPendingTxWrites . pendingWrites %=
