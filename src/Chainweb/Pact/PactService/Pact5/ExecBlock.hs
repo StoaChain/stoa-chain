@@ -27,7 +27,6 @@ import Chainweb.BlockHeader
 import Chainweb.BlockHeight
 import Chainweb.Logger
 import Chainweb.Mempool.Mempool(pact5RequestKeyToTransactionHash, InsertError (..))
-import Chainweb.MinerReward
 import Chainweb.Miner.Pact
 import Chainweb.Pact5.Backend.ChainwebPactDb (Pact5Db(doPact5DbTransaction))
 import Chainweb.Pact5.SPV qualified as Pact5
@@ -81,19 +80,6 @@ import qualified Pact.Core.Evaluate as Pact5
 import Chainweb.Pact.Backend.Types
 import qualified Pact.Core.ChainData as Pact5
 
--- | Calculate miner reward. We want this to error hard in the case where
--- block times have finally exceeded the 120-year range. Rewards are calculated
--- at regular blockheight intervals.
---
--- See: 'rewards/miner_rewards.csv'
---
-minerReward
-    :: ChainwebVersion
-    -> BlockHeight
-    -> Decimal
-minerReward v = _kda . minerRewardKda . blockMinerReward v
-{-# INLINE minerReward #-}
-
 runCoinbase
     :: (Logger logger)
     => Miner
@@ -107,8 +93,7 @@ runCoinbase miner = do
       v <- view chainwebVersion
       txCtx <- TxContext <$> view psParentHeader <*> pure miner
 
-      let !bh = ctxCurrentBlockHeight txCtx
-      let reward = minerReward v bh
+      let reward = _versionMinerReward v
 
       -- the coinbase request key is not passed here because TransactionIndex
       -- does not contain coinbase transactions

@@ -158,6 +158,8 @@ testVersionTemplate v = v
     & versionInitialGasModel .~ AllChains (Bottom (minBound, pre31GasModel))
     & versionBootstraps .~ [testBootstrapPeerInfos]
     & versionVerifierPluginNames .~ AllChains (Bottom (minBound, mempty))
+    -- the reward the test coin module (Kadena's coin v6) credits per block
+    & versionMinerReward .~ 0.4604266176
     & versionForkNumber .~ 0
     & versionForkVoteCastingLength .~ 20 -- very short. fork epoch is 140 blocks
 
