@@ -283,6 +283,15 @@ data ServiceApiConfig = ServiceApiConfig
         -- are answered with HTTP 429 and @Retry-After@. 0 (the default) means
         -- no limit. Behind a reverse proxy all clients share the proxy's
         -- address, and so one limit.
+
+    , _serviceApiPollOutputLimit :: !Natural
+        -- ^ The most bytes of stored transaction outputs that one @/poll@ or
+        -- @/listen@ request decodes. Decoding an output takes up to about 140
+        -- times its size in memory (a long list of small values; a long string
+        -- takes about its size); a request whose found outputs are larger is
+        -- answered with HTTP 413, and no output past the limit is decoded.
+        -- Default: 16,777,216 (16 MiB), the largest output a transaction can
+        -- produce within a block's gas from the fork on.
     }
     deriving (Show, Eq, Generic)
 
@@ -294,6 +303,7 @@ defaultServiceApiConfig = ServiceApiConfig
     , _serviceApiConfigInterface = "*"
     , _serviceApiPayloadBatchLimit = defaultServicePayloadBatchLimit
     , _serviceApiReadRateLimit = 0
+    , _serviceApiPollOutputLimit = 16_777_216
     }
 
 instance ToJSON ServiceApiConfig where
@@ -302,6 +312,7 @@ instance ToJSON ServiceApiConfig where
         , "interface" .= hostPreferenceToText (_serviceApiConfigInterface o)
         , "payloadBatchLimit" .= _serviceApiPayloadBatchLimit o
         , "readRateLimit" .= _serviceApiReadRateLimit o
+        , "pollOutputLimit" .= _serviceApiPollOutputLimit o
         ]
 
 instance FromJSON (ServiceApiConfig -> ServiceApiConfig) where
@@ -310,6 +321,7 @@ instance FromJSON (ServiceApiConfig -> ServiceApiConfig) where
         <*< setProperty serviceApiConfigInterface "interface" (parseJsonFromText "interface") o
         <*< serviceApiPayloadBatchLimit ..: "payloadBatchLimit" % o
         <*< serviceApiReadRateLimit ..: "readRateLimit" % o
+        <*< serviceApiPollOutputLimit ..: "pollOutputLimit" % o
 
 pServiceApiConfig :: MParser ServiceApiConfig
 pServiceApiConfig = id
@@ -324,6 +336,9 @@ pServiceApiConfig = id
     <*< serviceApiReadRateLimit .:: option auto
         % prefixLong service "read-rate-limit"
         <> suffixHelp service "requests per second one client address may make to the read paths of the service API, more get 429 with Retry-After (0: no limit)"
+    <*< serviceApiPollOutputLimit .:: option auto
+        % prefixLong service "poll-output-limit"
+        <> suffixHelp service "most bytes of stored transaction outputs one /poll or /listen request decodes; a request over it gets 413"
   where
     service = Just "service"
 

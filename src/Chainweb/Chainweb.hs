@@ -666,6 +666,7 @@ withChainwebInternal conf logger peer serviceSock rocksDb pactDbDir backupDir re
             , _pactServerDataLogger = _chainResLogger cr
             , _pactServerDataPact = _chainResPact cr
             , _pactServerDataLocalBatchGasLimit = _readLaneBatchGasLimit (_configReadLane conf)
+            , _pactServerDataPollOutputLimit = _serviceApiPollOutputLimit (_configServiceApi conf)
             })
 
     v = _configChainwebVersion conf

@@ -74,7 +74,8 @@ import Network.Connection qualified as HTTP
 import Network.HTTP.Client (Manager)
 import Network.HTTP.Client qualified as HTTPC
 import Network.HTTP.Client.TLS qualified as HTTP
-import Network.HTTP.Types.Status (notFound404, badRequest400)
+import Network.HTTP.Types.Status (notFound404, badRequest400, statusCode)
+import Numeric.Natural (Natural)
 import Network.Socket qualified as Network
 import Network.TLS qualified as TLS
 import Network.Wai.Handler.Warp qualified as W
@@ -161,6 +162,7 @@ tests rdb = withResource' (evaluate httpManager >> evaluate cert) $ \_ ->
         , testCaseSteps "pollingInvalidRequestKeyTest" (pollingInvalidRequestKeyTest rdb)
         , testCaseSteps "pollingConfirmationDepthTest" (pollingConfirmationDepthTest rdb)
         , testCaseSteps "pollingMetadataTest" (pollingMetadataTest rdb)
+        , testCaseSteps "pollingOutputLimitTest" (pollingOutputLimitTest rdb)
         , testCaseSteps "allocationTest" (allocationTest rdb)
         , testCaseSteps "webAuthnSignatureTest" (webAuthnSignatureTest rdb)
         , testCaseSteps "gasPurchaseFailureMessages" (gasPurchaseFailureMessages rdb)
@@ -1295,6 +1297,26 @@ pollingMetadataTest baseRdb _step = runResourceT $ do
                 ]
             ]
 
+-- | /poll decodes at most its output limit of stored outputs per request:
+-- past it the answer is 413, with the limit; within it, the results as usual.
+pollingOutputLimitTest :: RocksDb -> Step -> IO ()
+pollingOutputLimitTest baseRdb _step = runResourceT $ do
+    let v = pact5InstantCpmTestVersion singletonChainGraph
+    let cid = unsafeChainId 0
+    small <- mkFixtureWithPollLimit 10 v baseRdb
+
+    liftIO $ do
+        cmd <- buildTextCmd v (defaultCmd cid)
+        send small v cid [cmd]
+        _ <- advanceAllChains small
+        clientEnv <- _serviceClientEnv <$> remotePactTestFixture small
+        r <- runClientM (pactPollWithQueryApiClient v cid Nothing (Pact5.PollRequest (pure (cmdToRequestKey cmd)))) clientEnv
+        case r of
+            Left (FailureResponse _ resp) -> do
+                assertEqual "status" 413 (statusCode (responseStatusCode resp))
+                assertEqual "body" (Just (A.Number 10)) ((A.decode (responseBody resp) :: Maybe A.Value) >>= \o -> o ^? A.key "maxOutputBytes")
+            other -> assertFailure ("expected 413, got " <> show (() <$ other))
+
 upgradeNamespaceTests :: RocksDb -> Step -> IO ()
 upgradeNamespaceTests baseRdb _step = runResourceT $ do
     let v = pact5InstantCpmTestVersion singletonChainGraph
@@ -1379,7 +1401,12 @@ instance HasFixture a => HasFixture (IO a) where
     remotePactTestFixture = (>>= remotePactTestFixture)
 
 mkFixture :: ChainwebVersion -> RocksDb -> ResourceT IO Fixture
-mkFixture v baseRdb = do
+mkFixture = mkFixtureWithPollLimit 16_777_216
+
+-- | 'mkFixture' whose /poll and /listen decode at most the given bytes of
+-- stored outputs per request.
+mkFixtureWithPollLimit :: Natural -> ChainwebVersion -> RocksDb -> ResourceT IO Fixture
+mkFixtureWithPollLimit pollLimit v baseRdb = do
     fx <- CutFixture.mkFixture v testPactServiceConfig baseRdb
     logger <- liftIO getTestLogger
 
@@ -1389,6 +1416,7 @@ mkFixture v baseRdb = do
             , _pactServerDataLogger = logger
             , _pactServerDataPact = mkPactExecutionService (fx ^. CutFixture.fixturePactQueues ^?! atChain cid)
             , _pactServerDataLocalBatchGasLimit = 20_000_000
+            , _pactServerDataPollOutputLimit = pollLimit
             }
     let pactServer = somePactServers v $ List.map (\cid -> (cid, mkSomePactServerData cid)) (HashSet.toList (chainIds v))
     let cutGetServer = someCutGetServer v (fx ^. CutFixture.fixtureCutDb)

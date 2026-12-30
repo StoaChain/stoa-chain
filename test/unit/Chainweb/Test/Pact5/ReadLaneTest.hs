@@ -26,7 +26,9 @@ module Chainweb.Test.Pact5.ReadLaneTest
 import Control.Concurrent hiding (throwTo)
 import Control.Concurrent.Async
 import Control.Concurrent.STM (atomically, newTVarIO, readTVar, writeTVar)
-import Control.Exception (AsyncException(..))
+import Control.Exception (AsyncException(..), evaluate)
+import GHC.Stats (RTSStats(..), getRTSStats)
+import System.Mem (performGC)
 import Control.Exception.Safe
 import Control.Lens hiding (only)
 import Control.Monad
@@ -36,6 +38,7 @@ import Control.Monad.Trans.Resource qualified as Resource
 import Data.Aeson qualified as A
 import Data.Aeson.Lens qualified as A
 import Data.Aeson.Types qualified as AT
+import Data.Aeson (eitherDecodeStrict')
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Data.Decimal (Decimal)
@@ -67,6 +70,7 @@ import Pact.Core.Capabilities
 import Pact.Core.Command.Types qualified as Pact5
 import Pact.Core.Gas.Types
 import Pact.Core.Hash qualified as Pact5
+import Pact.Core.Errors qualified as PactErrors
 import Pact.Core.Names
 import Pact.Core.PactValue
 import Pact.JSON.Encode qualified as J
@@ -166,6 +170,7 @@ tests rdb = testGroup "Chainweb.Test.Pact5.ReadLaneTest"
         , testCase "a command whose batch's block has left the chain fails, and reads nowhere else" (anchorGone rdb)
         ]
     , testCase "load: block latency under a /local flood (set CHAINWEB_READLANE_LOAD=1 to run)" (loadTest rdb)
+    , testCase "memory of decoding one large stored output, as /poll does (set CHAINWEB_POLL_OUTPUT_MB to run)" pollOutputMemory
     , testCase "load: a /local flood on every chain, with node read budgets (set CHAINWEB_READLANE_ALLCHAIN=1 to run)" (allChainLoad rdb)
     ]
 
@@ -1489,16 +1494,45 @@ configTests = do
 -- -------------------------------------------------------------------------- --
 -- Load test
 
--- | Block validation and production latency with no /local, and with the same
--- /local load on the Pact service worker (the 3.2.1 path) and on the read lane
--- (its defaults). Two loads: paced (a fixed number of /local per second, which
--- both paths can serve, so both do the same work) and saturating (every client
--- sends its next /local as soon as the last one is answered). The runs are
--- interleaved, round by round, so that a change of the machine's load affects
--- both paths alike. Prints the numbers; asserts only that every block
--- validated. Runs only with CHAINWEB_READLANE_LOAD set; CHAINWEB_READLANE_LOAD_
--- CAPS, _BLOCKS, _FLOODERS, _HEAVY, _RATE, _ROUNDS and _READERS set its
--- parameters.
+-- | How much memory /poll's decoding of one stored output takes: a command
+-- result whose data is a list of numbers, CHAINWEB_POLL_OUTPUT_MB megabytes of it, decoded
+-- as /poll decodes a stored output. Prints the output size, the run time, the
+-- bytes allocated and the peak of live memory, before and after. Run the test
+-- binary with +RTS -T.
+pollOutputMemory :: IO ()
+pollOutputMemory = lookupEnv "CHAINWEB_POLL_OUTPUT_MB" >>= \case
+    Nothing -> return ()
+    Just mb -> do
+        let n = read mb * 1_000_000 :: Int
+            output = BS.concat
+                [ "{\"gas\":1,\"result\":{\"status\":\"success\",\"data\":["
+                , BS.concat (replicate (n `div` 2) "1,")
+                , "1]},\"reqKey\":\"_nqGjKl6NpBbLrHVQDvqhGU1pL7mdz7Ec-rfTe3VW-k\",\"logs\":null,\"metaData\":null,\"continuation\":null,\"txId\":1,\"events\":[]}"
+                ]
+        _ <- evaluate (BS.length output)
+        performGC
+        rss0 <- procStatus "VmRSS:"
+        s0 <- getRTSStats
+        (r, t) <- timed $ case eitherDecodeStrict' output :: Either String (Pact5.CommandResult Pact5.Hash PactErrors.PactOnChainError) of
+            Left e -> assertFailure e >> return 0
+            Right cr -> evaluate (T.length (T.pack (show (Pact5._crGas cr))))
+        s1 <- getRTSStats
+        hwm1 <- procStatus "VmHWM:"
+        _ <- evaluate r
+        let mib x = fromIntegral x / 1048576 :: Double
+        Text.putStrLn $ T.pack $ printf
+            "\npoll output decode: output %.1f MiB, %.2f s, allocated %.1f MiB; resident %.1f MiB before, peak %.1f MiB during (%.1f bytes of memory per output byte)"
+            (mib (BS.length output)) t (mib (allocated_bytes s1 - allocated_bytes s0))
+            (mib rss0) (mib hwm1)
+            (fromIntegral (hwm1 - rss0) / fromIntegral (BS.length output) :: Double)
+  where
+    -- a value of /proc/self/status, in bytes
+    procStatus key = do
+        st <- readFile "/proc/self/status"
+        case [ read (head (words rest)) | l <- lines st, Just rest <- [T.unpack <$> T.stripPrefix key (T.pack l)] ] of
+            kb : _ -> return (kb * 1024 :: Integer)
+            [] -> return 0
+
 loadTest :: RocksDb -> IO ()
 loadTest rdb = lookupEnv "CHAINWEB_READLANE_LOAD" >>= \case
     Nothing -> return ()

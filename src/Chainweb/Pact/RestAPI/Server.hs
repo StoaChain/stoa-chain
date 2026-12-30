@@ -47,6 +47,7 @@ import Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.Aeson.Types as AT
 import Data.Bifunctor (second)
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.ByteString.Lazy.Char8 as BSL8
 import qualified Data.ByteString.Short as SB
@@ -54,6 +55,7 @@ import Data.Either (partitionEithers)
 import Data.Foldable
 import Data.Function
 import Data.HashMap.Strict (HashMap)
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import qualified Data.HashMap.Strict as HM
 import qualified Data.HashSet as HS
 import qualified Data.List as L
@@ -140,6 +142,9 @@ data PactServerData logger tbl = PactServerData
     , _pactServerDataPact :: !PactExecutionService
     , _pactServerDataLocalBatchGasLimit :: !Natural
         -- ^ the most gas one @\/local\/batch@ request may ask for
+    , _pactServerDataPollOutputLimit :: !Natural
+        -- ^ the most bytes of stored outputs one @\/poll@ or @\/listen@
+        -- request decodes ('PollOutputsTooLarge')
     }
 
 newtype PactServerData_ (v :: ChainwebVersionT) (c :: ChainIdT) logger tbl
@@ -190,8 +195,8 @@ pactServer d =
 
     pactApiHandlers
       = sendHandler logger mempool
-      :<|> pollHandler logger cdb cid pact mempool
-      :<|> listenHandler logger cdb cid pact mempool
+      :<|> pollHandler logger cdb cid pact mempool (_pactServerDataPollOutputLimit d)
+      :<|> listenHandler logger cdb cid pact mempool (_pactServerDataPollOutputLimit d)
       :<|> localHandler logger pact
       :<|> localBatchHandler logger pact (_pactServerDataLocalBatchGasLimit d)
 
@@ -339,15 +344,18 @@ pollHandler
     -> ChainId
     -> PactExecutionService
     -> MempoolBackend Pact5.UnparsedTransaction
+    -> Natural
+        -- ^ the most bytes of stored outputs the request decodes
     -> Maybe ConfirmationDepth
     -> Pact5.PollRequest
     -> Handler Pact5.PollResponse
-pollHandler logger cdb cid pact mem confDepth (Pact5.PollRequest request) = do
+pollHandler logger cdb cid pact mem outputLimit confDepth (Pact5.PollRequest request) = do
     liftIO $! logg Info $ PactCmdLogPoll $ fmap Pact5.requestKeyToB64Text request
     -- The chain's newest block, read once, before the lookup. The results say
     -- how deep they are below it.
     tip <- liftIO $ HM.lookup cid . _cutMap <$> CutDB._cut cdb
-    Pact5.PollResponse <$!> liftIO (internalPoll logger pdb bdb mem pact tip confDepth request)
+    Pact5.PollResponse <$!> pollOutputLimited
+        (internalPoll logger pdb bdb mem pact outputLimit tip confDepth request)
   where
     pdb = view CutDB.cutDbPayloadDb cdb
     bdb = fromJuste $ preview (CutDB.cutDbBlockHeaderDb cid) cdb
@@ -364,9 +372,11 @@ listenHandler
     -> ChainId
     -> PactExecutionService
     -> MempoolBackend Pact5.UnparsedTransaction
+    -> Natural
+        -- ^ the most bytes of stored outputs the request decodes
     -> Pact5.ListenRequest
     -> Handler Pact5.ListenResponse
-listenHandler logger cdb cid pact mem (Pact5.ListenRequest key) = do
+listenHandler logger cdb cid pact mem outputLimit (Pact5.ListenRequest key) = do
     liftIO $ logg Info $ PactCmdLogListen $ Pact5.requestKeyToB64Text key
     liftIO (registerDelay defaultTimeout) >>= runListen
   where
@@ -389,7 +399,7 @@ listenHandler logger cdb cid pact mem (Pact5.ListenRequest key) = do
 
         poll :: BlockHeader -> Handler Pact5.ListenResponse
         poll bh = do
-          hm <- liftIO $ internalPoll logger pdb bdb mem pact Nothing Nothing (pure key)
+          hm <- pollOutputLimited $ internalPoll logger pdb bdb mem pact outputLimit Nothing Nothing (pure key)
           if HM.null hm
           then go bh
           else pure $! Pact5.ListenResponse $ snd $ unsafeHead "Chainweb.Pact.RestAPI.Server.listenHandler.poll" $ HM.toList hm
@@ -755,6 +765,33 @@ mempoolStatusHandler mempool = liftIO $ MempoolStatus
 -- --------------------------------------------------------------------------- --
 -- Poll Helper
 
+-- | A @/poll@ or @/listen@ whose found outputs add up to more bytes than the
+-- node decodes for one request (the limit). Decoding a stored output takes
+-- about 30 times its size in memory, so the outputs past the limit are not
+-- decoded at all.
+--
+newtype PollOutputsTooLarge = PollOutputsTooLarge Natural
+    deriving (Show)
+
+instance Exception PollOutputsTooLarge
+
+-- | Run a poll; past the output limit, answer HTTP 413 with
+--
+-- > {"error": "poll outputs too large", "maxOutputBytes": n, "reason": "..."}
+--
+pollOutputLimited :: IO a -> Handler a
+pollOutputLimited act = liftIO (try act) >>= \case
+    Right a -> return a
+    Left (PollOutputsTooLarge limit) -> throwError err413
+        { errBody = Aeson.encode $ object
+            [ "error" .= ("poll outputs too large" :: Text)
+            , "maxOutputBytes" .= limit
+            , "reason" .= ("the stored outputs of the transactions found for this request add up to more than "
+                <> sshow limit <> " bytes, the most this node decodes for one request; ask for fewer request keys at once" :: Text)
+            ]
+        , errHeaders = [("Content-Type", "application/json;charset=utf-8")]
+        }
+
 internalPoll
     :: (CanReadablePayloadCas tbl, Logger logger)
     => logger
@@ -762,6 +799,9 @@ internalPoll
     -> BlockHeaderDb
     -> MempoolBackend Pact5.UnparsedTransaction
     -> PactExecutionService
+    -> Natural
+        -- ^ The most bytes of stored outputs to decode; past them the poll
+        -- fails with 'PollOutputsTooLarge'.
     -> Maybe BlockHeader
         -- ^ The newest block of the chain, if the results report how deep they
         -- are below it and which transactions can no longer be mined (@\/poll@
@@ -769,8 +809,10 @@ internalPoll
     -> Maybe ConfirmationDepth
     -> NonEmpty Pact5.RequestKey
     -> IO (HashMap Pact5.RequestKey (Pact5.CommandResult Pact5.Hash Pact5.PactOnChainError))
-internalPoll logger pdb bhdb mempool pactEx tip confDepth requestKeys0 = do
+internalPoll logger pdb bhdb mempool pactEx outputLimit tip confDepth requestKeys0 = do
     let dbg txt = logFunctionText logger Debug txt
+    -- the bytes of the stored outputs decoded so far
+    decoded <- newIORef (0 :: Natural)
     -- get leaf block header for our chain from current best cut
     results0 <- _pactLookup pactEx cid confDepth (coerce requestKeys)
     dbg $ "internalPoll.results0: " <> sshow results0
@@ -788,7 +830,7 @@ internalPoll logger pdb bhdb mempool pactEx tip confDepth requestKeys0 = do
     -- them
     let byBlock = HM.toList $ HM.fromListWith (flip (<>))
             [ (ha, [key]) | (key, T2 _ ha) <- V.toList present ]
-    vs <- concat <$> mapM (uncurry lookupInBlock) byBlock
+    vs <- concat <$> mapM (uncurry (lookupInBlock decoded)) byBlock
     let (errs, notErrs) = partitionEithers vs
     let good = catMaybes notErrs
     logFunctionJson logger Warn errs
@@ -803,10 +845,11 @@ internalPoll logger pdb bhdb mempool pactEx tip confDepth requestKeys0 = do
     -- decoded once. An error of the block is the error of each of its keys,
     -- as when each key read the block on its own.
     lookupInBlock
-        :: BlockHash
+        :: IORef Natural
+        -> BlockHash
         -> [Pact5.RequestKey]
         -> IO [Either String (Maybe (Pact5.RequestKey, Pact5.CommandResult Pact5.Hash Pact5.PactOnChainError))]
-    lookupInBlock bHash keys = TreeDB.lookup bhdb bHash >>= \case
+    lookupInBlock decoded bHash keys = TreeDB.lookup bhdb bHash >>= \case
         Nothing -> return [ Left ("missing block header: " <> sshow key) | key <- keys ]
         Just blockHeader -> runExceptT (blockTxs blockHeader) >>= \case
             Left err -> return (Left err <$ keys)
@@ -814,8 +857,14 @@ internalPoll logger pdb bhdb mempool pactEx tip confDepth requestKeys0 = do
                 -- the first transaction with a hash, as 'find' took it
                 let byHash = HM.fromListWith (\_ first -> first)
                         [ (Pact5._cmdHash cmd, out) | (cmd, out) <- txs ]
-                forM keys $ \key -> runExceptT $
-                    fmap (key,) <$> resultIn blockHeader (HM.lookup (Pact5.unRequestKey key) byHash) key
+                forM keys $ \key -> do
+                    let found = HM.lookup (Pact5.unRequestKey key) byHash
+                    -- the output is decoded only within the limit
+                    forM_ found $ \(TransactionOutput o) -> do
+                        total <- atomicModifyIORef' decoded $ \n ->
+                            let n' = n + fromIntegral (BS.length o) in (n', n')
+                        when (total > outputLimit) $ throwM (PollOutputsTooLarge outputLimit)
+                    runExceptT $ fmap (key,) <$> resultIn blockHeader found key
 
     blockTxs :: BlockHeader -> ExceptT String IO [(Pact5.Command Text, TransactionOutput)]
     blockTxs blockHeader = do
