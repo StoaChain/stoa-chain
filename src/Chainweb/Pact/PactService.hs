@@ -738,6 +738,12 @@ execLocal cwtx preflight sigVerify readAt = pactLabel "execLocal" $ do
                 -- Pact-4 -> Pact-5 conversion arm (and the "parsing
                 -- compatibility mismatch" result it could produce) is gone;
                 -- only a genuine parse error remains.
+                --
+                -- From the StoaAuditFix fork on, the parse of the code is gas,
+                -- within the gas limit, as in a block; checked on the code
+                -- text, before the parse ('Pact5.parseGasRule').
+                forM_ (Pact5.parseGasRule v cid (succ (view blockHeight (_parentHeader ph))) cwtx) $ \err ->
+                    earlyReturn $ review _MetadataValidationFailure (pure err)
                 pact5Cmd <- case Pact5.parseUnparsedTransaction cwtx of
                     -- nothing was metered: the code did not parse
                     Left (fmap Pact5.spanInfoToLineInfo -> parseError) ->
