@@ -176,14 +176,6 @@ allow-newer: *:transformers
 -- verifier value layer (Chainweb.VerifierPlugin.Legacy.Values) needs it.
 allow-newer: trifecta:*
 
--- These were added for wai-middleware-validation, which is no longer a
--- dependency. Remove them once a build with the release freeze shows that
--- nothing else needs them.
-allow-newer: these:*
-allow-newer: regex-base:*
-allow-newer: regex-tdfa:*
-allow-newer: base-compat-batteries:*
-
 -- webauthn also uses overly restrictive upper bounds
 allow-newer: webauthn:*
 
