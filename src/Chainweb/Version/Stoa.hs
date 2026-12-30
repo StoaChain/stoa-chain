@@ -101,13 +101,10 @@ stoa = ChainwebVersion
         -- StoaAuditFix turns on a bundle of consensus fixes at a single
         -- height, so that there is one tested boundary instead of several.
         --
-        -- ACTIVATION HEIGHT: NOT SET YET. `_H_AUDIT` (in 'stoaAuditFixHeight',
-        -- at the end of this module) is a typed hole, so this
-        -- module does not compile until the height is chosen, and no build of
-        -- it can ship with a made-up height. The fork's unit test
-        -- ("Chainweb.Test.Stoa.AuditFixFork") holds the same hole: set both
-        -- to the same value, and record here the date and the tip the height
-        -- was chosen at, as above.
+        -- ACTIVATION HEIGHT: 877,800 on every chain, a difficulty-epoch block
+        -- (877,800 = 120 x 7,315). Chosen 2026-12-30 at a live tip of about
+        -- 877,238, with the whole fleet upgraded first. The fork's unit test
+        -- ("Chainweb.Test.Stoa.AuditFixFork") carries the same value.
         --
         -- The height MUST stay ahead of the live tip, and MUST NOT be at
         -- genesis -- see the note above the fork table.
@@ -187,4 +184,4 @@ stoa = ChainwebVersion
 -- table). It is one binding so that the fork and the verifier rule that
 -- changes with it cannot drift apart.
 stoaAuditFixHeight :: BlockHeight
-stoaAuditFixHeight = BlockHeight _H_AUDIT
+stoaAuditFixHeight = BlockHeight 877_800

@@ -73,7 +73,7 @@ tests = testGroup "Stoa audit-fix fork (StoaAuditFix)"
 -- "Chainweb.Version.Stoa": neither module compiles until the height is set,
 -- and both must be set to the same value.
 auditFixActivation :: BlockHeight
-auditFixActivation = BlockHeight _H_AUDIT
+auditFixActivation = BlockHeight 877_800
 
 -- -------------------------------------------------------------------------- --
 -- Fork table
