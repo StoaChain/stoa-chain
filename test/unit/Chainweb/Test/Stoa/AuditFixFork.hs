@@ -253,8 +253,6 @@ testVersionSample =
         , fastForkingCpmTestVersion
         , noBridgeCpmTestVersion
         , slowForkingCpmTestVersion
-        , quirkedGasInstantCpmTestVersion
-        , quirkedGasPact5InstantCpmTestVersion
         , instantCpmTestVersion
         , pact5InstantCpmTestVersion
         , yinTransitionCpmTestVersion

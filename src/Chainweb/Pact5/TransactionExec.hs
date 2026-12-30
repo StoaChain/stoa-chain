@@ -655,13 +655,13 @@ runPayload
     -> TxIdxInBlock
     -> Command (Payload PublicMeta ParsedCode)
     -> TransactionM logger EvalResult
-runPayload execMode execFlags db spv specialCaps namespacePolicy gasEnv txCtx txIdxInBlock cmd = do
+runPayload execMode execFlags db spv specialCaps namespacePolicy gasEnv txCtx _txIdxInBlock cmd = do
     -- Note [Throw out verifier proofs eagerly]
   let !verifiersWithNoProof =
           (fmap . fmap) (\_ -> ()) verifiers
           `using` (traverse . traverse) rseq
 
-  result <- (either throwError return =<<) $ liftIO $
+  (either throwError return =<<) $ liftIO $
     case payload ^. pPayload of
       Exec ExecMsg {..} ->
         evalExec (RawCode (_pcCode _pmCode)) execMode
@@ -697,20 +697,11 @@ runPayload execMode execFlags db spv specialCaps namespacePolicy gasEnv txCtx tx
               , _cProof = _cmProof
               }
 
-  case maybeQuirkGasFee of
-    Nothing -> return result
-    Just quirkGasFee -> do
-      liftIO $ writeIORef (_geGasRef gasEnv) $ gasToMilliGas quirkGasFee
-      return result { _erGas = quirkGasFee }
-
   where
     payload = cmd ^. cmdPayload
     verifiers = payload ^. pVerifiers . _Just
     signers = payload ^. pSigners
     publicMeta = cmd ^. cmdPayload . pMeta
-    v = _chainwebVersion txCtx
-    cid = _chainId txCtx
-    maybeQuirkGasFee = v ^? versionQuirks . quirkGasFees . ixg cid . ix (ctxCurrentBlockHeight txCtx, txIdxInBlock)
 
 -- | The SPV support a continuation runs with. From 'StoaAuditFix' on, a
 -- defpact continued with a proof must have chosen this chain, and so must
@@ -800,7 +791,6 @@ buyGas logger origGasEnv db txCtx cmd = do
   let gasEnv = origGasEnv & geGasModel . gmGasLimit .~ Just (MilliGasLimit (MilliGas 1_500_000))
   logFunctionText logger L.Debug $
     "buying gas for " <> sshow (_cmdHash cmd)
-  -- TODO: use quirked gas?
   let gasPayerCaps =
         [ cap
         | signer <- signers

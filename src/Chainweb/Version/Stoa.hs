@@ -202,7 +202,6 @@ stoa = ChainwebVersion
         (ForkAtBlockHeight stoaAuditFixHeight, Set.fromList $ map VerifierName ["signed_list"])
         `Above`
         Bottom (minBound, Set.fromList $ map VerifierName ["hyperlane_v3_message", "allow", "signed_list"])
-    , _versionQuirks = noQuirks
     , _versionForkNumber = 0
     -- Fork-vote epoch: 120 * 119 casting blocks + 120 counting = 14,400
     -- blocks. At our 30 s block delay that is exactly 5 days, matching
