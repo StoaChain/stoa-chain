@@ -56,6 +56,8 @@ module Chainweb.Pact5.TransactionExec
 
   -- * Utility
   , initialGasOf
+  , initialGasOfUnparsed
+  , parseGasRule
   , ctxToPublicData
 
 ) where
@@ -115,6 +117,7 @@ import Chainweb.Pact5.Templates
 import Chainweb.Pact5.Types
 import Chainweb.Pact5.InitialGasModel
 import Chainweb.Pact5.SPV (requireCrossChainYield)
+import Chainweb.Pact.CodeParseGas (chargedCodeGas, codeShapeText)
 
 import Chainweb.Time
 import Chainweb.Pact5.Transaction
@@ -934,9 +937,23 @@ redeemGas logger db txCtx gasUsed cmd = do
 -- -- ---------------------------------------------------------------------------- --
 -- -- Utilities
 
--- | Initial gas charged for transaction size
+-- | Initial gas charged for transaction size, and, from the 'StoaAuditFix'
+-- fork on, for the parse of its code beyond the free allowance
+-- ('Chainweb.Pact.CodeParseGas.chargedCodeGas'). The height is that of the
+-- PARENT of the block the transaction runs in, as for the initial gas model;
+-- the parse charge starts with the first block at the fork height. Below the
+-- fork, and for code within the allowance, the parse charge is 0, so the gas
+-- is exactly the size gas it always was.
 initialGasOf :: ChainwebVersion -> V.ChainId -> BlockHeight -> ForkNumber -> Transaction -> Gas
-initialGasOf v cid bh fn tx = Gas $ ceiling $ sizeCost + sizePenaltyCost + sigsCost
+initialGasOf v cid bh fn = initialGasOfCode (view pcCode) v cid bh fn
+
+-- | 'initialGasOf' for a transaction whose code is not parsed yet, from its
+-- text: the same gas, known before the parse.
+initialGasOfUnparsed :: ChainwebVersion -> V.ChainId -> BlockHeight -> ForkNumber -> UnparsedTransaction -> Gas
+initialGasOfUnparsed = initialGasOfCode id
+
+initialGasOfCode :: (c -> T.Text) -> ChainwebVersion -> V.ChainId -> BlockHeight -> ForkNumber -> Command (PayloadWithText PublicMeta c) -> Gas
+initialGasOfCode codeText v cid bh fn tx = Gas $ ceiling (sizeCost + sizePenaltyCost + sigsCost) + parseCost
   where
     model = activeInitialGasModel v cid fn bh
     proofSize = case tx ^. cmdPayload . payloadObj . pPayload of
@@ -953,6 +970,29 @@ initialGasOf v cid bh fn tx = Gas $ ceiling $ sizeCost + sizePenaltyCost + sigsC
 
     sigsCost = sum $ map ((model ^. signatureCost) . fromMaybe defPPKScheme . view siScheme)
                   $ tx ^. cmdPayload . payloadObj . pSigners
+
+    parseCost
+      | V.stoaAuditFix v cid (succ bh)
+      , Exec (ExecMsg code _) <- tx ^. cmdPayload . payloadObj . pPayload
+      = fromIntegral (chargedCodeGas (codeShapeText (codeText code)))
+      | otherwise = 0
+
+-- | The parse rule of the 'StoaAuditFix' fork, for a transaction that runs in
+-- the block at the given height, checked on its code TEXT, before the code is
+-- parsed: its initial gas, with the parse of its code ('initialGasOf'), is
+-- within its gas limit. A block that holds a transaction breaking it is
+-- invalid ('PurchaseGasTxTooBigForGasLimit'); a node refuses it before it
+-- spends the parse on it. Below the fork, no rule. Stoa headers carry fork
+-- number 0.
+parseGasRule :: ChainwebVersion -> V.ChainId -> BlockHeight -> UnparsedTransaction -> Maybe T.Text
+parseGasRule v cid bh tx
+    | not (V.stoaAuditFix v cid bh) = Nothing
+    | needed > limit = Just $ "the transaction needs " <> sshow needed
+        <> " gas for its size and the parse of its code, beyond its gas limit of " <> sshow limit
+    | otherwise = Nothing
+  where
+    needed = _gas (initialGasOfUnparsed v cid (pred bh) (ForkNumber 0) tx)
+    limit = _gas (tx ^. cmdPayload . payloadObj . pMeta . pmGasLimit . _GasLimit)
 
 -- | The gas environment a user command runs on: the table gas model, metering
 -- up to the command's gas limit, with gas logs when there is a gas logger.
