@@ -1039,13 +1039,19 @@ argCheckTest baseRdb = testCaseSteps "the argument checks: an index of 2^64 work
 -- -------------------------------------------------------------------------- --
 -- The parse of the code
 
--- | A list literal of one-digit integers: code whose parse is dear (a token
--- every two bytes) and whose evaluation is cheap, sized to about four times
--- the free parse allowance ("Chainweb.Pact.CodeParseGas").
+-- | A list literal of one-digit integers in the branch of an @if@ that is
+-- not taken: code that is dear to read (a token every two bytes) and that
+-- evaluates exactly as the control does, sized to about four times the free
+-- allowance ("Chainweb.Pact.CodeParseGas"). The tag only makes the codes of a
+-- test differ.
 parseHeavyCode :: Text -> Text
-parseHeavyCode tag = "(let ((" <> tag <> " [" <> T.replicate n "1 " <> "])) 1)"
+parseHeavyCode tag = "(if (= \"" <> tag <> "\" \"\") [" <> T.replicate n "1 " <> "] 1)"
   where
     n = fromInteger ((4 * codeGasAllowance * 2_500) `div` (2 * nsPerByte + nsPerToken)) + 1
+
+-- | The control: the same code with a one-element list.
+parseHeavyControl :: Text -> Text
+parseHeavyControl tag = "(if (= \"" <> tag <> "\" \"\") [1] 1)"
 
 parseHeavyCharge :: Int
 parseHeavyCharge = fromInteger (chargedCodeGas (codeShapeText (parseHeavyCode "x")))
@@ -1064,7 +1070,7 @@ parseGasTest baseRdb = testCaseSteps "the parse of the code: parse-heavy code pa
                     $ defaultCmd chain0
                 block :: Text -> BlockHeight -> IO (Int, Int)
                 block tag h = do
-                    ctl <- callTx ("pg-ctl-" <> tag) "(let ((x [1])) 1)" (Gas 30_000)
+                    ctl <- callTx ("pg-ctl-" <> tag) (parseHeavyControl "x") (Gas 30_000)
                     big <- callTx ("pg-big-" <> tag) (parseHeavyCode "x") (Gas 30_000)
                     rs <- sendMineAndPoll fx [ctl, big]
                     P.list [okAt h, okAt h] rs
