@@ -231,7 +231,8 @@ checkAbsurdPayload bs = case preParse bs of
 checkPayloadGas :: ByteString -> Either String ()
 checkPayloadGas bs = case preParse bs of
     Just (raw, Just limit, work)
-        | needed > limit -> Left $ "this transaction needs at least " <> show needed
+        -- a negative gas limit is refused by its own check, with its own text
+        | limit >= 0, needed > limit -> Left $ "this transaction needs at least " <> show needed
             <> " gas for its size and its numbers, beyond its gas limit of " <> show limit
       where
         needed = ceiling (sizeGasLowerBound raw) + chargedNumberGas work
