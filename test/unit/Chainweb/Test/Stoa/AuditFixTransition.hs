@@ -1064,8 +1064,8 @@ parseGasTest baseRdb = testCaseSteps "the parse of the code: parse-heavy code pa
                     $ defaultCmd chain0
                 block :: Text -> BlockHeight -> IO (Int, Int)
                 block tag h = do
-                    ctl <- callTx ("pg-ctl-" <> tag) "(let ((x [1])) 1)" (Gas 100_000)
-                    big <- callTx ("pg-big-" <> tag) (parseHeavyCode "x") (Gas 100_000)
+                    ctl <- callTx ("pg-ctl-" <> tag) "(let ((x [1])) 1)" (Gas 30_000)
+                    big <- callTx ("pg-big-" <> tag) (parseHeavyCode "x") (Gas 30_000)
                     rs <- sendMineAndPoll fx [ctl, big]
                     P.list [okAt h, okAt h] rs
                     [gc, gb] <- traverse (fmap gasInt . gasOf) rs
@@ -1078,7 +1078,7 @@ parseGasTest baseRdb = testCaseSteps "the parse of the code: parse-heavy code pa
             -- a gas limit 50 above the size gas of the transaction, far below its
             -- size gas and its parse charge together
             sizeOnly <- do
-                probe <- callTx "pg-probe" (parseHeavyCode "x") (Gas 100_000)
+                probe <- callTx "pg-probe" (parseHeavyCode "x") (Gas 30_000)
                 tx <- either (assertFailure . show) pure (Pact5.parseCommand probe)
                 pure (Gas (_gas (initialGasOf v chain0 (forkHeight - 2) 0 tx) + 50))
             assertBool "the short limit does not pay the parse" (parseHeavyCharge > 50)

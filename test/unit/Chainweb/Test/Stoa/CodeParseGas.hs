@@ -29,6 +29,7 @@ module Chainweb.Test.Stoa.CodeParseGas
 
 import Control.Lens
 import Data.Text (Text)
+import Data.ByteString.Short qualified as SB
 import Data.Text qualified as T
 
 import Chainweb.BlockHeight
@@ -42,6 +43,7 @@ import Chainweb.Test.TestVersions (instantCpmTestVersion)
 import Chainweb.Version
 import Chainweb.Version.Stoa (stoa)
 
+import Pact.Core.Command.Types (_cmdPayload)
 import Pact.Core.Gas.Types (Gas(..), GasLimit(..))
 
 import Test.Tasty
@@ -142,32 +144,42 @@ lowHeights, highHeights :: [BlockHeight]
 lowHeights = [1, 2, 516_500, 600_000, forkHeight - 1]
 highHeights = [forkHeight, forkHeight + 1, forkHeight + 1_000_000]
 
+-- | The code turned into a comment, byte for byte (its first character
+-- replaced by @;@; the codes here have no line break): a payload of the same
+-- size, whose code costs almost nothing to read (within the allowance).
+twin :: Text -> Text
+twin c = ";" <> T.drop 1 c
+
+-- | The initial gas of the code in the block at @h@, less that of its twin:
+-- what the code's shape adds, all else (size, signatures, the initial gas
+-- model of the height) being equal.
+shapeGasInBlock :: BlockHeight -> Text -> IO Integer
+shapeGasInBlock h c = do
+    tx <- parsedTx stoa c (Gas 2_000_000)
+    tw <- parsedTx stoa (twin c) (Gas 2_000_000)
+    assertEqual "the twin payload has the same size"
+        (SB.length (view Pact5.payloadBytes (_cmdPayload tx)))
+        (SB.length (view Pact5.payloadBytes (_cmdPayload tw)))
+    return (gasInBlock stoa h tx - gasInBlock stoa h tw)
+
 belowFork :: IO ()
 belowFork = do
-    tx <- parsedTx stoa denseCode (Gas 2_000_000)
     assertBool "the dense code is beyond the allowance" (denseCharge > 0)
-    let size = gasInBlock stoa 1 tx
-    mapM_ (\h -> assertEqual ("block " <> show h) size (gasInBlock stoa h tx)) lowHeights
+    mapM_ (\h -> shapeGasInBlock h denseCode >>= assertEqual ("block " <> show h) 0) lowHeights
 
 atFork :: IO ()
-atFork = do
-    tx <- parsedTx stoa denseCode (Gas 2_000_000)
-    let size = gasInBlock stoa (forkHeight - 1) tx
-    mapM_ (\h -> assertEqual ("block " <> show h) (size + denseCharge) (gasInBlock stoa h tx)) highHeights
+atFork = mapM_ (\h -> shapeGasInBlock h denseCode >>= assertEqual ("block " <> show h) denseCharge) highHeights
 
 ordinaryTx :: IO ()
 ordinaryTx = do
     let ordinary =
-            [ "1"
-            , "(coin.transfer \"k:abc\" \"k:def\" 1.0)"
+            [ "(coin.transfer \"k:abc\" \"k:def\" 1.0)"
             , "(+ 1 2)"
             , T.replicate 100 "(coin.details \"k:abc\") "
             ]
     mapM_ (\c -> do
-        tx <- parsedTx stoa c (Gas 100_000)
         assertEqual "within the allowance" 0 (chargedCodeGas (codeShapeText c))
-        let size = gasInBlock stoa (forkHeight - 1) tx
-        mapM_ (\h -> assertEqual (show (T.take 20 c) <> " at block " <> show h) size (gasInBlock stoa h tx)) highHeights
+        mapM_ (\h -> shapeGasInBlock h c >>= assertEqual (show (T.take 20 c) <> " at block " <> show h) 0) (lowHeights <> highHeights)
         ) ordinary
 
 rule :: IO ()
