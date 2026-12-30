@@ -69,6 +69,21 @@
 --   behind no flag: an out-of-range distance or count is refused in all
 --   three blocks.
 --
+-- * What a failed and caught branch leaves behind ('FlagDisableStoaTryEventsFix'
+--   cleared from the height on). The same twelve transactions go into each of
+--   the blocks at 19, 20 and 21: a coin transfer of more than the sender
+--   holds inside try, the same as a condition of enforce-one, the same after
+--   a real transfer, a rotation of another account's guard inside try, a
+--   module's events in successful, caught, default and nested branches, a
+--   defpact step that catches a failure, a coin cross-chain transfer inside
+--   try, a defpact started before a caught failure, a failing defpact inside
+--   nested try, a defpact step that sets a cross-chain yield and then fails
+--   inside try, a control and a plain transfer. In the block at 19 the
+--   events and the defpact state of the failed branches are in the results;
+--   from the block at 20 on they are not, and what each transaction did is.
+--   The values, the balances, the guard and the gas are the same in every
+--   block.
+--
 module Chainweb.Test.Stoa.AuditFixTransition
 ( tests
 ) where
@@ -99,7 +114,7 @@ import Chainweb.Test.Cut.TestBlockDb (TestBlockDb(..), mkTestBlockDb)
 import Chainweb.Test.Pact5.CmdBuilder
 import Chainweb.Test.Pact5.CutFixture qualified as CutFixture
 import Chainweb.Test.Pact5.RemotePactTest hiding (tests)
-import Chainweb.Test.Pact5.Utils (getTestLogLevel, successfulTx)
+import Chainweb.Test.Pact5.Utils (coinModuleName, event, getTestLogLevel, successfulTx)
 import Chainweb.Test.TestVersions (auditFixTransitionCpmTestVersion)
 import Chainweb.Test.Utils (TestPact5CommandResult, withTempSQLiteResource)
 import Chainweb.Time
@@ -117,7 +132,7 @@ import Data.Aeson.Lens qualified as A
 import Data.Decimal (Decimal)
 import Data.Either (isLeft)
 import Data.HashMap.Strict qualified as HM
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -126,13 +141,16 @@ import Data.Text.Encoding qualified as T
 import Data.Text.IO qualified as T
 import Data.Vector qualified as V
 
+import Pact.Core.Capabilities (PactEvent)
 import Pact.Core.ChainData qualified as PCD
 import Pact.Core.Command.Client (mkCommandWithDynKeys')
+import Pact.Core.Command.RPC (PactRPC)
+import Pact.Core.DefPacts.Types (DefPactExec(..), Yield(..))
 import Pact.Core.Command.Types hiding (ChainId)
 import Pact.Core.Environment (ExecutionFlag(..))
 import Pact.Core.Errors (_boundedText, _peMsg)
 import Pact.Core.Gas.Types (Gas(..), GasLimit(..))
-import Pact.Core.Names (ModuleName(..))
+import Pact.Core.Names (ModuleName(..), NamespaceName(..))
 import Pact.Core.PactValue
 import Pact.Core.SPV (noSPVSupport)
 import Pact.JSON.Encode qualified as J
@@ -157,7 +175,7 @@ chain0 = unsafeChainId 0
 forkHeight :: BlockHeight
 forkHeight = BlockHeight 20
 
--- | What the fork clears at its height: the engine's four Stoa disable flags on
+-- | What the fork clears at its height: the engine's five Stoa disable flags on
 -- every evaluation site, and 'FlagDisablePact54Fix' on @/local@ and
 -- transactions.
 switchedFlags :: ExecSite -> Set ExecutionFlag
@@ -165,7 +183,7 @@ switchedFlags site
     | site `elem` [ExecLocal, ExecCmd] = Set.insert FlagDisablePact54Fix stoaFlags
     | otherwise = stoaFlags
   where
-    stoaFlags = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaRowGasFix, FlagDisableStoaWorkGasFix, FlagDisableStoaArgCheckFix]
+    stoaFlags = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaRowGasFix, FlagDisableStoaWorkGasFix, FlagDisableStoaArgCheckFix, FlagDisableStoaTryEventsFix]
 
 -- | What the fork adds at its height, on every evaluation site: the flag that
 -- retires natives.
@@ -329,6 +347,7 @@ tests baseRdb = testGroup "StoaAuditFix transition (test version)"
     , retiredPoseidonNameTest baseRdb
     , workGasTest baseRdb
     , argCheckTest baseRdb
+    , tryEventsTest baseRdb
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -942,6 +961,242 @@ workGasTest baseRdb = testCaseSteps "the work charges: a large int-to-str pays i
             step "the large int-to-str moves away by exactly its work charge, from the block at 20 on"
             assertEqual "large - control, block at 20 vs 19" (b19 - c19 + bigIntToStrWorkGas) (b20 - c20)
             assertEqual "large - control, block at 21 vs 20" (b20 - c20) (b21 - c21)
+
+-- -------------------------------------------------------------------------- --
+-- What a failed and caught branch leaves behind
+
+-- | A module with an event capability and four defpacts: one whose first step
+-- catches a failure that followed an event, one whose first step fails after
+-- an event, one that starts cleanly, and one whose first step sets a
+-- cross-chain yield and then fails.
+deployTryEventsCode :: Text
+deployTryEventsCode = T.unlines
+    [ "(namespace 'free)"
+    , "(module t9-tev G"
+    , "  (defcap G () true)"
+    , "  (defcap EV (n:integer) @event true)"
+    , "  (defun emit-ok:string (n:integer) (with-capability (EV n) \"ok\"))"
+    , "  (defun emit-fail:string (n:integer) (with-capability (EV n) (enforce false \"boom\")))"
+    , "  (defpact dp:string ()"
+    , "    (step (try \"caught\" (emit-fail 1)))"
+    , "    (step (emit-ok 2)))"
+    , "  (defpact fails:string ()"
+    , "    (step (with-capability (EV 10) (enforce false \"boom\")))"
+    , "    (step \"s1\"))"
+    , "  (defpact starts:string ()"
+    , "    (step (with-capability (EV 20) \"s0\"))"
+    , "    (step \"s1\"))"
+    , "  (defpact xyfails:string ()"
+    , "    (step (let ((x 1)) (yield {\"v\": 1} \"1\") (enforce false \"boom\")))"
+    , "    (step (resume {\"v\" := v} (format \"{}\" [v])))))"
+    ]
+
+-- | More than sender00 holds: a transfer of it fails, recoverably ("Insufficient
+-- funds"), after the TRANSFER capability -- and its event -- was acquired.
+phantomAmount :: Decimal
+phantomAmount = 1_000_000_000
+
+-- | That transfer, as Pact code.
+phantomTransfer :: Text
+phantomTransfer = "(coin.transfer \"sender00\" \"sender01\" 1000000000.0)"
+
+coinTransferEvent :: Text -> Text -> Decimal -> P.Prop (PactEvent PactValue)
+coinTransferEvent src dst amount =
+    event (P.equals "TRANSFER") (P.equals [PString src, PString dst, PDecimal amount]) (P.equals coinModuleName)
+
+tevEvent :: Integer -> P.Prop (PactEvent PactValue)
+tevEvent n = event (P.equals "EV") (P.equals [PInteger n])
+    (P.equals (ModuleName "t9-tev" (Just (NamespaceName "free"))))
+
+-- | The gas payment, the last event of every transaction here: sender00 pays.
+gasPaymentEvent :: P.Prop (PactEvent PactValue)
+gasPaymentEvent = event (P.equals "TRANSFER") (P.fun (take 1) ? P.equals [PString "sender00"]) (P.equals coinModuleName)
+
+-- | The defpact state a result carries: none, or one at step 0 without a
+-- yield, or with a cross-chain yield.
+noDefPact, defPactNoYield, defPactCrossChainYield :: P.Prop (Maybe DefPactExec)
+noDefPact = P.equals Nothing
+defPactNoYield = P.match _Just ? P.checkAll [P.fun _peStep ? P.equals 0, P.fun _peYield ? P.equals Nothing]
+defPactCrossChainYield = P.match _Just ? P.checkAll
+    [ P.fun _peStep ? P.equals 0
+    , P.fun (fmap (isJust . _yProvenance) . _peYield) ? P.equals (Just True)
+    ]
+
+-- | How a transaction's gas is compared across the blocks: as a distance to
+-- the control, for a transaction that only reads; or not at all, for one that
+-- writes (a coin balance, or a defpact it records): the row-gas fix meters
+-- such a write by the size of the row from the height on, and a balance that
+-- moved can change that size, and so the rounded gas, by one.
+data TevGas = VsControl | NoGasCheck
+
+-- | One transaction of the test: what it is, its value, and its events and
+-- defpact state below the height and from it on.
+data TevTx = TevTx
+    { tevName :: Text
+    , tevSigners :: [CmdSigner]
+    , tevRpc :: PactRPC Text
+    , tevValue :: PactValue
+    , tevLegacy :: ([P.Prop (PactEvent PactValue)], P.Prop (Maybe DefPactExec))
+    , tevFixed :: ([P.Prop (PactEvent PactValue)], P.Prop (Maybe DefPactExec))
+    , tevGas :: TevGas
+    }
+
+tryEventsTest :: RocksDb -> TestTree
+tryEventsTest baseRdb = testCaseSteps "what a failed and caught branch leaves behind: kept in the block at 19 and gone from the block at 20" $ \step ->
+    runResourceT $ do
+        fx <- mkFixture v baseRdb
+        liftIO $ do
+            let payer = [mkEd25519Signer' sender00 []]
+                -- sender00 signs for gas and for one transfer of the amount
+                -- to sender01
+                transferOf amount = [transferSigner "sender01" amount]
+                -- sender00 signs for gas and for rotating sender01's guard: it
+                -- does not hold sender01's key
+                rotateSigner = [mkEd25519Signer' sender00 [coinCap "GAS" [], coinCap "ROTATE" [PString "sender01"]]]
+                -- sender00 signs for gas and for one cross-chain transfer to
+                -- itself on chain 1
+                crossChainSigner = [mkEd25519Signer' sender00
+                    [ coinCap "GAS" []
+                    , coinCap "TRANSFER_XCHAIN" [PString "sender00", PString "sender00", PDecimal phantomAmount, PString "1"]
+                    ]]
+                ks = mkKeySetData "ks" [sender00]
+                tevTxs =
+                    [ TevTx "try" (transferOf phantomAmount)
+                        (mkExec' ("(try \"caught\" " <> phantomTransfer <> ")"))
+                        (PString "caught")
+                        ([coinTransferEvent "sender00" "sender01" phantomAmount], noDefPact)
+                        ([], noDefPact) VsControl
+                    , TevTx "one" (transferOf phantomAmount)
+                        (mkExec' ("(enforce-one \"never\" [(= \"x\" " <> phantomTransfer <> ") true])"))
+                        (PBool True)
+                        ([coinTransferEvent "sender00" "sender01" phantomAmount], noDefPact)
+                        ([], noDefPact) VsControl
+                    , TevTx "bef" (transferOf (phantomAmount + 1))
+                        (mkExec' ("(coin.transfer \"sender00\" \"sender01\" 1.0) (try \"caught\" " <> phantomTransfer <> ")"))
+                        (PString "caught")
+                        ([coinTransferEvent "sender00" "sender01" 1, coinTransferEvent "sender00" "sender01" phantomAmount], noDefPact)
+                        ([coinTransferEvent "sender00" "sender01" 1], noDefPact) NoGasCheck
+                    , TevTx "rot" rotateSigner
+                        (mkExec "(try \"caught\" (coin.rotate \"sender01\" (read-keyset \"ks\")))" ks)
+                        (PString "caught")
+                        ([event (P.equals "ROTATE") (P.equals [PString "sender01"]) (P.equals coinModuleName)], noDefPact)
+                        ([], noDefPact) VsControl
+                    , TevTx "mod" payer
+                        (mkExec' $ T.unwords
+                            [ "(free.t9-tev.emit-ok 1)"
+                            , "(try \"ok\" (free.t9-tev.emit-ok 2))"
+                            , "(try (free.t9-tev.emit-ok 3) (free.t9-tev.emit-fail 4))"
+                            , "(try \"o\" (try \"i\" (free.t9-tev.emit-fail 5)))"
+                            ])
+                        (PString "i")
+                        ([tevEvent 1, tevEvent 2, tevEvent 4, tevEvent 3, tevEvent 5], noDefPact)
+                        ([tevEvent 1, tevEvent 2, tevEvent 3], noDefPact) VsControl
+                    , TevTx "dp" payer (mkExec' "(free.t9-tev.dp)")
+                        (PString "caught")
+                        ([tevEvent 1], defPactNoYield)
+                        ([], defPactNoYield) NoGasCheck
+                    , TevTx "xc" crossChainSigner
+                        (mkExec "(try \"caught\" (coin.transfer-crosschain \"sender00\" \"sender00\" (read-keyset \"ks\") \"1\" 1000000000.0))" ks)
+                        (PString "caught")
+                        ([event (P.equals "TRANSFER_XCHAIN")
+                            (P.equals [PString "sender00", PString "sender00", PDecimal phantomAmount, PString "1"])
+                            (P.equals coinModuleName)], defPactNoYield)
+                        ([], noDefPact) VsControl
+                    , TevTx "dps" payer (mkExec' "(free.t9-tev.starts) (try \"c\" (free.t9-tev.emit-fail 30))")
+                        (PString "c")
+                        ([tevEvent 20, tevEvent 30], defPactNoYield)
+                        ([tevEvent 20], defPactNoYield) NoGasCheck
+                    , TevTx "nst" payer (mkExec' "(try \"o\" (let ((x 1)) (try \"i\" (free.t9-tev.fails)) (free.t9-tev.emit-ok 40)))")
+                        (PString "ok")
+                        ([tevEvent 10, tevEvent 40], defPactNoYield)
+                        ([tevEvent 40], noDefPact) VsControl
+                    , TevTx "xyf" payer (mkExec' "(try \"c\" (free.t9-tev.xyfails))")
+                        (PString "c")
+                        ([], defPactCrossChainYield)
+                        ([], noDefPact) VsControl
+                    , TevTx "ctl" payer (mkExec' "(+ 1 2)") (PInteger 3)
+                        ([], noDefPact) ([], noDefPact) NoGasCheck
+                    , TevTx "pln" (transferOf 1) (mkExec' "(coin.transfer \"sender00\" \"sender01\" 1.0)")
+                        (PString "Write succeeded")
+                        ([coinTransferEvent "sender00" "sender01" 1], noDefPact)
+                        ([coinTransferEvent "sender00" "sender01" 1], noDefPact) NoGasCheck
+                    ]
+                tx :: Text -> [CmdSigner] -> PactRPC Text -> IO (Command Text)
+                tx nonce signers rpc = buildTextCmd v
+                    $ set cbNonce (Just nonce)
+                    $ set cbSigners signers
+                    $ set cbRPC rpc
+                    $ set cbGasLimit (GasLimit (Gas 8_000))
+                    $ defaultCmd chain0
+                -- The twelve transactions of each of the blocks at 19, 20 and 21.
+                batch :: Text -> IO [Command Text]
+                batch tag = traverse (\t -> tx ("tev-" <> tevName t <> "-" <> tag) (tevSigners t) (tevRpc t)) tevTxs
+                resultsAt h which = P.list
+                    [ P.match _Just ? P.checkAll
+                        [ P.fun _crResult ? P.match _PactResultOk ? P.equals (tevValue t)
+                        , P.fun _crEvents ? P.list (fst (which t) <> [gasPaymentEvent])
+                        , P.fun _crContinuation ? snd (which t)
+                        , minedAt h
+                        ]
+                    | t <- tevTxs
+                    ]
+                -- sender01's balance and guard, in one block
+                probes :: Text -> IO (PactValue, PactValue)
+                probes tag = do
+                    bal <- tx ("tev-bal-" <> tag) payer (mkExec' "(coin.get-balance \"sender01\")")
+                    grd <- tx ("tev-grd-" <> tag) payer (mkExec' "(at \"guard\" (coin.details \"sender01\"))")
+                    sendMineAndPoll fx [bal, grd] >>= \case
+                        [Just b, Just g]
+                            | PactResultOk bv <- _crResult b, PactResultOk gv <- _crResult g -> pure (bv, gv)
+                        rs -> assertFailure ("the probes failed: " <> show rs)
+                -- The gas of each transaction that is compared, as a distance to
+                -- the control of its block.
+                distances rs = do
+                    gs <- traverse (fmap gasInt . gasOf) rs
+                    control <- maybe (assertFailure "no result for the control") pure
+                        (lookup "ctl" (zip (tevName <$> tevTxs) gs))
+                    pure [ (tevName t, g - control)
+                         | (t, g) <- zip tevTxs gs
+                         , VsControl <- [tevGas t]
+                         ]
+
+            step "deploy the module"
+            deploy <- buildTextCmd v
+                $ set cbGasLimit (GasLimit (Gas 99_000))
+                $ set cbRPC (mkExec' deployTryEventsCode)
+                $ defaultCmd chain0
+            sendMineAndPoll fx [deploy] >>= P.list [P.match _Just successfulTx]
+
+            step "mine until the newest blocks are at 17; the block at 18: sender01's balance and guard"
+            mineTo fx (forkHeight - 3)
+            (bal18, grd18) <- probes "18"
+
+            step "the block at 19: the events and the defpact state of the failed and caught branches are in the results"
+            rs19 <- batch "19" >>= sendMineAndPoll fx
+            rs19 & resultsAt (forkHeight - 1) tevLegacy
+
+            step "the block at 20: they are not; what each transaction did is"
+            rs20 <- batch "20" >>= sendMineAndPoll fx
+            rs20 & resultsAt forkHeight tevFixed
+
+            step "the block at 21: and so it stays"
+            rs21 <- batch "21" >>= sendMineAndPoll fx
+            rs21 & resultsAt (forkHeight + 1) tevFixed
+
+            step "the block at 22: only the six real transfers of 1.0 moved, and sender01's guard did not change"
+            (bal22, grd22) <- probes "22"
+            case (bal18, bal22) of
+                (PDecimal b18, PDecimal b22) -> assertEqual "sender01's balance, 22 vs 18" (b18 + 6) b22
+                _ -> assertFailure ("balances: " <> show (bal18, bal22))
+            assertEqual "sender01's guard, 22 vs 18" grd18 grd22
+
+            step "gas: the fix changes none"
+            d19 <- distances rs19
+            d20 <- distances rs20
+            d21 <- distances rs21
+            step ("distances 19/20/21: " <> show (d19, d20, d21))
+            assertEqual "block at 20 vs 19" d19 d20
+            assertEqual "block at 21 vs 19" d19 d21
 
 -- | 'applyCmd' on an evaluation that produced no output (the code above,
 -- reaching it directly): below the height its result never returns -- it is

@@ -1042,7 +1042,8 @@ data ExecSite
 -- | The execution flags of an evaluation site in a transaction context: the
 -- site's own flags, plus the engine's Stoa disable flags below 'StoaAuditFix'
 -- ('guardDisableStoaYieldFixFlags', 'guardDisableStoaRowGasFixFlags',
--- 'guardDisableStoaWorkGasFixFlags', 'guardDisableStoaArgCheckFixFlags'). Every
+-- 'guardDisableStoaWorkGasFixFlags', 'guardDisableStoaArgCheckFixFlags',
+-- 'guardDisableStoaTryEventsFixFlags'). Every
 -- site carries those, so no evaluation of a block below the fork runs the
 -- engine's post-fork behaviour. @/local@ and transactions also carry
 -- 'FlagDisablePact54Fix' below the fork ('guardDisablePact54FixFlags'). At
@@ -1054,6 +1055,7 @@ execSiteFlags site txCtx = siteFlags site
     `Set.union` guardDisableStoaRowGasFixFlags txCtx
     `Set.union` guardDisableStoaWorkGasFixFlags txCtx
     `Set.union` guardDisableStoaArgCheckFixFlags txCtx
+    `Set.union` guardDisableStoaTryEventsFixFlags txCtx
     `Set.union` guardDisableRetiredNativesFlags txCtx
   where
   siteFlags = \case
@@ -1118,6 +1120,16 @@ guardDisableStoaArgCheckFixFlags :: TxContext -> Set ExecutionFlag
 guardDisableStoaArgCheckFixFlags txCtx
   | guardCtx stoaAuditFix txCtx = Set.empty
   | otherwise = Set.singleton FlagDisableStoaArgCheckFix
+
+-- | 'FlagDisableStoaTryEventsFix' below 'StoaAuditFix' (the engine's pre-fork
+-- behaviour: a branch that fails and is caught by @try@ or @enforce-one@
+-- keeps the events it emitted and the defpact state it changed); absent at
+-- and after it, where those are discarded with the rest of the failed
+-- branch's state.
+guardDisableStoaTryEventsFixFlags :: TxContext -> Set ExecutionFlag
+guardDisableStoaTryEventsFixFlags txCtx
+  | guardCtx stoaAuditFix txCtx = Set.empty
+  | otherwise = Set.singleton FlagDisableStoaTryEventsFix
 
 -- | 'FlagDisableRetiredNatives' at and after 'StoaAuditFix': from the fork
 -- on, the natives StoaChain retires (Kadena's Hyperlane token-bridge
