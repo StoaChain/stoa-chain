@@ -79,7 +79,7 @@ import Pact.Core.Namespace (NamespacePolicy(..))
 import Pact.Core.PactValue
 import Pact.Core.Persistence
 import Pact.Core.SPV (ContProof(..), SPVSupport(..), noSPVSupport)
-import Pact.Core.Serialise (PactSerialise(..), document)
+import Pact.Core.Serialise (PactSerialise(..))
 import Pact.Core.Signer (SigCapability(..), Signer(..))
 
 import System.LogLevel (LogLevel(..))
