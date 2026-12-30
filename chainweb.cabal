@@ -370,8 +370,6 @@ library
         , parsers >= 0.12
         , pact-tng
         , pact-tng:pact-request-api
-        , pact6
-        , pact6:pact-request-api
         , pem >=0.2
         , primitive >= 0.7.1.0
         , random >= 1.3
@@ -412,104 +410,6 @@ library
         , yaml >= 0.11
         , yet-another-logger >= 0.4.1
 
-    -- pact6 (the Pact 6 engine) is exposed under Pact6.* so it coexists with
-    -- pact-tng (Pact 5), which chainweb keeps under Pact.Core.* for genesis
-    -- replay. Full module rename generated from pact6.cabal exposed-modules.
-    mixins:
-        pact6
-            ( Pact.Core.Builtin as Pact6.Core.Builtin
-            , Pact.Core.Capabilities as Pact6.Core.Capabilities
-            , Pact.Core.ChainData as Pact6.Core.ChainData
-            , Pact.Core.Compile as Pact6.Core.Compile
-            , Pact.Core.Coverage.Types as Pact6.Core.Coverage.Types
-            , Pact.Core.Debug as Pact6.Core.Debug
-            , Pact.Core.DefPacts.Types as Pact6.Core.DefPacts.Types
-            , Pact.Core.DeriveConTag as Pact6.Core.DeriveConTag
-            , Pact.Core.Environment as Pact6.Core.Environment
-            , Pact.Core.Environment.Types as Pact6.Core.Environment.Types
-            , Pact.Core.Environment.Utils as Pact6.Core.Environment.Utils
-            , Pact.Core.Errors as Pact6.Core.Errors
-            , Pact.Core.Evaluate as Pact6.Core.Evaluate
-            , Pact.Core.Gas as Pact6.Core.Gas
-            , Pact.Core.Gas.TableGasModel as Pact6.Core.Gas.TableGasModel
-            , Pact.Core.Gas.Types as Pact6.Core.Gas.Types
-            , Pact.Core.Gas.Utils as Pact6.Core.Gas.Utils
-            , Pact.Core.Guards as Pact6.Core.Guards
-            , Pact.Core.Hash as Pact6.Core.Hash
-            , Pact.Core.IR.ConstEval as Pact6.Core.IR.ConstEval
-            , Pact.Core.IR.Desugar as Pact6.Core.IR.Desugar
-            , Pact.Core.IR.Eval.CEK.CoreBuiltin as Pact6.Core.IR.Eval.CEK.CoreBuiltin
-            , Pact.Core.IR.Eval.CEK.Evaluator as Pact6.Core.IR.Eval.CEK.Evaluator
-            , Pact.Core.IR.Eval.CEK.Types as Pact6.Core.IR.Eval.CEK.Types
-            , Pact.Core.IR.Eval.CEK.Utils as Pact6.Core.IR.Eval.CEK.Utils
-            , Pact.Core.IR.Eval.Runtime as Pact6.Core.IR.Eval.Runtime
-            , Pact.Core.IR.Eval.Runtime.Types as Pact6.Core.IR.Eval.Runtime.Types
-            , Pact.Core.IR.Eval.Runtime.Utils as Pact6.Core.IR.Eval.Runtime.Utils
-            , Pact.Core.IR.ModuleHashing as Pact6.Core.IR.ModuleHashing
-            , Pact.Core.IR.Term as Pact6.Core.IR.Term
-            , Pact.Core.Imports as Pact6.Core.Imports
-            , Pact.Core.Info as Pact6.Core.Info
-            , Pact.Core.Interpreter as Pact6.Core.Interpreter
-            , Pact.Core.Legacy.LegacyCodec as Pact6.Core.Legacy.LegacyCodec
-            , Pact.Core.Literal as Pact6.Core.Literal
-            , Pact.Core.ModRefs as Pact6.Core.ModRefs
-            , Pact.Core.Names as Pact6.Core.Names
-            , Pact.Core.Namespace as Pact6.Core.Namespace
-            , Pact.Core.NativeShadowing as Pact6.Core.NativeShadowing
-            , Pact.Core.PactValue as Pact6.Core.PactValue
-            , Pact.Core.Persistence as Pact6.Core.Persistence
-            , Pact.Core.Persistence.MockPersistence as Pact6.Core.Persistence.MockPersistence
-            , Pact.Core.Persistence.SQLite as Pact6.Core.Persistence.SQLite
-            , Pact.Core.Persistence.Types as Pact6.Core.Persistence.Types
-            , Pact.Core.Persistence.Utils as Pact6.Core.Persistence.Utils
-            , Pact.Core.Pretty as Pact6.Core.Pretty
-            , Pact.Core.Principal as Pact6.Core.Principal
-            , Pact.Core.RuntimeParsers as Pact6.Core.RuntimeParsers
-            , Pact.Core.SPV as Pact6.Core.SPV
-            , Pact.Core.SatWord as Pact6.Core.SatWord
-            , Pact.Core.Scheme as Pact6.Core.Scheme
-            , Pact.Core.Serialise as Pact6.Core.Serialise
-            , Pact.Core.Serialise.CBOR_V1 as Pact6.Core.Serialise.CBOR_V1
-            , Pact.Core.Serialise.LegacyPact as Pact6.Core.Serialise.LegacyPact
-            , Pact.Core.Serialise.LegacyPact.Types as Pact6.Core.Serialise.LegacyPact.Types
-            , Pact.Core.Signer as Pact6.Core.Signer
-            , Pact.Core.SizeOf as Pact6.Core.SizeOf
-            , Pact.Core.SizeOf.Deriving as Pact6.Core.SizeOf.Deriving
-            , Pact.Core.StableEncoding as Pact6.Core.StableEncoding
-            , Pact.Core.StackFrame as Pact6.Core.StackFrame
-            , Pact.Core.Syntax.LexUtils as Pact6.Core.Syntax.LexUtils
-            , Pact.Core.Syntax.Lexer as Pact6.Core.Syntax.Lexer
-            , Pact.Core.Syntax.ParseTree as Pact6.Core.Syntax.ParseTree
-            , Pact.Core.Syntax.Parser as Pact6.Core.Syntax.Parser
-            , Pact.Core.Trans.MPFR as Pact6.Core.Trans.MPFR
-            , Pact.Core.TransitiveDependencies as Pact6.Core.TransitiveDependencies
-            , Pact.Core.Type as Pact6.Core.Type
-            , Pact.Core.Verifiers as Pact6.Core.Verifiers
-            , Pact.Core.Version as Pact6.Core.Version
-            , Pact.Crypto.Hyperlane as Pact6.Crypto.Hyperlane
-            , Pact.Crypto.WebAuthn.Cose.PublicKey as Pact6.Crypto.WebAuthn.Cose.PublicKey
-            , Pact.Crypto.WebAuthn.Cose.PublicKeyWithSignAlg as Pact6.Crypto.WebAuthn.Cose.PublicKeyWithSignAlg
-            , Pact.Crypto.WebAuthn.Cose.Registry as Pact6.Crypto.WebAuthn.Cose.Registry
-            , Pact.Crypto.WebAuthn.Cose.SignAlg as Pact6.Crypto.WebAuthn.Cose.SignAlg
-            )
-      , pact6:pact-request-api
-            ( Pact.Core.Command.Client as Pact6.Core.Command.Client
-            , Pact.Core.Command.Crypto as Pact6.Core.Command.Crypto
-            , Pact.Core.Command.RPC as Pact6.Core.Command.RPC
-            , Pact.Core.Command.Server as Pact6.Core.Command.Server
-            , Pact.Core.Command.Server.Config as Pact6.Core.Command.Server.Config
-            , Pact.Core.Command.Server.History as Pact6.Core.Command.Server.History
-            , Pact.Core.Command.Server.Servant as Pact6.Core.Command.Server.Servant
-            , Pact.Core.Command.SigData as Pact6.Core.Command.SigData
-            , Pact.Core.Command.SignatureScheme as Pact6.Core.Command.SignatureScheme
-            , Pact.Core.Command.Types as Pact6.Core.Command.Types
-            , Pact.Core.Command.Util as Pact6.Core.Command.Util
-            , Pact.Core.Crypto.WebAuthn.Cose.PublicKey as Pact6.Core.Crypto.WebAuthn.Cose.PublicKey
-            , Pact.Core.Crypto.WebAuthn.Cose.PublicKeyWithSignAlg as Pact6.Core.Crypto.WebAuthn.Cose.PublicKeyWithSignAlg
-            , Pact.Core.Crypto.WebAuthn.Cose.Registry as Pact6.Core.Crypto.WebAuthn.Cose.Registry
-            , Pact.Core.Crypto.WebAuthn.Cose.SignAlg as Pact6.Core.Crypto.WebAuthn.Cose.SignAlg
-            , Pact.Core.Crypto.WebAuthn.Cose.Verify as Pact6.Core.Crypto.WebAuthn.Cose.Verify
-            )
 
     if flag(ed25519)
         cpp-options: -DWITH_ED25519=1

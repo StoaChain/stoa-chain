@@ -3,7 +3,6 @@ packages:
     node/chainweb-node.cabal
     cwtools/cwtools.cabal
     libs/chainweb-storage/chainweb-storage.cabal
-    ../pact-ultra/pact6.cabal
 
 debug-info: 2
 
@@ -66,9 +65,6 @@ package pact-tng
     ghc-options: -Wwarn
     -- avoid conflict with cryptonite during linking
     flags: +cryptonite-ed25519 -build-tool
-
-package pact6
-    ghc-options: -Wwarn -Wno-missed-extra-shared-lib
 
 package rocksdb-haskell-kadena
     ghc-options: -Wwarn -optc-w -optcxx-w

@@ -102,7 +102,6 @@ import Control.Monad.Catch
 import Control.Monad.Error.Class
 
 import Crypto.Hash.Algorithms (SHA512(..))
-import Crypto.Hash (hashWith)
 import qualified Crypto.Number.Serialize as EC (i2ospOf_)
 import qualified Crypto.PubKey.ECC.ECDSA as EC
 import qualified Crypto.PubKey.ECC.Generate as EC (generate)
@@ -110,7 +109,7 @@ import qualified Crypto.PubKey.ECC.Types as EC
 import qualified Crypto.PubKey.Ed25519 as Ed25519
 import qualified Crypto.PubKey.Ed448 as Ed448
 import qualified Crypto.PubKey.RSA as RSA
-import qualified Crypto.PubKey.RSA.PKCS15 as RSA (signSaferDigest)
+import qualified Crypto.PubKey.RSA.PKCS15 as RSA (signSafer)
 import qualified Crypto.PubKey.RSA.Types as RSA (KeyPair(..), toPublicKey)
 import Crypto.Random.Types (MonadRandom)
 
@@ -141,7 +140,7 @@ import GHC.TypeNats
 import Network.Connection (TLSSettings(..))
 import Network.HTTP.Client (ManagerSettings, HttpException(HttpExceptionRequest), HttpExceptionContent(InternalException))
 import Network.HTTP.Client.TLS (mkManagerSettings)
-import Network.TLS hiding (SHA512)
+import Network.TLS hiding (HashSHA256, HashSHA512, SHA512)
 import Network.TLS.Extra (ciphersuite_default)
 import Network.Wai.Handler.WarpTLS as WARP
     (TLSSettings(..), tlsSettingsChainMemory, tlsSettingsMemory)
@@ -325,7 +324,7 @@ instance X509Key RSA.PrivateKey where
     pemKeyHeader = "PRIVATE KEY"
 
     signIO sk bytes = do
-        sig <- RSA.signSaferDigest sk (hashWith SHA512 bytes) >>= \case
+        sig <- RSA.signSafer (Just SHA512) sk bytes >>= \case
             Left e -> error $ "Network.X509.SelfSigned: X509Key instance for RSA.PrivateKey: signIO: " <>  show e
             Right x -> return $! x
         return (convert sig, sigAlg @RSA.PrivateKey)
