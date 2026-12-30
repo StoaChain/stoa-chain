@@ -698,7 +698,9 @@ test-suite chainweb-tests
         Chainweb.Test.Stoa.ReadPathApi
         Chainweb.Test.Stoa.RetiredHeaderGuards
         Chainweb.Test.Stoa.RetiredPactFlags
+        Chainweb.Test.Stoa.RetiredPayloadGuards
         Chainweb.Test.Stoa.RowWriteGas
+        Chainweb.Test.Stoa.SpvOutOfBounds
         Chainweb.Test.Stoa.VerifierGas
         Chainweb.Test.Stoa.VerifierTransition
         Chainweb.Test.Stoa.VerifierVectors

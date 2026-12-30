@@ -635,14 +635,9 @@ doKeys d = do
               Just v -> pure (v, Dict ())
               Nothing -> internalDbError $ "doKeys.DModuleSources: unexpected decoding"
     case ordDict of
-        Dict () -> do
-            v <- view blockHandlerVersion
-            cid <- view blockHandlerChainId
-            bh <- view blockHandlerBlockHeight
-            if chainweb230Pact v cid bh
+        Dict () ->
             -- the read-cache contains duplicate keys that we need to remove.
-            then return $ fmap (unsafeHead "doKeys") $ group $ sort (memKeys ++ parsedKeys)
-            else return $ sort (memKeys ++ parsedKeys)
+            return $ fmap (unsafeHead "doKeys") $ group $ sort (memKeys ++ parsedKeys)
 
     where
 

@@ -15,8 +15,7 @@
 -- Prebuilt Term templates for automated operations (coinbase, gas buy)
 --
 module Chainweb.Pact5.Templates
-( mkFundTxTerm
-, mkBuyGasTerm
+( mkBuyGasTerm
 , mkRedeemGasTerm
 , mkCoinbaseTerm
 ) where
@@ -40,15 +39,6 @@ import Pact.Core.StableEncoding (StableEncoding(_stableEncoding))
 import Control.Exception.Safe (impureThrow)
 import Chainweb.Pact.KeySet (KeySet)
 import Chainweb.Pact5.Types
-
-fundTxTemplate :: Text -> Text -> Expr ()
-fundTxTemplate sender mid =
-  let senderTerm = strLit sender
-      midTerm = strLit mid
-      varApp = qn "fund-tx" "coin"
-      rks = app (bn "read-keyset") [strLit "miner-keyset"]
-      rds = app (bn "read-decimal") [strLit "total"]
-  in app varApp [senderTerm, midTerm, rks, rds]
 
 buyGasTemplate :: Text -> Expr ()
 buyGasTemplate sender =
@@ -78,21 +68,6 @@ qn name modname = Var (QN (QualifiedName name (ModuleName modname Nothing))) ()
 bn :: Text -> Expr ()
 bn name = Var (BN (BareName name)) ()
 
-mkFundTxTerm
-  :: MinerId   -- ^ Id of the miner to fund
-  -> MinerKeys
-  -> Text      -- ^ Address of the sender from the command
-  -> GasSupply
-  -> (Expr (), Map.Map Field PactValue)
-mkFundTxTerm (MinerId mid) (MinerKeys ks) sender total =
-  let
-    term = fundTxTemplate sender mid
-    buyGasData = Map.fromList
-      [ ("miner-keyset", convertKeySet ks)
-      , ("total", PDecimal $ _pact5GasSupply total)
-      ]
-  in (term, buyGasData)
-
 -- We serialise the (chainweb-vendored) miner keyset to its JSON form and
 -- decode it as a Pact 5 'PactValue'. The vendored 'KeySet' encodes
 -- byte-identically to the former Pact-4 keyset ({"pred":..,"keys":..}), so the
@@ -100,7 +75,6 @@ mkFundTxTerm (MinerId mid) (MinerKeys ks) sender total =
 convertKeySet :: KeySet -> PactValue
 convertKeySet =
   either impureThrow _stableEncoding . decodeOrThrow . J.encode
-{-# INLINABLE mkFundTxTerm #-}
 
 mkBuyGasTerm
   :: Text      -- ^ Address of the sender from the command

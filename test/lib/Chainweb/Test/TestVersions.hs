@@ -211,7 +211,6 @@ timedConsensusVersion forkNum g1 g2 = buildTestVersion $ \v -> v
     & versionBlockDelay .~ BlockDelay 1_000_000
     & versionWindow .~ WindowWidth 120
     & versionForks .~ tabulateHashMap (\case
-        SkipTxTimingValidation -> AllChains $ ForkAtBlockHeight (BlockHeight 2)
         -- pact is disabled, we don't care about pact forks
         -- StoaChain-only consensus fork: never on by default in test versions.
         StoaMinGasPrice -> AllChains ForkNever
@@ -349,7 +348,6 @@ pact5CheckpointerTestVersion g1 = buildTestVersion $ \v -> v
     & versionBlockDelay .~ BlockDelay 1_000_000
     & versionWindow .~ WindowWidth 120
     & versionForks .~ tabulateHashMap (\case
-        SkipTxTimingValidation -> AllChains $ ForkAtBlockHeight (BlockHeight 2)
         -- pact is disabled, we don't care about pact forks
         -- StoaChain-only consensus fork: never on by default in test versions.
         StoaMinGasPrice -> AllChains ForkNever

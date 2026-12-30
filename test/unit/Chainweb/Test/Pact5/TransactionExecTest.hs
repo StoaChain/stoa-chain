@@ -202,7 +202,7 @@ redeemGasShouldGiveGasTokensToTheTransactionSenderAndMiner rdb = readFromAfterGe
 
         -- TODO: should we be throwing some predicates at the redeem gas result?
         logger <- testLogger
-        redeemGas logger pactDb txCtx (Gas 3) Nothing (view payloadObj <$> cmd)
+        redeemGas logger pactDb txCtx (Gas 3) (view payloadObj <$> cmd)
             >>= P.match _Right ? P.succeed
         endSender00Bal <- readBal pactDb "sender00"
         assertEqual "balance after redeeming gas" (Just $ 100_000_000 + (10 - 3) * 2) endSender00Bal
