@@ -563,6 +563,7 @@ smallMempoolFixture v rdb capacity = do
             , _pactServerDataLogger = logger
             , _pactServerDataPact = mkPactExecutionService queue
             , _pactServerDataLocalBatchGasLimit = 20_000_000
+            , _pactServerDataPollOutputLimit = 16_777_216
             }
         app = someServerApplication (somePactServers v [(cid0, serverData)])
     (port, sock) <- snd <$> allocate W.openFreePort (Network.close . snd)
