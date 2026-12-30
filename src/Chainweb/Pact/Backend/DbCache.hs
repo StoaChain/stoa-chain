@@ -7,8 +7,8 @@
 -- Copyright: Copyright © 2022 Kadena LLC.
 -- License: See LICENSE file
 --
--- The checkpointer's cache of decoded modules, shared by every block a chain
--- runs (one per checkpointer).
+-- The node's cache of decoded modules, shared by every block of every chain
+-- ('Chainweb.Pact.PactService.Checkpointer.Internal.nodeModuleCache').
 --
 -- Decoding a module from its stored bytes is the expensive part of loading it
 -- (tens of nanoseconds per byte, milliseconds for a large module), and without

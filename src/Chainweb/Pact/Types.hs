@@ -534,7 +534,7 @@ data PactServiceConfig = PactServiceConfig
     --   available. Compaction can remove history.
   , _pactEnableLocalTimeout :: !Bool
   , _pactModuleCacheLimit :: !Int
-    -- ^ the limit of each chain's cache of decoded modules, in accounted
+    -- ^ the limit of the node's cache of decoded modules (all chains), in accounted
     -- bytes ('Chainweb.Pact.Backend.DbCache'); 0 disables it
     -- ^ Whether to enable the local timeout to prevent long-running transactions
   , _pactPersistIntraBlockWrites :: !IntraBlockPersistence

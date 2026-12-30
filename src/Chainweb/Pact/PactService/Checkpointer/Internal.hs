@@ -25,6 +25,8 @@ module Chainweb.Pact.PactService.Checkpointer.Internal
   ( Checkpointer(..)
   , initCheckpointerResources
   , initCheckpointerResourcesWithModuleCache
+  , initCheckpointerResourcesWith
+  , nodeModuleCache
   , withCheckpointerResources
   , rewindTo
   , readFrom
@@ -40,6 +42,7 @@ module Chainweb.Pact.PactService.Checkpointer.Internal
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async
 import Control.Concurrent.MVar
+import System.IO.Unsafe (unsafePerformIO)
 import Control.Lens (view)
 import Control.Monad
 import Control.Monad.Catch
@@ -98,11 +101,12 @@ withCheckpointerResources
     -> ChainwebVersion
     -> ChainId
     -> Int
-    -- ^ the limit of the module cache, in accounted bytes ('DbCache')
+    -- ^ the limit of the node's module cache, in accounted bytes ('DbCache')
     -> (Checkpointer logger -> IO a)
     -> IO a
 withCheckpointerResources logger sqlenv p v cid moduleCacheLimit inner = do
-    cp <- initCheckpointerResourcesWithModuleCache moduleCacheLimit sqlenv p logger v cid
+    cache <- nodeModuleCache moduleCacheLimit
+    cp <- initCheckpointerResourcesWith cache sqlenv p logger v cid
     withAsync (logModuleCacheStats (cpModuleCacheVar cp)) $ \_ -> inner cp
     where
     logFun = logFunctionText logger
@@ -131,8 +135,37 @@ initCheckpointerResourcesWithModuleCache
     -> ChainId
     -> IO (Checkpointer logger)
 initCheckpointerResourcesWithModuleCache moduleCacheLimit sql p loggr v cid = do
+    cache <- newDbCache moduleCacheLimit
+    initCheckpointerResourcesWith cache sql p loggr v cid
+
+-- | The node's cache of decoded modules, one for all of its chains, so that
+-- its limit bounds the whole node. Sharing it is safe: an entry is keyed by
+-- the module's name and stored bytes, and equal bytes decode to the same
+-- value on every chain. Made on first use with the given limit (a later call
+-- with a different limit makes a new one).
+nodeModuleCache :: Int -> IO (DbCache (Pact5.ModuleData Pact5.CoreBuiltin Pact5.Info))
+nodeModuleCache limit = modifyMVar nodeModuleCacheVar $ \case
+    Just cache | dbCacheLimit cache == limit -> return (Just cache, cache)
+    _ -> do
+        cache <- newDbCache limit
+        return (Just cache, cache)
+
+{-# NOINLINE nodeModuleCacheVar #-}
+nodeModuleCacheVar :: MVar (Maybe (DbCache (Pact5.ModuleData Pact5.CoreBuiltin Pact5.Info)))
+nodeModuleCacheVar = unsafePerformIO (newMVar Nothing)
+
+initCheckpointerResourcesWith
+    :: (Logger logger)
+    => DbCache (Pact5.ModuleData Pact5.CoreBuiltin Pact5.Info)
+    -> SQLiteEnv
+    -> IntraBlockPersistence
+    -> logger
+    -> ChainwebVersion
+    -> ChainId
+    -> IO (Checkpointer logger)
+initCheckpointerResourcesWith cache sql p loggr v cid = do
     Pact5.initSchema sql
-    moduleCacheVar <- newMVar =<< newDbCache moduleCacheLimit
+    moduleCacheVar <- newMVar cache
     return Checkpointer
         { cpLogger = loggr
         , cpCwVersion = v

@@ -15,8 +15,8 @@
 --   block of their own and inside the transaction that calls the module),
 --   a rewind past an upgrade, and a different upgrade on the new fork;
 -- * a module that many blocks use is decoded once;
--- * the caches of two chains, used at the same time, each serve their own
---   chain's modules;
+-- * two chains sharing one cache (as the node's chains do), used at the same
+--   time, each get their own chain's modules;
 -- * the cache itself: keyed by the stored bytes, bounded (least recently used
 --   entries go first), off at limit 0, safe from many threads.
 --
@@ -82,7 +82,7 @@ tests :: TestTree
 tests = testGroup "Stoa: the cache of decoded modules changes no result and no gas"
     [ testCaseSteps "with and without the cache: the same outputs and gas across upgrades and a rewind" upgradesAndRewind
     , testCase "a module that many blocks use is decoded once" decodedOnce
-    , testCase "two chains' caches, used at the same time, each serve their own modules" twoChains
+    , testCase "two chains sharing one cache at the same time each get their own modules" twoChains
     , testCase "the cache is keyed by the stored bytes" keyedByBytes
     , testCase "the cache keeps within its limit, dropping the least recently used entry" boundedLru
     , testCase "a limit of 0 keeps nothing" disabledKeepsNothing
@@ -107,10 +107,17 @@ quietLogger = genericLogger Error (\_ -> return ())
 -- | A checkpointer on a fresh SQLite file, with a module cache of the given
 -- limit, extended with the genesis block.
 withCheckpointer :: Int -> (Checkpointer GenericLogger -> IO a) -> IO a
-withCheckpointer limit act = runResourceT $ do
+withCheckpointer limit act = do
+    cache <- newDbCache limit
+    withCheckpointerSharing cache act
+
+-- | A checkpointer as 'withCheckpointer', with the given (shared) module cache.
+withCheckpointerSharing
+    :: DbCache (ModuleData CoreBuiltin Info) -> (Checkpointer GenericLogger -> IO a) -> IO a
+withCheckpointerSharing cache act = runResourceT $ do
     sql <- withTempSQLiteResource
     liftIO $ do
-        cp <- Checkpointer.initCheckpointerResourcesWithModuleCache limit sql DoNotPersistIntraBlockWrites quietLogger testVer cid
+        cp <- Checkpointer.initCheckpointerResourcesWith cache sql DoNotPersistIntraBlockWrites quietLogger testVer cid
         ((), ()) <- Checkpointer.restoreAndSave cp Nothing $ Stream.yield $ Pact5RunnableBlock $ \_ _ hndl ->
             return (((), gh), hndl)
         act cp
@@ -267,8 +274,10 @@ decodedOnce = withCheckpointer defaultModuleCacheLimit $ \cp -> do
 
 twoChains :: Assertion
 twoChains = do
+    -- one cache for both, as the node shares one between its chains
+    shared <- newDbCache defaultModuleCacheLimit
     rs <- forConcurrently [41 :: Integer, 42] $ \value ->
-        withCheckpointer defaultModuleCacheLimit $ \cp -> do
+        withCheckpointerSharing shared $ \cp -> do
             -- the same module name, different contents, on each chain
             outs <- runBlocks cp (ParentHeader gh) (modV value : replicate 30 "(m.v)")
             return (value, map fst (drop 1 outs))

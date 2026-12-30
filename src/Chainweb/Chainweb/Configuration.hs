@@ -415,7 +415,7 @@ data ChainwebConfiguration = ChainwebConfiguration
         --   if unset, all chains will be synchronized.
     , _configEnableLocalTimeout :: !Bool
     , _configModuleCacheLimit :: !Int
-        -- ^ the limit of each chain's cache of decoded modules, in bytes
+        -- ^ the limit of the node's cache of decoded modules (all chains), in bytes
         -- (an estimate of their decoded size); 0 disables the cache
     , _configReadLane :: !ReadLaneConfig
         -- ^ the /local read lane: read-only readers that serve /local next to,
@@ -618,7 +618,7 @@ pChainwebConfiguration = id
         <> help "Enable timeout support on /local endpoints"
     <*< configModuleCacheLimit .:: option auto
         % long "module-cache-limit"
-        <> help "Limit of each chain's cache of decoded modules, in bytes (an estimate of their decoded size); 0 disables it"
+        <> help "Limit of the node's cache of decoded modules (all chains), in bytes (an estimate of their decoded size); 0 disables it"
         <> metavar "BYTES"
     <*< configReadLane %:: pReadLaneConfig
 
