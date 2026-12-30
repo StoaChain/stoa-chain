@@ -54,14 +54,13 @@
 --   name; a transaction calling @hash-poseidon@, the same function under its
 --   canonical name, gives the same value in the blocks at 19, 20 and 21.
 --
--- * The work charges ('FlagDisableStoaWorkGasFix' cleared from the height
---   on): three transactions go into each of the blocks at 19, 20 and 21, a
---   control that does no work, a small @int-to-str@ and a large one. Every
---   transaction pays a little more from the block at 20 (the row-gas fix
---   meters buying gas), the same for all three, so each is compared with the
---   control of its own block: the small one keeps its distance to the
---   control, and the large one moves away by exactly its work charge, then
---   stays there in the block at 21.
+-- * No work charges (3.3.0 changes no native's gas): three transactions go
+--   into each of the blocks at 19, 20 and 21, a control that does no work, a
+--   small @int-to-str@ and a large one. Every transaction pays a little more
+--   from the block at 20 (the row-gas fix meters buying gas), the same for
+--   all three, so each is compared with the control of its own block: the
+--   small one and the large one both keep their distance to the control in
+--   all three blocks.
 --
 -- * The argument checks ('FlagDisableStoaArgCheckFix' cleared from the
 --   height on): an index of 2^64 acts like 0 in the block at 19 and is refused
@@ -83,13 +82,6 @@
 --   from the block at 20 on they are not, and what each transaction did is.
 --   The values, the balances, the guard and the gas are the same in every
 --   block.
--- * The parse of the code ("Chainweb.Pact.CodeParseGas"): a control and a
---   transaction whose code is dear to parse go into each of the blocks at 19,
---   20 and 21. From the block at 20 the parse-heavy one moves away from the
---   control by exactly its parse charge. A gas limit that pays its size but
---   not its parse is admitted for the block at 19, refused at admission (on
---   the code text, before the parse) for the block at 22, and a block that
---   carries such a transaction fails validation.
 --
 module Chainweb.Test.Stoa.AuditFixTransition
 ( tests
@@ -109,8 +101,7 @@ import Chainweb.Pact.PactService.Checkpointer (readFrom, SomeBlockM(..))
 import Chainweb.Pact.Service.BlockValidation (pactPreInsertCheck, validateBlock)
 import Chainweb.Pact.Types (testPactServiceConfig, throwIfNoHistory)
 import Chainweb.Pact5.Transaction qualified as Pact5
-import Chainweb.Pact.CodeParseGas (chargedCodeGas, codeGasAllowance, codeShapeText, nsPerByte, nsPerToken)
-import Chainweb.Pact5.TransactionExec (ExecSite(..), applyCmd, execSiteFlags, initialGasOf)
+import Chainweb.Pact5.TransactionExec (ExecSite(..), applyCmd, execSiteFlags)
 import Chainweb.Pact5.Types (TxContext(..), pactTransaction)
 import Chainweb.Payload
     ( CheckablePayload(..), PayloadWithOutputs_(..), Transaction(..), TransactionOutput(..)
@@ -191,7 +182,7 @@ switchedFlags site
     | site `elem` [ExecLocal, ExecCmd] = Set.insert FlagDisablePact54Fix stoaFlags
     | otherwise = stoaFlags
   where
-    stoaFlags = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaRowGasFix, FlagDisableStoaWorkGasFix, FlagDisableStoaArgCheckFix, FlagDisableStoaTryEventsFix]
+    stoaFlags = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaRowGasFix, FlagDisableStoaArgCheckFix, FlagDisableStoaTryEventsFix]
 
 -- | What the fork adds at its height, on every evaluation site: the flag that
 -- retires natives.
@@ -353,10 +344,9 @@ tests baseRdb = testGroup "StoaAuditFix transition (test version)"
     , networkIdTest baseRdb
     , retiredNativesTest baseRdb
     , retiredPoseidonNameTest baseRdb
-    , workGasTest baseRdb
+    , noWorkGasTest baseRdb
     , argCheckTest baseRdb
     , tryEventsTest baseRdb
-    , parseGasTest baseRdb
     ]
 
 -- -------------------------------------------------------------------------- --
@@ -919,21 +909,16 @@ retiredPoseidonNameTest baseRdb = testCaseSteps "the duplicate Poseidon name: po
                 , digestAt (forkHeight + 1)
                 ]
 
--- | A large @int-to-str@: a 54397-bit number in base 16 is 13600 characters
--- over 850 limbs, so from the fork on it also pays 13600 * (850 - 100) =
--- 10,200,000 milligas, exactly 10,200 gas ("Pact.Core.Gas.TableGasModel",
--- 'Pact.Core.Gas.TableGasModel.intToStrWorkGas').
+-- | A large @int-to-str@: a 54397-bit number in base 16, 13600 characters
+-- over 850 limbs (the work charge the Pact 6 repricing would add is 10,200
+-- gas), and a small one, a 6001-bit number of 94 limbs.
 bigIntToStrCall, smallIntToStrCall, controlCall :: Text
 bigIntToStrCall = "(typeof (int-to-str 16 (^ 2 54396)))"
--- | A 6001-bit number: 94 limbs, under the 100-limb threshold, so no work charge.
 smallIntToStrCall = "(typeof (int-to-str 16 (^ 2 6000)))"
 controlCall = "(typeof 1)"
 
-bigIntToStrWorkGas :: Int
-bigIntToStrWorkGas = 10_200
-
-workGasTest :: RocksDb -> TestTree
-workGasTest baseRdb = testCaseSteps "the work charges: a large int-to-str pays its work from the block at 20, a small one pays the same in every block" $ \step ->
+noWorkGasTest :: RocksDb -> TestTree
+noWorkGasTest baseRdb = testCaseSteps "no work charges: a large and a small int-to-str keep their distance to the control in the blocks at 19, 20 and 21" $ \step ->
     runResourceT $ do
         fx <- mkFixture v baseRdb
         liftIO $ do
@@ -967,9 +952,9 @@ workGasTest baseRdb = testCaseSteps "the work charges: a large int-to-str pays i
             assertEqual "small - control, block at 20 vs 19" (s19 - c19) (s20 - c20)
             assertEqual "small - control, block at 21 vs 19" (s19 - c19) (s21 - c21)
 
-            step "the large int-to-str moves away by exactly its work charge, from the block at 20 on"
-            assertEqual "large - control, block at 20 vs 19" (b19 - c19 + bigIntToStrWorkGas) (b20 - c20)
-            assertEqual "large - control, block at 21 vs 20" (b20 - c20) (b21 - c21)
+            step "the large int-to-str keeps its distance to the control too: no work charge at the fork"
+            assertEqual "large - control, block at 20 vs 19" (b19 - c19) (b20 - c20)
+            assertEqual "large - control, block at 21 vs 19" (b19 - c19) (b21 - c21)
 
 -- -------------------------------------------------------------------------- --
 -- What a failed and caught branch leaves behind
@@ -1289,80 +1274,3 @@ argCheckTest baseRdb = testCaseSteps "the argument checks: an index of 2^64 work
             step "the blocks at 20 and 21: the index is refused too"
             block "20" >>= P.list (failedAt forkHeight "Array index out of bounds" : refusedAt forkHeight)
             block "21" >>= P.list (failedAt (forkHeight + 1) "Array index out of bounds" : refusedAt (forkHeight + 1))
-
--- -------------------------------------------------------------------------- --
--- The parse of the code
-
--- | A list literal of one-digit integers in the branch of an @if@ that is
--- not taken: code that is dear to read (a token every two bytes) and that
--- evaluates exactly as the control does, sized to about four times the free
--- allowance ("Chainweb.Pact.CodeParseGas"). The tag only makes the codes of a
--- test differ.
-parseHeavyCode :: Text -> Text
-parseHeavyCode tag = "(if (= \"" <> tag <> "\" \"\") [" <> T.replicate n "1 " <> "] 1)"
-  where
-    n = fromInteger ((4 * codeGasAllowance * 2_500) `div` (2 * nsPerByte + nsPerToken)) + 1
-
--- | The control: the same code with a one-element list.
-parseHeavyControl :: Text -> Text
-parseHeavyControl tag = "(if (= \"" <> tag <> "\" \"\") [1] 1)"
-
-parseHeavyCharge :: Int
-parseHeavyCharge = fromInteger (chargedCodeGas (codeShapeText (parseHeavyCode "x")))
-
-parseGasTest :: RocksDb -> TestTree
-parseGasTest baseRdb = testCaseSteps "the parse of the code: parse-heavy code pays its parse from the block at 20, ordinary code pays the same in every block" $ \step ->
-    runResourceT $ do
-        fx <- mkFixture v baseRdb
-        liftIO $ do
-            assertBool "the parse-heavy code is beyond the free allowance" (parseHeavyCharge > 0)
-            let callTx :: Text -> Text -> Gas -> IO (Command Text)
-                callTx nonce code gl = buildTextCmd v
-                    $ set cbNonce (Just nonce)
-                    $ set cbRPC (mkExec' code)
-                    $ set cbGasLimit (GasLimit gl)
-                    $ defaultCmd chain0
-                block :: Text -> BlockHeight -> IO (Int, Int)
-                block tag h = do
-                    ctl <- callTx ("pg-ctl-" <> tag) (parseHeavyControl "x") (Gas 30_000)
-                    big <- callTx ("pg-big-" <> tag) (parseHeavyCode "x") (Gas 30_000)
-                    rs <- sendMineAndPoll fx [ctl, big]
-                    P.list [okAt h, okAt h] rs
-                    [gc, gb] <- traverse (fmap gasInt . gasOf) rs
-                    pure (gc, gb)
-
-            step "mine until the newest blocks are at 18"
-            mineTo fx (forkHeight - 2)
-
-            step "a gas limit that pays the size but not the parse: admitted for the block at 19"
-            -- a gas limit 50 above the size gas of the transaction, far below its
-            -- size gas and its parse charge together
-            sizeOnly <- do
-                probe <- callTx "pg-probe" (parseHeavyCode "x") (Gas 30_000)
-                tx <- either (assertFailure . show) pure (Pact5.parseCommand probe)
-                pure (Gas (_gas (initialGasOf v chain0 (forkHeight - 2) 0 tx) + 50))
-            assertBool "the short limit does not pay the parse" (parseHeavyCharge > 50)
-            short18 <- callTx "pg-short-18" (parseHeavyCode "y") sizeOnly
-            admission fx [short18] >>= P.list [P.equals Nothing]
-
-            step "the blocks at 19, 20 and 21"
-            (c19, b19) <- block "19" (forkHeight - 1)
-            (c20, b20) <- block "20" forkHeight
-            (c21, b21) <- block "21" (forkHeight + 1)
-
-            step "the parse-heavy code moves away from the control by exactly its parse charge, from the block at 20 on"
-            assertEqual "heavy - control, block at 20 vs 19" (b19 - c19 + parseHeavyCharge) (b20 - c20)
-            assertEqual "heavy - control, block at 21 vs 20" (b20 - c20) (b21 - c21)
-
-            step "the same short gas limit: refused at admission for the block at 22, before the parse"
-            short21 <- callTx "pg-short-21" (parseHeavyCode "z") sizeOnly
-            admission fx [short21] >>= \case
-                [Just (InsertErrorOther m)] -> m & textContains "the parse of its code"
-                other -> assertFailure ("admission: " <> show other)
-
-            -- Last: this stops the pact service of chain 0 in this fixture.
-            step "block validation refuses a block that carries it"
-            carried <- callTx "pg-blk" (parseHeavyCode "w") sizeOnly
-            validateAsNewestBlock fx [carried] >>= \case
-                Right () -> assertFailure "a block carrying a transaction whose gas limit does not pay its parse was accepted"
-                Left _ -> pure ()

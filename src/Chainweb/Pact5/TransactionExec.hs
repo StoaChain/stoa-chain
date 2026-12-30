@@ -56,8 +56,6 @@ module Chainweb.Pact5.TransactionExec
 
   -- * Utility
   , initialGasOf
-  , initialGasOfUnparsed
-  , parseGasRule
   , ctxToPublicData
 
 ) where
@@ -117,7 +115,6 @@ import Chainweb.Pact5.Templates
 import Chainweb.Pact5.Types
 import Chainweb.Pact5.InitialGasModel
 import Chainweb.Pact5.SPV (requireCrossChainYield)
-import Chainweb.Pact.CodeParseGas (chargedCodeGas, codeShapeText)
 
 import Chainweb.Time
 import Chainweb.Pact5.Transaction
@@ -927,23 +924,9 @@ redeemGas logger db txCtx gasUsed cmd = do
 -- -- ---------------------------------------------------------------------------- --
 -- -- Utilities
 
--- | Initial gas charged for transaction size, and, from the 'StoaAuditFix'
--- fork on, for the parse of its code beyond the free allowance
--- ('Chainweb.Pact.CodeParseGas.chargedCodeGas'). The height is that of the
--- PARENT of the block the transaction runs in, as for the initial gas model;
--- the parse charge starts with the first block at the fork height. Below the
--- fork, and for code within the allowance, the parse charge is 0, so the gas
--- is exactly the size gas it always was.
+-- | Initial gas charged for transaction size
 initialGasOf :: ChainwebVersion -> V.ChainId -> BlockHeight -> ForkNumber -> Transaction -> Gas
-initialGasOf v cid bh fn = initialGasOfCode (view pcCode) v cid bh fn
-
--- | 'initialGasOf' for a transaction whose code is not parsed yet, from its
--- text: the same gas, known before the parse.
-initialGasOfUnparsed :: ChainwebVersion -> V.ChainId -> BlockHeight -> ForkNumber -> UnparsedTransaction -> Gas
-initialGasOfUnparsed = initialGasOfCode id
-
-initialGasOfCode :: (c -> T.Text) -> ChainwebVersion -> V.ChainId -> BlockHeight -> ForkNumber -> Command (PayloadWithText PublicMeta c) -> Gas
-initialGasOfCode codeText v cid bh fn tx = Gas $ ceiling (sizeCost + sizePenaltyCost + sigsCost) + parseCost
+initialGasOf v cid bh fn tx = Gas $ ceiling $ sizeCost + sizePenaltyCost + sigsCost
   where
     model = activeInitialGasModel v cid fn bh
     proofSize = case tx ^. cmdPayload . payloadObj . pPayload of
@@ -960,29 +943,6 @@ initialGasOfCode codeText v cid bh fn tx = Gas $ ceiling (sizeCost + sizePenalty
 
     sigsCost = sum $ map ((model ^. signatureCost) . fromMaybe defPPKScheme . view siScheme)
                   $ tx ^. cmdPayload . payloadObj . pSigners
-
-    parseCost
-      | V.stoaAuditFix v cid (succ bh)
-      , Exec (ExecMsg code _) <- tx ^. cmdPayload . payloadObj . pPayload
-      = fromIntegral (chargedCodeGas (codeShapeText (codeText code)))
-      | otherwise = 0
-
--- | The parse rule of the 'StoaAuditFix' fork, for a transaction that runs in
--- the block at the given height, checked on its code TEXT, before the code is
--- parsed: its initial gas, with the parse of its code ('initialGasOf'), is
--- within its gas limit. A block that holds a transaction breaking it is
--- invalid ('PurchaseGasTxTooBigForGasLimit'); a node refuses it before it
--- spends the parse on it. Below the fork, no rule. Stoa headers carry fork
--- number 0.
-parseGasRule :: ChainwebVersion -> V.ChainId -> BlockHeight -> UnparsedTransaction -> Maybe T.Text
-parseGasRule v cid bh tx
-    | not (V.stoaAuditFix v cid bh) = Nothing
-    | needed > limit = Just $ "the transaction needs " <> sshow needed
-        <> " gas for its size and the parse of its code, beyond its gas limit of " <> sshow limit
-    | otherwise = Nothing
-  where
-    needed = _gas (initialGasOfUnparsed v cid (pred bh) (ForkNumber 0) tx)
-    limit = _gas (tx ^. cmdPayload . payloadObj . pMeta . pmGasLimit . _GasLimit)
 
 -- | The gas environment a user command runs on: the table gas model, metering
 -- up to the command's gas limit, with gas logs when there is a gas logger.
@@ -1072,8 +1032,7 @@ data ExecSite
 -- | The execution flags of an evaluation site in a transaction context: the
 -- site's own flags, plus the engine's Stoa disable flags below 'StoaAuditFix'
 -- ('guardDisableStoaYieldFixFlags', 'guardDisableStoaRowGasFixFlags',
--- 'guardDisableStoaWorkGasFixFlags', 'guardDisableStoaArgCheckFixFlags',
--- 'guardDisableStoaTryEventsFixFlags'). Every
+-- 'guardDisableStoaArgCheckFixFlags', 'guardDisableStoaTryEventsFixFlags'). Every
 -- site carries those, so no evaluation of a block below the fork runs the
 -- engine's post-fork behaviour. @/local@ and transactions also carry
 -- 'FlagDisablePact54Fix' below the fork ('guardDisablePact54FixFlags'). At
@@ -1083,7 +1042,6 @@ execSiteFlags :: ExecSite -> TxContext -> Set ExecutionFlag
 execSiteFlags site txCtx = siteFlags site
     `Set.union` guardDisableStoaYieldFixFlags txCtx
     `Set.union` guardDisableStoaRowGasFixFlags txCtx
-    `Set.union` guardDisableStoaWorkGasFixFlags txCtx
     `Set.union` guardDisableStoaArgCheckFixFlags txCtx
     `Set.union` guardDisableStoaTryEventsFixFlags txCtx
     `Set.union` guardDisableRetiredNativesFlags txCtx
@@ -1132,14 +1090,6 @@ guardDisableStoaRowGasFixFlags :: TxContext -> Set ExecutionFlag
 guardDisableStoaRowGasFixFlags txCtx
   | guardCtx stoaAuditFix txCtx = Set.empty
   | otherwise = Set.singleton FlagDisableStoaRowGasFix
-
--- | 'FlagDisableStoaWorkGasFix' below 'StoaAuditFix' (the engine's pre-fork
--- costs: no work charges); absent at and after it, where the natives whose
--- work outgrows their charge on large arguments pay for that work.
-guardDisableStoaWorkGasFixFlags :: TxContext -> Set ExecutionFlag
-guardDisableStoaWorkGasFixFlags txCtx
-  | guardCtx stoaAuditFix txCtx = Set.empty
-  | otherwise = Set.singleton FlagDisableStoaWorkGasFix
 
 -- | 'FlagDisableStoaArgCheckFix' below 'StoaAuditFix' (the engine's pre-fork
 -- behaviour); absent at and after it, where natives refuse the arguments
