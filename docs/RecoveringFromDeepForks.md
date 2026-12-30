@@ -1,22 +1,21 @@
 # Recovering from deep forks
 
-Help! My node has failed with the following fatal error:
+Help! My node stopped at startup with a fatal error like this one:
 
 ```
-Fatal error: Requested rewind exceeds limit (4). Our previous cut block height: 1, fork ancestor's block height: 6.
-Offending new block:
-BlockHeader {_blockNonce = Nonce 0, _blockCreationTime = BlockCreationTime {_bct = Time (TimeSpan (Micros 1575672858613932))}, _blockParent = "ugAOff6YkKmvp_pJIHqx6HLTRPwyHEHD2c2Olm6L2Fg", _blockAdjacentHashes = BlockHashRecord {_getBlockHashRecord = fromList []}, _blockTarget = HashTarget (PowHashNat 115792089237316195423570985008687907853269984665640564039457584007913129639935), _blockPayloadHash = BlockPayloadHash (MerkleLogHash U-3paUKNKQUkggFmNOnGBEAJnjpy4K_-7t_dGyV0lhw), _blockChainId = ChainId 8, _blockWeight = BlockWeight (HashDifficulty (PowHashNat 1)), _blockHeight = 1, _blockChainwebVersion = fastfork-CPM-petersen, _blockEpochStart = EpochStartTime (Time (TimeSpan (Micros 0))), _blockFlags = FeatureFlags 0, _blockHash = "SKZ0mTWp08ooXsWz_yyT7v_MSrRdyKkmCyWJBTK8u3g"}
-
-Your node is part of a losing fork longer than your reorg-limit, which
-is a situation that requires manual intervention.
-For information on recovering from this, please consult:
-    https://github.com/kadena-io/chainweb-node/blob/master/docs/RecoveringFromDeepForks.md
+RewindLimitExceeded ...
+{"details":{"limit":480,"last":"...","target":"..."},"message":"Your node is
+part of a losing fork longer than your reorg-limit, which is a situation that
+requires manual intervention. For information on recovering from this, please
+consult: https://github.com/StoaChain/stoa-chain/blob/main/docs/RecoveringFromDeepForks.md"}
 ```
 
-This means that a peer sent our node a new cut, weightier than our current one,
-that has a greatest common ancestor of our current cut that is more than
-`reorg-limit` blocks behind:
+`last` is the block the node's Pact state was at, and `target` is the block it
+was asked to rewind to.
 
+This means that the node's latest Pact state is on a fork whose common ancestor
+with the chain it now follows is more than `reorg-limit` blocks behind
+(`--reorg-limit`, default 480):
 
 ```
                      (htA, hashA)
@@ -27,57 +26,58 @@ that has a greatest common ancestor of our current cut that is more than
                                        (htNew, hashNew)
 ```
 
-Here the node will fail with a fatal error if `(htOld - htA) >= reorg-limit`,
-because huge forks like this are very unlikely absent some software problem or
-attack situation, both requiring operator intervention.
+The node refuses to rewind further than `reorg-limit` on its own, because a
+fork that deep is very unlikely without a software problem or an attack, and
+both need an operator to look at them.
 
-## Recovery method A: get DB files from a friendly peer
+## Recovery method A: get the database from a node you trust
 
-If you can get up-to-date database files for the blockchain from a friendly
-peer or from Kadena support, this may be the fastest way to catch up a lagging
-or forked node.
-
-```
-our-node# ssh root@remote-node
-remote-node# systemctl stop chainweb
-remote-node# tar cvzf chainweb-db.tar.gz .local/share/chainweb-node
-remote-node# systemctl start chainweb
-remote-node# exit
-our-node# systemctl stop chainweb
-our-node# rm -Rf ~/.local/share/chainweb-node
-our-node# ssh root@remote-node 'cat chainweb.db.tar.gz' | tar xvzf -
-our-node# systemctl start chainweb
-```
-
-## Recovery method B: restart node with a cut height limit
-
-This option is slower, but probably safer/easier. The error message will report
-an ancestor blockheight on a particular chain; your goal is to select a
-cumulative cut height that will rewind us behind this block. Select:
+If you run another node, or another operator of the network gives you a copy,
+an up-to-date database is the fastest way to catch up. Copy the whole database
+directory (`--database-directory`) while both nodes are stopped:
 
 ```
-cut_height_limit = (height_ancestor - 50) * num_chains
+remote-node# systemctl stop stoa-node
+remote-node# tar czf stoa-db.tar.gz -C /var/lib/stoa db
+remote-node# systemctl start stoa-node
+
+our-node# systemctl stop stoa-node
+our-node# rm -rf /var/lib/stoa/db
+our-node# ssh root@remote-node 'cat stoa-db.tar.gz' | tar xzf - -C /var/lib/stoa
+our-node# systemctl start stoa-node
 ```
 
-And restart the node with the following changes to `chainweb-config.yaml`:
+(`stoa-node` and `/var/lib/stoa/db` are the service and the database directory
+that `deploy.sh` sets up; use your own if you run the node differently, for
+example in a container.)
+
+## Recovery method B: restart the node below the fork
+
+This is slower, but needs nobody else. The error names the block the node was
+asked to rewind to; restart the node with an initial block height limit below
+that block, so that it starts from a cut that is not on the losing fork:
+
+```
+initial_block_height_limit = height_target - 50
+```
+
+Either pass `--initial-block-height-limit <value>`, or set it in the
+configuration file:
 
 ```
 chainweb:
   cuts:
-    pruneChainDatabase: false
-    initialCutHeightLimit: $cut_height_limit
+    initialBlockHeightLimit: <value>
 ```
 
-(Here replace `$cut_height_limit` with the value computed above).
+Watch the logs. Once the node has joined the right fork, remove the setting
+again; the node does not need another restart for that.
 
-Watch the logs. If the node joins the correct fork, revert your changes to
-`chainweb-config.yaml` (it should not be necessary to restart the node).
+### Catching up only from nodes you trust
 
-
-### Using `p2p.private = true`
-
-If you want to make sure you catch up to a specific node only, you can set the
-`private` flag in `chainweb-config.yaml`:
+To make sure the node catches up only from known nodes, set `p2p.private`
+(`--enable-private`) and list those nodes as its known peers
+(`--known-peer-info`):
 
 ```
 chainweb:
@@ -85,15 +85,5 @@ chainweb:
     private: true
 ```
 
-This will disallow nodes that are not in your bootstrap list from communicating
-with you, so that you can catch up faster.
-
-
-### Using `chainweb-forks`
-
-The [chainweb-forks](https://github.com/kadena-community/chainweb-forks) tool
-may also be used to debug/diagnose the fork between two nodes.
-
-```
-TODO: chainweb-forks example
-```
+This refuses nodes that are not in the node's peer list, so that it can catch
+up faster from the ones you chose.

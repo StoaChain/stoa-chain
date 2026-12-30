@@ -107,8 +107,7 @@ exitOnRewindLimitExceeded = handle $ \case
             \ reorg-limit, which is a situation that requires manual\
             \ intervention.\
             \ For information on recovering from this, please consult:\
-            \ https://github.com/kadena-io/chainweb-node/blob/master/\
-            \ docs/RecoveringFromDeepForks.md"
+            \ https://github.com/StoaChain/stoa-chain/blob/main/docs/RecoveringFromDeepForks.md"
         ]
 
 -- | A block action that carries BOTH engine arms (design section 6.1): the

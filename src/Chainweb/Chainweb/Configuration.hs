@@ -580,7 +580,7 @@ pChainwebConfiguration = id
     <*< configReorgLimit .:: jsonOption
         % long "reorg-limit"
         <> help "Max allowed reorg depth.\
-                \ Consult https://github.com/kadena-io/chainweb-node/blob/master/docs/RecoveringFromDeepForks.md for\
+                \ Consult https://github.com/StoaChain/stoa-chain/blob/main/docs/RecoveringFromDeepForks.md for\
                 \ more information. "
     <*< configPreInsertCheckTimeout .:: jsonOption
         % long "pre-insert-check-timeout"

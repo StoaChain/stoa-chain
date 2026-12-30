@@ -44,6 +44,10 @@ Purpose: so that six months from now we can answer "what did we change, why, and
 
 **Why Pact 4 is still a dependency** (it is not dead weight we can drop yet): `chainweb.cabal` lists `pact >= 4.2.0.1` in four stanzas, and **46 modules outside `src/Chainweb/Pact4/`** import Pact 4 types — including `src/Chainweb/Pact5/TransactionExec.hs` and our own `Version/Stoa.hs` (for `VerifierName`). The coupling is type-level vocabulary, not evaluation logic, but removing it is a large refactor that would break cherry-pick compatibility with upstream. Deliberately deferred.
 
+> **Later (chainweb-4.0, 3.3.0):** Pact 4 is no longer a dependency. The Pact 4
+> engine, its tests and the `pact` package with its `cabal.project` pin were
+> removed; the paragraph above describes the 3.2.1 line.
+
 **Residual divergence from upstream:** exactly two lines — the StoaChain fork URLs.
 
 **If reverted:** the CVE returns and the build falls back to `crypton 1.0.4`.

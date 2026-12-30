@@ -3,7 +3,7 @@
 -- | The StoaChain protocol minimum gas price -- the "Yin engine".
 --
 -- The minimum gas price is not a constant. It starts at 10,000 ANU at genesis
--- and rises by 1 ANU every 3 hours, capped at 400,000 ANU:
+-- and rises by 1 ANU every 3 hours, capped at 1,000,000 ANU:
 --
 -- > F(t) = min( 10000 + floor( (t - GENESIS) / 10800 ), 1000000 )   [ANU]
 --
