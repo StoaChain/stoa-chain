@@ -19,17 +19,15 @@
 --
 -- Each test sets up below the height, mines across it, and compares.
 --
--- * The smoke test of the transition version itself. Below the fork every
---   evaluation runs with the engine's 'FlagDisableStoaRowGasFix', so a row
---   write does not pay for re-encoding the row; from the fork on it does. Two
---   transactions go into each of the blocks at 18, 19 and 20, identical in
---   every block but for the name of an account: one creates a coin account (a
---   row write of a fixed size), the other writes nothing of its own. Below the
---   height each pays the same in both blocks. In the block at the height both
---   pay more -- every transaction does, because buying gas writes the payer's
---   coin account and that write counts in the transaction's own gas -- and the
---   account creation, one row write more, rises by more. The flags computed
---   from the real mined headers flip between the blocks at 19 and 20.
+-- * The smoke test of the transition version itself. 3.3.0 changes no gas,
+--   row writes included. Two transactions go into each of the blocks at 18,
+--   19 and 20, identical in every block but for the name of an account: one
+--   creates a coin account (a row write of a fixed size), the other writes
+--   nothing of its own. Each pays the same in all three blocks, the block at
+--   the height included (buying gas writes the payer's coin account inside
+--   the transaction's own gas, so a row-write charge would show in both). The
+--   flags computed from the real mined headers flip between the blocks at 19
+--   and 20.
 --
 -- * The Pact 5.4.1 fixes ('FlagDisablePact54Fix' cleared from the height on):
 --   a signer whose address names a key it does not hold, and capabilities
@@ -56,11 +54,9 @@
 --
 -- * No work charges (3.3.0 changes no native's gas): three transactions go
 --   into each of the blocks at 19, 20 and 21, a control that does no work, a
---   small @int-to-str@ and a large one. Every transaction pays a little more
---   from the block at 20 (the row-gas fix meters buying gas), the same for
---   all three, so each is compared with the control of its own block: the
---   small one and the large one both keep their distance to the control in
---   all three blocks.
+--   small @int-to-str@ and a large one. The control pays the same in all
+--   three blocks, and the small one and the large one both keep their
+--   distance to the control in all three blocks.
 --
 -- * The argument checks ('FlagDisableStoaArgCheckFix' cleared from the
 --   height on): an index of 2^64 acts like 0 in the block at 19 and is refused
@@ -174,7 +170,7 @@ chain0 = unsafeChainId 0
 forkHeight :: BlockHeight
 forkHeight = BlockHeight 20
 
--- | What the fork clears at its height: the engine's five Stoa disable flags on
+-- | What the fork clears at its height: the engine's three Stoa disable flags on
 -- every evaluation site, and 'FlagDisablePact54Fix' on @/local@ and
 -- transactions.
 switchedFlags :: ExecSite -> Set ExecutionFlag
@@ -182,7 +178,7 @@ switchedFlags site
     | site `elem` [ExecLocal, ExecCmd] = Set.insert FlagDisablePact54Fix stoaFlags
     | otherwise = stoaFlags
   where
-    stoaFlags = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaRowGasFix, FlagDisableStoaArgCheckFix, FlagDisableStoaTryEventsFix]
+    stoaFlags = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaArgCheckFix, FlagDisableStoaTryEventsFix]
 
 -- | What the fork adds at its height, on every evaluation site: the flag that
 -- retires natives.
@@ -399,24 +395,22 @@ smokeTest baseRdb = testCaseSteps "the fork switches in exactly the block at its
             rs19 & P.list [okAt (forkHeight - 1), okAt (forkHeight - 1)]
             rs20 & P.list [okAt forkHeight, okAt forkHeight]
 
-            step "gas: from the block at the height on, every row write pays for its re-encoding"
+            step "gas: no row-write charge at the height, every transaction pays what it paid below it"
             [create18, noWrite18] <- traverse gasOf rs18
             [create19, noWrite19] <- traverse gasOf rs19
             [create20, noWrite20] <- traverse gasOf rs20
             let gasNumbers = "row write 18/19/20: " <> show (create18, create19, create20)
                     <> "; no write 18/19/20: " <> show (noWrite18, noWrite19, noWrite20)
             step gasNumbers
-            -- Below the height the same transactions pay the same.
+            -- Below the height the same transactions pay the same ...
             assertEqual "row write, 18 and 19" create18 create19
             assertEqual "no write, 18 and 19" noWrite18 noWrite19
-            -- At the height every transaction pays more, because buying gas
-            -- writes the payer's coin account (and that write is metered in
-            -- the transaction's own gas) ...
-            assertBool ("no write: more gas at 20 than at 19; " <> gasNumbers)
-                (noWrite20 > noWrite19)
-            -- ... and a transaction that writes one more row pays more still.
-            assertBool ("row write: a larger rise than the no-write transaction; " <> gasNumbers)
-                (gasInt create20 - gasInt create19 > gasInt noWrite20 - gasInt noWrite19)
+            -- ... and at the height too: buying gas writes the payer's coin
+            -- account inside the transaction's own gas, so a row-write charge
+            -- would raise both, the account creation (one row write more)
+            -- by more.
+            assertEqual ("no write, 19 and 20; " <> gasNumbers) noWrite19 noWrite20
+            assertEqual ("row write, 19 and 20; " <> gasNumbers) create19 create20
 
             step "flags: on every chain, the block at 19 ran with the switched flags, the block at 20 without them and with the retired-natives flag"
             forM_ (HM.toList (_cutMap c18)) $ \(cid, hdr18) -> do
@@ -948,6 +942,10 @@ noWorkGasTest baseRdb = testCaseSteps "no work charges: a large and a small int-
             (c20, s20, b20) <- block "20" forkHeight
             (c21, s21, b21) <- block "21" (forkHeight + 1)
 
+            step "the control pays the same in the three blocks: no row-write charge at the fork"
+            assertEqual "control, block at 20 vs 19" c19 c20
+            assertEqual "control, block at 21 vs 19" c19 c21
+
             step "the small int-to-str keeps its distance to the control"
             assertEqual "small - control, block at 20 vs 19" (s19 - c19) (s20 - c20)
             assertEqual "small - control, block at 21 vs 19" (s19 - c19) (s21 - c21)
@@ -1018,9 +1016,9 @@ defPactCrossChainYield = P.match _Just ? P.checkAll
 
 -- | How a transaction's gas is compared across the blocks: as a distance to
 -- the control, for a transaction that only reads; or not at all, for one that
--- writes (a coin balance, or a defpact it records): the row-gas fix meters
--- such a write by the size of the row from the height on, and a balance that
--- moved can change that size, and so the rounded gas, by one.
+-- writes (a coin balance, or a defpact it records): a write is charged by the
+-- size of what it writes, and a balance that moved can change that size, and
+-- so the rounded gas, by one.
 data TevGas = VsControl | NoGasCheck
 
 -- | One transaction of the test: what it is, its value, and its events and

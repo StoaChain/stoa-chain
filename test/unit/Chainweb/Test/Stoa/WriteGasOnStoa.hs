@@ -10,21 +10,19 @@
 -- Stability: experimental
 --
 -- What ordinary transactions pay on stoa just below and at the 'StoaAuditFix'
--- height, per evaluation site, with the two row-write charges separated:
---
---   * engine (Pact 5.5.0): 'GWrite' over each re-encoded row, 0.2 gas/byte;
---   * chainweb: 'GRead' over the stored length of each replaced row,
---     0.1 gas/byte.
+-- height, per evaluation site: the same. 3.3.0 changes no gas, row writes
+-- included: a write pays for the data it is given, as in 3.2.1, and neither
+-- the re-encode of the merged row nor the read of the row it replaces is
+-- charged, below or at the fork.
 --
 -- Everything is stoa's own: the genesis state of its chains (its coin
 -- contract, the foundation account), its gas model, and the execution flags a
 -- transaction has at the two heights ('execSiteFlags'). Each site runs the way
 -- 'applyCmd' runs it (buying gas, then the payload; redeeming gas runs on a
 -- free gas environment and is not metered), each on its own meter. Per site,
--- the rise at the fork must equal exactly the two charges computed from the
--- rows the site wrote (its tx logs) and the rows they replaced, and the
--- transaction's whole gas from 'applyCmd' must be the sum of the sites and the
--- initial gas: so nothing is charged twice and nothing is missed.
+-- the gas at the fork must equal the gas below it, and the transaction's whole
+-- gas from 'applyCmd' must be the sum of the sites and the initial gas, at
+-- both heights the 3.2.1 figure of its kind.
 --
 module Chainweb.Test.Stoa.WriteGasOnStoa
 ( tests
@@ -83,7 +81,6 @@ import Pact.Core.Persistence
 import Pact.Core.SPV (ContProof(..), SPVSupport(..), noSPVSupport)
 import Pact.Core.Serialise (PactSerialise(..), document)
 import Pact.Core.Signer (SigCapability(..), Signer(..))
-import Pact.Core.Serialise.CBOR_V1 (encodeRowDataNoGas)
 
 import System.LogLevel (LogLevel(..))
 
@@ -91,7 +88,7 @@ import Test.Tasty
 import Test.Tasty.HUnit
 
 tests :: RocksDb -> TestTree
-tests baseRdb = testGroup "Stoa: what transactions pay for row writes at StoaAuditFix, per site"
+tests baseRdb = testGroup "Stoa: transactions pay the same for row writes below and at StoaAuditFix, per site"
     [ testCaseSteps "stoa genesis state, stoa gas model, stoa flags just below and at the height"
         (gasTable baseRdb)
     ]
@@ -249,6 +246,8 @@ data Scenario = Scenario
     , scSpv :: SPVSupport
     , scBuysGas :: Bool
       -- ^ False only where genesis has no funded account to pay for gas
+    , scGas :: Maybe Gas
+      -- ^ the whole transaction's gas on 3.2.1 (below the fork), where it buys gas
     }
 
 -- | The scenarios, their transactions built once. The second step of the
@@ -276,12 +275,12 @@ mkScenarios firstStepOf = do
     bigUpdate <- txFrom cid0 (mkExec' "(m.upd 1)") [coinCap "GAS" []]
     let proven = SPVSupport (\_ _ -> return (Left "unused")) (\_ -> return (Right firstStep))
     return
-        [ Scenario "a transaction that only buys gas" cid0 fundAccounts gasOnly noSPVSupport True
-        , Scenario "a transfer to an existing account" cid0 fundAccounts transfer noSPVSupport True
-        , Scenario "a transfer that creates the receiving account" cid0 fundAccounts transferNew noSPVSupport True
-        , Scenario "a cross-chain transfer, first step (chain 0)" cid0 fundAccounts xchain0 noSPVSupport True
-        , Scenario "a cross-chain transfer, second step (chain 1, new account)" cid1 (\_ _ -> return ()) xchain1 proven False
-        , Scenario ("a one-field update of a row with a " <> show bigSize <> "-byte field") cid0 fundAndDeploy bigUpdate noSPVSupport True
+        [ Scenario "a transaction that only buys gas" cid0 fundAccounts gasOnly noSPVSupport True (Just (Gas 114))
+        , Scenario "a transfer to an existing account" cid0 fundAccounts transfer noSPVSupport True (Just (Gas 290))
+        , Scenario "a transfer that creates the receiving account" cid0 fundAccounts transferNew noSPVSupport True (Just (Gas 268))
+        , Scenario "a cross-chain transfer, first step (chain 0)" cid0 fundAccounts xchain0 noSPVSupport True (Just (Gas 384))
+        , Scenario "a cross-chain transfer, second step (chain 1, new account)" cid1 (\_ _ -> return ()) xchain1 proven False Nothing
+        , Scenario ("a one-field update of a row with a " <> show bigSize <> "-byte field") cid0 fundAndDeploy bigUpdate noSPVSupport True (Just (Gas 143))
         ]
 
 -- -------------------------------------------------------------------------- --
@@ -332,25 +331,6 @@ wholeTx db sc h = inBlock db (scChain sc) h $ \pdb -> do
     cr <- either (\e -> assertFailure ("applyCmd: " <> show e)) return r
     return (initial, _crGas cr)
 
--- | The two charges for a site's writes, given the stored length of every row
--- before it (updated as the site writes): (engine, chainweb, lengths after).
-charges :: BlockHeight -> M.Map (Text, Text) Int -> [TxLog ByteString] -> IO (MilliGas, MilliGas, M.Map (Text, Text) Int)
-charges h = go (MilliGas 0) (MilliGas 0)
-  where
-    go e n m [] = return (e, n, m)
-    go e n m (l : ls)
-        | "SYS:" `T.isPrefixOf` _txDomain l = go e n m ls
-        | otherwise = do
-            row <- maybe (assertFailure ("undecodable row in " <> show (_txDomain l))) (return . view document)
-                (_decodeRowData (pact5Serialiser stoa cid0 h) (_txValue l))
-            let k = (_txDomain l, _txKey l)
-                e' = e <> MilliGas (_gcPerByteWriteCost costs * fromIntegral (BS.length (encodeRowDataNoGas row)))
-                n' = maybe n (\old -> n <> MilliGas (_gcPerByteReadCost costs * fromIntegral old)) (M.lookup k m)
-            go e' n' (M.insert k (BS.length (_txValue l)) m) ls
-
-costs :: GasCostConfig
-costs = _gmGasCostConfig (tableGasModel (MilliGasLimit (MilliGas 1)))
-
 storedDoc :: BlockHeight -> RowData -> IO ByteString
 storedDoc h rd = ignoreGas noInfo (_encodeRowData (pact5Serialiser stoa cid0 h) rd)
 
@@ -363,9 +343,6 @@ userRows ls = [ (_txDomain l, _txKey l) | l <- ls, not ("SYS:" `T.isPrefixOf` _t
 
 gasText :: MilliGas -> String
 gasText (MilliGas mg) = show (fromIntegral mg / 1000 :: Double)
-
-minus :: MilliGas -> MilliGas -> MilliGas
-minus (MilliGas a) (MilliGas b) = MilliGas (a - b)
 
 -- -------------------------------------------------------------------------- --
 -- The table
@@ -409,13 +386,11 @@ gasTable baseRdb step = runResourceT $ do
             assertEqual (scName sc <> ": buy gas writes the same rows") (siteLogs <$> buyB) (siteLogs <$> buyA)
             assertEqual (scName sc <> ": the payload writes the same rows") (siteLogs payB) (siteLogs payA)
 
-            -- per site: the rise at the fork is exactly the two charges
-            (eBuy, nBuy, afterBuy) <- charges at' preA (maybe [] siteLogs buyA)
-            (ePay, nPay, _) <- charges at' afterBuy (siteLogs payA)
-            let riseBuy = maybe (MilliGas 0) siteGas buyA `minus` maybe (MilliGas 0) siteGas buyB
-                risePay = siteGas payA `minus` siteGas payB
-            assertEqual (scName sc <> ": buy gas rises by exactly the two charges") (eBuy <> nBuy) riseBuy
-            assertEqual (scName sc <> ": the payload rises by exactly the two charges") (ePay <> nPay) risePay
+            -- per site: the same gas below and at the fork
+            assertEqual (scName sc <> ": buy gas costs the same below and at the fork")
+                (siteGas <$> buyB) (siteGas <$> buyA)
+            assertEqual (scName sc <> ": the payload costs the same below and at the fork")
+                (siteGas payB) (siteGas payA)
 
             -- the whole transaction is the sites plus the initial gas
             whole <- if not (scBuysGas sc) then return Nothing else do
@@ -424,18 +399,18 @@ gasTable baseRdb step = runResourceT $ do
                 let predicted initial b p = milliGasToGas (gasToMilliGas initial <> maybe (MilliGas 0) siteGas b <> siteGas p)
                 assertEqual (scName sc <> ": below, the transaction is its sites") (predicted initB buyB payB) totalB
                 assertEqual (scName sc <> ": at, the transaction is its sites") (predicted initA buyA payA) totalA
+                assertEqual (scName sc <> ": the same gas below and at the fork") totalB totalA
+                assertEqual (scName sc <> ": the 3.2.1 gas") (scGas sc) (Just totalB)
                 return (Just (initA, totalB, totalA))
 
             step $ scName sc <> ":" <> case whole of
                 Just (initial, totalB, totalA) ->
                     " whole transaction " <> show (_gas totalB) <> " -> " <> show (_gas totalA) <> " gas"
-                        <> " (+" <> show (_gas totalA - _gas totalB) <> "; initial gas " <> show (_gas initial) <> ")"
+                        <> " (initial gas " <> show (_gas initial) <> ")"
                 Nothing -> " the payload only (no funded payer on this chain at genesis; buying gas costs what it costs any transaction)"
             when (scBuysGas sc) $
                 step $ "    buy gas: " <> gasText (maybe (MilliGas 0) siteGas buyB) <> " -> " <> gasText (maybe (MilliGas 0) siteGas buyA)
-                    <> " (+" <> gasText riseBuy <> " = engine " <> gasText eBuy <> " + chainweb " <> gasText nBuy <> ")"
             step $ "    payload: " <> gasText (siteGas payB) <> " -> " <> gasText (siteGas payA)
-                <> " (+" <> gasText risePay <> " = engine " <> gasText ePay <> " + chainweb " <> gasText nPay <> ")"
             step "    redeem gas: runs on a free gas environment, nothing metered"
             step $ "    rows written: " <> show (length (userRows (maybe [] siteLogs buyA))) <> " by buy gas, "
                 <> show (length (userRows (siteLogs payA))) <> " by the payload: "

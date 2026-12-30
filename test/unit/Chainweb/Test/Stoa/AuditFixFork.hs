@@ -168,7 +168,7 @@ ctxAt v cid h = TxContext
     }
 
 disableFlags :: Set ExecutionFlag
-disableFlags = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaRowGasFix, FlagDisableStoaArgCheckFix, FlagDisableStoaTryEventsFix]
+disableFlags = Set.fromList [FlagDisableStoaYieldFix, FlagDisableStoaArgCheckFix, FlagDisableStoaTryEventsFix]
 
 -- | The sites that carry 'FlagDisablePact54Fix' below the fork: @/local@ and
 -- transactions.

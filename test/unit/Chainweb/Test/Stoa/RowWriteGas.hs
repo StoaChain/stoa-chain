@@ -8,37 +8,29 @@
 -- License: MIT
 -- Stability: experimental
 --
--- The gas a write to a user table pays for the work it does on the whole row,
--- below and at the 'StoaAuditFix' height.
+-- The gas a write to a user table pays, below and at the 'StoaAuditFix'
+-- height: the same. 3.3.0 changes no gas, row writes included.
 --
 -- A write ('writeUser') reads the row it replaces, merges the written fields
 -- into it, re-encodes the merged row, appends that encoding to the tx log and
--- keeps it as the block's pending write. Below the fork none of this is
--- charged. From the fork on exactly two charges apply, each once:
---
---   * the engine (Pact 5.5.0, @_encodeRowData@): 'GWrite' over the re-encoded
---     row;
---   * chainweb ('chargeReadOfReplacedRow'): 'GRead' over the stored length of
---     the replaced row.
---
--- Both follow one switch, the engine's row-write switch of the evaluation
--- ('geChargeRowReencode'), which the engine sets from the absence of
--- 'FlagDisableStoaRowGasFix' in the evaluation's execution flags; chainweb
--- sets that flag at every execution site below the fork ('execSiteFlags').
+-- keeps it as the block's pending write. The caller pays for the fields it
+-- supplied (the native's write cost), as in 3.2.1; the read of the replaced
+-- row and the re-encode of the merged row are charged by nobody, below or at
+-- the fork. Pricing that work is Pact 6 work.
 --
 -- Three layers:
 --
 --   1. The database layer: chainweb's real 'PactDb' ('chainwebPactBlockDb'),
---      driven directly with the meter set up as 'liftGasM' sets it, on the
---      real stoa version with the switch a user transaction has just below and
---      at its 'StoaAuditFix' height (read from its fork table). Every charge
---      is compared with a value computed independently from the row encoding.
+--      driven directly on the table gas model, on the real stoa version just
+--      below and at its 'StoaAuditFix' height (read from its fork table):
+--      nothing is charged at either height, and the rows written are the same.
 --   2. The evaluator: the same write as Pact code run by the engine's
 --      'evalExec' (as 'runPayload' runs a transaction) with the execution
---      flags of a stoa transaction below and at the height.
+--      flags of a stoa transaction below and at the height: the same gas, and
+--      the same on a 10 KB row as on a 1-byte row.
 --   3. Real blocks: a network of 'auditFixTransitionCpmTestVersion' mined
---      across its fork height (20); the gas of a plain transfer, a one-field
---      update of a big row and a transaction that writes nothing, in the
+--      across its fork height (20); a plain transfer, a one-field update of a
+--      big row and a transaction that writes nothing pay the same in the
 --      blocks at 18, 19 and 20.
 --
 module Chainweb.Test.Stoa.RowWriteGas
@@ -52,13 +44,9 @@ import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Reader (runReaderT)
 import Control.Monad.Trans.Resource (runResourceT)
 import Data.ByteString (ByteString)
-import Data.ByteString qualified as BS
-import Data.Decimal (Decimal)
-import Data.Foldable (toList)
 import Data.IORef (readIORef)
 import Data.Map.Strict qualified as M
 import Data.Set (Set)
-import Data.Set qualified as S
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -68,7 +56,7 @@ import Chainweb.BlockHeader.Internal (blockHeight)
 import Chainweb.BlockHeight
 import Chainweb.Cut (_cutMaxHeight)
 import Chainweb.CutDB (cut)
-import Chainweb.Graph (singletonChainGraph, petersenChainGraph)
+import Chainweb.Graph (petersenChainGraph)
 import Chainweb.Logger (GenericLogger, genericLogger)
 import Chainweb.Miner.Pact (noMiner)
 import Chainweb.Pact.Backend.Types (SQLiteEnv, emptyPact5BlockHandle, _blockHandleTxId)
@@ -80,7 +68,7 @@ import Chainweb.Test.Pact5.CmdBuilder
 import Chainweb.Test.Pact5.CutFixture qualified as CutFixture
 import Chainweb.Test.Pact5.RemotePactTest hiding (tests)
 import Chainweb.Test.Pact5.Utils (coinModuleName, successfulTx, withInMemSQLiteResource)
-import Chainweb.Test.TestVersions (auditFixTransitionCpmTestVersion, pact5InstantCpmTestVersion, pact5CheckpointerTestVersion)
+import Chainweb.Test.TestVersions (auditFixTransitionCpmTestVersion)
 import Chainweb.Test.Utils (TestPact5CommandResult)
 import Chainweb.Utils (int)
 import Chainweb.Version
@@ -94,7 +82,6 @@ import Pact.Core.Command.Types (Command, CommandResult(..), ParsedCode(..), cmdT
 import Pact.Core.Environment (ExecutionFlag(..))
 import Pact.Core.Evaluate (EvalResult, Info, MsgData(..), RawCode(..), evalExec)
 import Pact.Core.Gas
-import Pact.Core.Guards (Guard(..), KSPredicate(..), KeySet(..), PublicKeyText(..))
 import Pact.Core.Hash (defaultPactHash)
 import Pact.Core.Names
 import Pact.Core.Namespace (NamespacePolicy(..))
@@ -102,7 +89,6 @@ import Pact.Core.PactValue
 import Pact.Core.Persistence
 import Pact.Core.SPV (noSPVSupport)
 import Pact.Core.Serialise (PactSerialise(..), document)
-import Pact.Core.Serialise.CBOR_V1 (encodeRowDataNoGas)
 
 import PropertyMatchers qualified as P
 
@@ -112,24 +98,18 @@ import Test.Tasty
 import Test.Tasty.HUnit
 
 tests :: RocksDb -> TestTree
-tests baseRdb = testGroup "Stoa: a write pays for the whole row it rewrites (StoaAuditFix)"
-    [ testCase "the per-byte costs are the table gas model's write and read costs" perByteCosts
-    , testCase "stoa: the switch is off below the height and on at it, on every chain and site" switchOnStoa
-    , testCaseSteps "a one-field update of a big row: nothing below the fork; re-encode + replaced-row read at it" atFork
-    , testCase "the database layer follows the engine's switch and nothing else" followsSwitch
-    , testCaseSteps "a coin account balance update at the fork" coinRowUpdate
+tests baseRdb = testGroup "Stoa: a write pays the same below and at StoaAuditFix (no row-write charge)"
+    [ testCaseSteps "a one-field update of a big row: nothing charged at the database layer, below or at the fork" atFork
     , testCase "a read charges nothing at the database layer (the read natives charge it)" readsUncharged
-    , testCase "an insert of a new row replaces nothing: only the engine's encode" insertNewRow
-    , testCase "a write over an existing row pays for the row it replaces" writeOverExisting
-    , testCase "the charge is the same whether the replaced row comes from the database or the block" dbOrPending
-    , testCase "the tx log keeps exactly the re-encoded rows the engine charged for" txLogPaidFor
-    , testCase "test versions (StoaAuditFix = ForkNever): the switch is never on" testVersionsNeverCharge
-    , testCaseSteps "through the evaluator with a stoa transaction's flags: exactly the two charges more at the fork" evaluatorAtFork
-    , testCaseSteps "through real blocks across the transition version's fork height" (acrossFork baseRdb)
+    , testCase "an insert of a new row: nothing charged at the database layer, below or at the fork" insertNewRow
+    , testCase "a write over an existing row: nothing charged at the database layer, below or at the fork" writeOverExisting
+    , testCase "the same whether the replaced row comes from the database or the block" dbOrPending
+    , testCaseSteps "through the evaluator with a stoa transaction's flags: the same gas below and at the fork, on a big row as on a small one" evaluatorAtFork
+    , testCaseSteps "through real blocks across the transition version's fork height: the same gas" (acrossFork baseRdb)
     ]
 
 -- -------------------------------------------------------------------------- --
--- Heights and the switch
+-- Heights
 
 cid0 :: ChainId
 cid0 = unsafeChainId 0
@@ -157,17 +137,8 @@ ctxAt v cid h = TxContext
 txFlagsAt :: ChainwebVersion -> ChainId -> BlockHeight -> Set ExecutionFlag
 txFlagsAt v cid h = execSiteFlags ExecCmd (ctxAt v cid h)
 
--- | The engine's row-write switch for an evaluation with these flags, as its
--- 'liftGasM' sets it for every database operation of the evaluation.
-switchFor :: Set ExecutionFlag -> Bool
-switchFor flags = not (S.member FlagDisableStoaRowGasFix flags)
-
--- | The switch of a user transaction in the block at height @h@ of stoa.
-stoaSwitchAt :: ChainId -> BlockHeight -> Bool
-stoaSwitchAt cid h = switchFor (txFlagsAt stoa cid h)
-
 -- -------------------------------------------------------------------------- --
--- Rows and their charges, computed independently of the database layer
+-- Rows
 
 tbl :: TableName
 tbl = TableName "rows" (ModuleName "m" Nothing)
@@ -188,30 +159,6 @@ setF f = RowData (M.singleton (Field "f") (PInteger f))
 
 bigSize :: Int
 bigSize = 10_000
-
-costs :: GasCostConfig
-costs = _gmGasCostConfig (tableGasModel (MilliGasLimit (MilliGas 1)))
-
--- | The engine's charge for re-encoding a row: 'GWrite' over the encoded row.
-engineCharge :: RowData -> MilliGas
-engineCharge rd = MilliGas (_gcPerByteWriteCost costs * fromIntegral (BS.length (encodeRowDataNoGas rd)))
-
--- | Chainweb's charge for reading a replaced row of the given stored length.
-readCharge :: Int -> MilliGas
-readCharge len = MilliGas (_gcPerByteReadCost costs * fromIntegral len)
-
--- | The stored length of a row: the document the database keeps for it.
-storedLength :: BlockHeight -> RowData -> IO Int
-storedLength bh rd = BS.length <$> storedDoc bh rd
-
-storedDoc :: BlockHeight -> RowData -> IO ByteString
-storedDoc bh rd = ignoreGas noInfo (_encodeRowData (pact5Serialiser stoa cid0 bh) rd)
-
--- | What a one-field update of the big row costs from the fork on.
-bigUpdateCharge :: IO MilliGas
-bigUpdateCharge = do
-    oldLen <- storedLength atH (bigRow bigSize 0)
-    return (engineCharge (bigRow bigSize 1) <> readCharge oldLen)
 
 -- -------------------------------------------------------------------------- --
 -- Driving chainweb's PactDb
@@ -245,29 +192,26 @@ pactTx pdb act = do
     return (a, logs)
 
 -- | Run a database operation the way the engine's 'liftGasM' does: on the
--- table gas model, on a fresh meter, with the engine's row-write switch on or
--- off. Returns the result and the milligas charged.
-metered :: Bool -> GasM CoreBuiltin Info a -> IO (a, MilliGas)
-metered switch act = do
-    ge0 <- mkTableGasEnv (MilliGasLimit (MilliGas 1_000_000_000_000)) GasLogsDisabled
-    let ge = ge0 & geChargeRowReencode .~ switch
+-- table gas model, on a fresh meter. Returns the result and the milligas
+-- charged.
+metered :: GasM CoreBuiltin Info a -> IO (a, MilliGas)
+metered act = do
+    ge <- mkTableGasEnv (MilliGasLimit (MilliGas 1_000_000_000_000)) GasLogsDisabled
     r <- runExceptT (runReaderT (runGasM act) (ge, noInfo, []))
     a <- either (\e -> assertFailure ("database operation failed: " <> show e)) return r
     mg <- readIORef (_geGasRef ge)
     return (a, mg)
 
 -- | In a fresh database: create the table and insert @row0@ under 'key' in one
--- Pact transaction of the block at height @bh@, then give @act@ the database
--- to run further Pact transactions in the same block ('pactTx'). The replaced
--- row therefore comes from the block's pending data.
-withRowInBlock
-    :: RowData -> ChainwebVersion -> ChainId -> BlockHeight
-    -> (PactDb CoreBuiltin Info -> IO a) -> IO a
-withRowInBlock row0 v cid bh act = runResourceT $ do
+-- Pact transaction of the block at height @bh@ of stoa, then give @act@ the
+-- database to run further Pact transactions in the same block ('pactTx'). The
+-- replaced row therefore comes from the block's pending data.
+withRowInBlock :: RowData -> BlockHeight -> (PactDb CoreBuiltin Info -> IO a) -> IO a
+withRowInBlock row0 bh act = runResourceT $ do
     sql <- withInMemSQLiteResource
     liftIO $ do
         initSchema sql
-        let db = pactDbAt sql v cid bh (TxId 0)
+        let db = pactDbAt sql stoa cid0 bh (TxId 0)
         (a, _) <- doPact5DbTransaction db (emptyPact5BlockHandle (TxId 0)) Nothing $ \pdb -> do
             _ <- pactTx pdb $ ignoreGas noInfo $ do
                 _pdbCreateUserTable pdb tbl
@@ -276,120 +220,48 @@ withRowInBlock row0 v cid bh act = runResourceT $ do
         return a
 
 -- | The milligas of one database operation, run in its own Pact transaction
--- after the big row was inserted, at height @bh@ of @v@ on chain @cid@, with
--- the given switch.
-chargeAt
-    :: ChainwebVersion -> ChainId -> BlockHeight -> Bool
-    -> (PactDb CoreBuiltin Info -> GasM CoreBuiltin Info a) -> IO (a, MilliGas)
-chargeAt v cid bh switch dbOp =
-    withRowInBlock (bigRow bigSize 0) v cid bh $ \pdb ->
-        fst <$> pactTx pdb (metered switch (dbOp pdb))
-
--- | 'chargeAt' on stoa chain 0, with the switch of a user transaction at that
--- height.
+-- after the big row was inserted, at height @bh@ of stoa on chain 0.
 chargeOnStoa :: BlockHeight -> (PactDb CoreBuiltin Info -> GasM CoreBuiltin Info a) -> IO (a, MilliGas)
-chargeOnStoa bh = chargeAt stoa cid0 bh (stoaSwitchAt cid0 bh)
+chargeOnStoa bh dbOp =
+    withRowInBlock (bigRow bigSize 0) bh $ \pdb ->
+        fst <$> pactTx pdb (metered (dbOp pdb))
 
 updateOp :: PactDb CoreBuiltin Info -> GasM CoreBuiltin Info ()
 updateOp pdb = _pdbWrite pdb Update (DUserTables tbl) key (setF 1)
 
 -- | The tx logs of the one-field update of the big row at height @bh@ of
--- stoa, with the switch of a user transaction at that height.
+-- stoa.
 updateLogs :: BlockHeight -> IO [TxLog ByteString]
-updateLogs bh = withRowInBlock (bigRow bigSize 0) stoa cid0 bh $ \pdb ->
-    snd <$> pactTx pdb (metered (stoaSwitchAt cid0 bh) (updateOp pdb))
+updateLogs bh = withRowInBlock (bigRow bigSize 0) bh $ \pdb ->
+    snd <$> pactTx pdb (metered (updateOp pdb))
+
+-- | Nothing charged at the database layer for @dbOp@, below and at the fork.
+unchargedBelowAndAt :: String -> (PactDb CoreBuiltin Info -> GasM CoreBuiltin Info a) -> Assertion
+unchargedBelowAndAt what dbOp =
+    forM_ [belowH, atH] $ \bh -> do
+        (_, charged) <- chargeOnStoa bh dbOp
+        assertEqual (what <> " at " <> show bh) (MilliGas 0) charged
 
 -- -------------------------------------------------------------------------- --
 -- 1. The database layer
 
-perByteCosts :: Assertion
-perByteCosts = do
-    assertEqual "GWrite milligas per byte" 200 (_gcPerByteWriteCost costs)
-    assertEqual "GRead milligas per byte" 100 (_gcPerByteReadCost costs)
-    assertBool "the fork is above genesis" (auditFixHeight > 1)
-
-switchOnStoa :: Assertion
-switchOnStoa =
-    forM_ (toList (chainIds stoa)) $ \cid -> do
-        forM_ [BlockHeight 1, BlockHeight 516_500, BlockHeight 600_000, belowH] $ \h ->
-            forM_ [minBound .. maxBound] $ \site ->
-                assertBool (show (cid, h, site) <> ": off below the height")
-                    (not (switchFor (execSiteFlags site (ctxAt stoa cid h))))
-        forM_ [atH, atH + 1, atH + 1_000_000] $ \h ->
-            forM_ [minBound .. maxBound] $ \site ->
-                assertBool (show (cid, h, site) <> ": on at and after the height")
-                    (switchFor (execSiteFlags site (ctxAt stoa cid h)))
-
 atFork :: (String -> IO ()) -> Assertion
 atFork step = do
-    oldLen <- storedLength atH (bigRow bigSize 0)
-    let new = bigRow bigSize 1
-        engine = engineCharge new
-        node = readCharge oldLen
-    step $ "row with a " <> show bigSize <> "-byte field: encoded " <> show (BS.length (encodeRowDataNoGas new))
-        <> " bytes, stored " <> show oldLen <> " bytes"
+    assertBool "the fork is above genesis" (auditFixHeight > 1)
     (_, belowCharge) <- chargeOnStoa belowH updateOp
     (_, atCharge) <- chargeOnStoa atH updateOp
-    -- the engine's charge for re-encoding the merged row, measured on its own
-    (_, reencode) <- metered True (_encodeRowData (pact5Serialiser stoa cid0 atH) new)
-    step $ "below the fork: " <> show belowCharge <> "; at the fork: " <> show atCharge
-        <> " = engine re-encode " <> show reencode <> " + read of the replaced row "
-        <> show (readCharge oldLen)
+    step $ "one-field update of a row with a " <> show bigSize <> "-byte field: below the fork "
+        <> show belowCharge <> ", at the fork " <> show atCharge
     assertEqual "below the fork nothing is charged" (MilliGas 0) belowCharge
-    assertEqual "the engine's re-encode of the merged row, measured alone" engine reencode
-    assertEqual "at the fork: the re-encode + the read of the replaced row, each once"
-        (engine <> node) atCharge
-    assertBool "the charge follows the full row, not the supplied field"
-        (atCharge > MilliGas (fromIntegral bigSize * (_gcPerByteWriteCost costs + _gcPerByteReadCost costs)))
-    -- only the meter moves: what is written is the same below and at the fork
+    assertEqual "at the fork nothing is charged" (MilliGas 0) atCharge
+    -- what is written is the same below and at the fork
     logsBelow <- updateLogs belowH
     logsAt <- updateLogs atH
     assertEqual "the written row (tx log = pending write) is byte-identical below and at the fork"
         logsBelow logsAt
-    assertEqual "one tx log entry, the full merged row" [new] =<<
+    assertEqual "one tx log entry, the full merged row" [bigRow bigSize 1] =<<
         forM logsAt (\l -> maybe (assertFailure "undecodable row") (return . view document)
             (_decodeRowData (pact5Serialiser stoa cid0 atH) (_txValue l)))
-
-followsSwitch :: Assertion
-followsSwitch = do
-    twoCharges <- bigUpdateCharge
-    forM_ [belowH, atH] $ \h -> do
-        (_, offCharge) <- chargeAt stoa cid0 h False updateOp
-        (_, onCharge) <- chargeAt stoa cid0 h True updateOp
-        assertEqual (show h <> ": switch off") (MilliGas 0) offCharge
-        assertEqual (show h <> ": switch on") twoCharges onCharge
-
--- | A coin-table account row, as @coin.create-account@ writes it: a balance and
--- a one-key keyset guard.
-coinRow :: Decimal -> RowData
-coinRow bal = RowData $ M.fromList
-    [ (Field "balance", PDecimal bal)
-    , (Field "guard", PGuard (GKeyset (KeySet (S.singleton (PublicKeyText pk)) KeysAll)))
-    ]
-  where
-    pk = "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
-
--- | What one balance update of a coin account costs at the fork: the engine's
--- re-encode plus the read of the replaced row. Every transaction makes at least
--- one (buying gas debits the payer), a transfer three.
-coinRowUpdate :: (String -> IO ()) -> Assertion
-coinRowUpdate step = do
-    let old = coinRow 100_000_000.0
-        new = coinRow 99_999_998.9
-        setBalance = RowData (M.singleton (Field "balance") (PDecimal 99_999_998.9))
-        updateBalance pdb = _pdbWrite pdb Update (DUserTables tbl) key setBalance
-    oldLen <- storedLength atH old
-    let engine = engineCharge new
-        node = readCharge oldLen
-    step $ "coin account row: encoded " <> show (BS.length (encodeRowDataNoGas new))
-        <> " bytes, stored " <> show oldLen <> " bytes; per balance update: engine "
-        <> show engine <> " + chainweb " <> show node
-    (_, belowCharge) <- withRowInBlock old stoa cid0 belowH $ \pdb ->
-        fst <$> pactTx pdb (metered (stoaSwitchAt cid0 belowH) (updateBalance pdb))
-    (_, atCharge) <- withRowInBlock old stoa cid0 atH $ \pdb ->
-        fst <$> pactTx pdb (metered (stoaSwitchAt cid0 atH) (updateBalance pdb))
-    assertEqual "below the fork" (MilliGas 0) belowCharge
-    assertEqual "at the fork" (engine <> node) atCharge
 
 readsUncharged :: Assertion
 readsUncharged =
@@ -399,23 +271,12 @@ readsUncharged =
         assertEqual ("a read at " <> show bh) (MilliGas 0) charged
 
 insertNewRow :: Assertion
-insertNewRow = do
-    let other = RowKey "other"
-        row = bigRow bigSize 7
-        insertOp pdb = _pdbWrite pdb Insert (DUserTables tbl) other row
-    (_, atCharge) <- chargeOnStoa atH insertOp
-    assertEqual "insert of a new row at the fork = the engine's encode only" (engineCharge row) atCharge
-    (_, belowCharge) <- chargeOnStoa belowH insertOp
-    assertEqual "insert of a new row below the fork" (MilliGas 0) belowCharge
+insertNewRow = unchargedBelowAndAt "insert of a new big row" $ \pdb ->
+    _pdbWrite pdb Insert (DUserTables tbl) (RowKey "other") (bigRow bigSize 7)
 
 writeOverExisting :: Assertion
-writeOverExisting = do
-    oldLen <- storedLength atH (bigRow bigSize 0)
-    let row = bigRow 100 5
-        merged = row   -- every field of the old row is written
-    (_, charged) <- chargeOnStoa atH $ \pdb -> _pdbWrite pdb Write (DUserTables tbl) key row
-    assertEqual "write over the big row at the fork = engine encode + read of the replaced row"
-        (engineCharge merged <> readCharge oldLen) charged
+writeOverExisting = unchargedBelowAndAt "write over the big row" $ \pdb ->
+    _pdbWrite pdb Write (DUserTables tbl) key (bigRow 100 5)
 
 dbOrPending :: Assertion
 dbOrPending = do
@@ -436,62 +297,25 @@ dbOrPending = do
             let upper = _blockHandleTxId h1
                 db2 = pactDbAt sql stoa cid0 (atH + 1) upper
             (charged, _) <- doPact5DbTransaction db2 (emptyPact5BlockHandle upper) Nothing $ \pdb ->
-                fmap fst $ pactTx pdb $ snd <$> metered (stoaSwitchAt cid0 (atH + 1)) (updateOp pdb)
+                fmap fst $ pactTx pdb $ snd <$> metered (updateOp pdb)
             return charged
-    assertEqual "replaced row from the database vs from the block's pending data" fromPending fromDb
-
-txLogPaidFor :: Assertion
-txLogPaidFor = do
-    let rows = [ bigRow bigSize f | f <- [0 .. 3] ]
-    lens' <- forM rows (storedLength atH)
-    docs <- forM (drop 1 rows) (storedDoc atH)
-    (charges, logs) <- withRowInBlock (bigRow bigSize 0) stoa cid0 atH $ \pdb ->
-        pactTx pdb $ forM [1 .. 3] $ \f ->
-            snd <$> metered (stoaSwitchAt cid0 atH) (_pdbWrite pdb Update (DUserTables tbl) key (setF f))
-    -- each update: the engine's re-encode of the new row + the read of the
-    -- row it replaced, the one written just before
-    assertEqual "per-update charges"
-        [ engineCharge new <> readCharge oldLen
-        | (new, oldLen) <- zip (drop 1 rows) lens' ]
-        charges
-    let rowLogs = [ _txValue l | l <- logs, _txKey l == "k" ]
-    assertEqual "the tx log holds each re-encoded row, in order" docs rowLogs
-    -- A logged row is the re-encoded row the engine charged for (GWrite over
-    -- its encoding) plus a small document header: so the bytes the tx log
-    -- keeps grow only as fast as the gas paid for them.
-    forM_ (zip (drop 1 rows) rowLogs) $ \(new, logged) -> do
-        let encoded = BS.length (encodeRowDataNoGas new)
-        assertBool "a logged row is its encoding plus a header of at most 6 bytes"
-            (BS.length logged > encoded && BS.length logged - encoded <= 6)
-
-testVersionsNeverCharge :: Assertion
-testVersionsNeverCharge =
-    forM_ versions $ \v ->
-        forM_ [BlockHeight 1, BlockHeight 20, atH, atH + 1_000_000] $ \bh -> do
-            let switch = switchFor (txFlagsAt v cid0 bh)
-            assertBool (show (_versionName v, bh) <> ": the switch is off") (not switch)
-            (_, charged) <- chargeAt v cid0 bh switch updateOp
-            assertEqual (show (_versionName v, bh)) (MilliGas 0) charged
-  where
-    versions =
-        [ pact5InstantCpmTestVersion singletonChainGraph
-        , pact5InstantCpmTestVersion petersenChainGraph
-        , pact5CheckpointerTestVersion singletonChainGraph
-        ]
+    assertEqual "replaced row from the block's pending data" (MilliGas 0) fromPending
+    assertEqual "replaced row from the database" (MilliGas 0) fromDb
 
 -- -------------------------------------------------------------------------- --
 -- 2. The evaluator
 
--- | Deploys a module with a table and inserts the big row into it.
-setupCode :: Text
-setupCode = T.unlines
+-- | Deploys a module with a table and inserts a row with a field of @n@ bytes
+-- into it.
+setupCode :: Int -> Text
+setupCode n = T.unlines
     [ "(module m G"
     , "  (defcap G () true)"
     , "  (defschema s big:string f:integer)"
     , "  (deftable t:{s})"
     , "  (defun upd (f:integer) (update t \"k\" { \"f\": f })))"
     , "(create-table t)"
-    , "(insert t \"k\" { \"big\": (concat (make-list " <> T.pack (show bigSize) <> " \"x\")), \"f\": 0 })"
+    , "(insert t \"k\" { \"big\": (concat (make-list " <> T.pack (show n) <> " \"x\")), \"f\": 0 })"
     ]
 
 publicDataAt :: BlockHeight -> PCD.PublicData
@@ -523,12 +347,12 @@ evalCode pdb ge flags bh code = do
         (_pcExps pc)
     either (\e -> assertFailure ("evaluation: " <> show e)) return r
 
--- | In one block at height @bh@ of stoa: deploy the module and insert the big
--- row, then run @(m.upd 1)@ on the table gas model, both with the execution
--- flags of a user transaction at that height. Returns the milligas of the
--- update's evaluation.
-updateGasThroughEvaluator :: BlockHeight -> IO MilliGas
-updateGasThroughEvaluator bh = runResourceT $ do
+-- | In one block at height @bh@ of stoa: deploy the module and insert a row
+-- with an @n@-byte field, then run @(m.upd 1)@ on the table gas model, both
+-- with the execution flags of a user transaction at that height. Returns the
+-- milligas of the update's evaluation.
+updateGasThroughEvaluator :: Int -> BlockHeight -> IO MilliGas
+updateGasThroughEvaluator n bh = runResourceT $ do
     sql <- withInMemSQLiteResource
     liftIO $ do
         initSchema sql
@@ -536,7 +360,7 @@ updateGasThroughEvaluator bh = runResourceT $ do
             flags = txFlagsAt stoa cid0 bh
         (mg, _) <- doPact5DbTransaction db (emptyPact5BlockHandle (TxId 0)) Nothing $ \pdb -> do
             free <- mkFreeGasEnv GasLogsDisabled
-            _ <- evalCode pdb free flags bh setupCode
+            _ <- evalCode pdb free flags bh (setupCode n)
             ge <- mkTableGasEnv (MilliGasLimit (MilliGas 1_000_000_000_000)) GasLogsDisabled
             _ <- evalCode pdb ge flags bh "(m.upd 1)"
             readIORef (_geGasRef ge)
@@ -544,13 +368,15 @@ updateGasThroughEvaluator bh = runResourceT $ do
 
 evaluatorAtFork :: (String -> IO ()) -> Assertion
 evaluatorAtFork step = do
-    belowGas <- updateGasThroughEvaluator belowH
-    atGas <- updateGasThroughEvaluator atH
-    twoCharges <- bigUpdateCharge
-    step $ "(m.upd 1) through the evaluator: below the fork " <> show belowGas
-        <> ", at the fork " <> show atGas <> "; the two charges: " <> show twoCharges
-    assertEqual "at the fork the update costs exactly the re-encode and the replaced-row read more"
-        (belowGas <> twoCharges) atGas
+    bigBelow <- updateGasThroughEvaluator bigSize belowH
+    bigAt <- updateGasThroughEvaluator bigSize atH
+    smallBelow <- updateGasThroughEvaluator 1 belowH
+    smallAt <- updateGasThroughEvaluator 1 atH
+    step $ "(m.upd 1) through the evaluator: big row " <> show bigBelow <> " below, " <> show bigAt
+        <> " at the fork; 1-byte row " <> show smallBelow <> " below, " <> show smallAt <> " at the fork"
+    assertEqual "big row: the same below and at the fork" bigBelow bigAt
+    assertEqual "1-byte row: the same below and at the fork" smallBelow smallAt
+    assertEqual "at the fork the update costs the same on the big row as on the 1-byte row" smallAt bigAt
 
 -- -------------------------------------------------------------------------- --
 -- 3. Real blocks
@@ -638,30 +464,10 @@ acrossFork baseRdb step = runResourceT $ do
         step $ "gas at 18 / 19 / 20: transfer " <> show (transfer18, transfer19, transfer20)
             <> "; one-field update of the big row " <> show (update18, update19, update20)
             <> "; no write " <> show (noWrite18, noWrite19, noWrite20)
-        assertEqual "below the height the transfer pays the same" transfer18 transfer19
-        assertEqual "below the height the update pays the same" update18 update19
-        assertEqual "below the height the no-write transaction pays the same" noWrite18 noWrite19
-
-        -- Every transaction pays more from the height on, because buying gas
-        -- updates the payer's coin account inside the transaction's metered
-        -- gas: that update now pays both charges.
-        let noWriteRise = noWrite20 - noWrite19
-            updateRise = update20 - update19
-            transferRise = transfer20 - transfer19
-        step $ "rise at the height: no write +" <> show noWriteRise <> ", transfer +" <> show transferRise
-            <> ", big-row update +" <> show updateRise
-        assertBool "every transaction pays more at the height" (noWriteRise > 0)
-
-        -- The update's own rise is the two charges for the big row: the
-        -- re-encode of the merged row and the read of the replaced one, each
-        -- once. Gas is rounded up to whole units per transaction, so allow one.
-        MilliGas twoCharges <- bigUpdateCharge
-        let own = updateRise - noWriteRise
-            exact = fromIntegral twoCharges / 1000 :: Double
-        step $ "the update's own rise: +" <> show own <> " (the two charges: " <> show exact <> " gas)"
-        assertBool ("the update's own rise is the two charges, within rounding: " <> show own)
-            (abs (fromIntegral own - exact) <= 1)
-        -- A transfer updates two coin accounts more than the no-write
-        -- transaction does (the sender's debit and the receiver's credit).
-        assertBool "a transfer rises by more than a transaction that writes nothing"
-            (transferRise > noWriteRise)
+        -- Buying gas updates the payer's coin account inside every
+        -- transaction's metered gas, so a row-write charge at the height would
+        -- raise all three; the big-row update by about 3,000 gas.
+        forM_ [ ("the transfer", (transfer18, transfer19, transfer20))
+              , ("the big-row update", (update18, update19, update20))
+              , ("the no-write transaction", (noWrite18, noWrite19, noWrite20)) ] $ \(what, (g18, g19, g20)) ->
+            assertEqual (what <> " pays the same in the blocks at 18, 19 and 20") (g18, g18, g18) (g18, g19, g20)
