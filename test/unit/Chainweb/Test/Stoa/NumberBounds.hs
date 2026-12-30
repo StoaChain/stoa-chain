@@ -19,6 +19,7 @@ module Chainweb.Test.Stoa.NumberBounds
 ) where
 
 import Control.Exception (evaluate)
+import Control.Lens ((^?!), at, _Just)
 import Control.Monad (forM_)
 
 import Data.Aeson qualified as Aeson
@@ -39,14 +40,13 @@ import Test.Tasty
 import Test.Tasty.HUnit
 
 import Chainweb.BlockHeight
-import Chainweb.ChainId (ChainId, unsafeChainId)
+import Chainweb.ChainId (ChainId, atChain, unsafeChainId)
 import Chainweb.ForkState (ForkNumber(..))
 import Chainweb.Pact.NumberBounds
 import Chainweb.Pact5.Transaction qualified as Pact5
 import Chainweb.Pact5.TransactionExec (checkNumberRules, initialGasOf, numberGasOf)
 import Chainweb.Utils (Codec(..), encodeB64UrlNoPaddingText)
-import Chainweb.Version (Fork(..), ForkHeight(..))
-import Chainweb.Version.Guards (getForkHeight)
+import Chainweb.Version (Fork(..), ForkHeight(..), versionForks)
 import Chainweb.Version.Stoa (stoa)
 
 tests :: TestTree
@@ -157,7 +157,7 @@ modelTests =
 -- Absurd work
 
 -- | Refused, and in less than a tenth of a second: nothing was built.
-refusedFast :: String -> (ByteString -> Either e a) -> ByteString -> TestTree
+refusedFast :: String -> (i -> Either e a) -> i -> TestTree
 refusedFast name dec bs = testCase name $ do
     t0 <- getMonotonicTime
     refused <- evaluate (isLeft (dec bs))
@@ -234,7 +234,7 @@ cid :: ChainId
 cid = unsafeChainId 0
 
 auditFixHeight :: BlockHeight
-auditFixHeight = case getForkHeight StoaAuditFix stoa cid of
+auditFixHeight = case stoa ^?! versionForks . at StoaAuditFix . _Just . atChain cid of
     ForkAtBlockHeight h -> h
     h -> error ("StoaAuditFix is not at a block height on stoa: " <> show h)
 
