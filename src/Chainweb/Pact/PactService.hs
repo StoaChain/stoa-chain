@@ -780,6 +780,11 @@ execLocal cwtx preflight sigVerify readAt = pactLabel "execLocal" $ do
                         lift (Pact5.liftPactServiceM (Pact5.assertPreflightMetadata (view Pact5.payloadObj <$> pact5Cmd) txCtx sigVerify)) >>= \case
                             Left err -> earlyReturn $ review _MetadataValidationFailure err
                             Right () -> return ()
+                        -- From the StoaAuditFix fork on, a transaction whose size and
+                        -- number work pass its gas limit is refused, as in a block
+                        -- (see "Chainweb.Pact.NumberBounds").
+                        forM_ (Pact5.checkNumberRules v cid (Pact5.ctxCurrentBlockHeight txCtx) (Pact5.ctxParentForkNumber txCtx) pact5Cmd) $ \err ->
+                            earlyReturn $ review _MetadataValidationFailure (pure err)
                         let initialGas = Pact5.initialGasOf v cid (Pact5.ctxCurrentBlockHeight txCtx) (Pact5.ctxParentForkNumber txCtx) pact5Cmd
                         let cmd5 = view Pact5.payloadObj <$> pact5Cmd
                         gasEnv <- liftIO $ Pact5.cmdGasEnv _psGasLogger cmd5

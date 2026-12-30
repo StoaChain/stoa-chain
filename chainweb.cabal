@@ -196,6 +196,7 @@ library
         , Chainweb.Pact5.Transaction
         , Chainweb.TreeDB
         , Chainweb.Utils
+        , Chainweb.Utils.JsonNumbers
         , Chainweb.Utils.Paging
         , Chainweb.Utils.RequestLog
         , Chainweb.Utils.Rule
@@ -262,6 +263,7 @@ library
         , Chainweb.Pact.BlockM
         , Chainweb.Pact.Gas
         , Chainweb.Pact.KeySet
+        , Chainweb.Pact.NumberBounds
         , Chainweb.Pact.PactService
         , Chainweb.Pact.PactService.Checkpointer
         , Chainweb.Pact.PactService.Checkpointer.Internal
@@ -686,6 +688,8 @@ test-suite chainweb-tests
         Chainweb.Test.Stoa.LegacyVerifiers
         Chainweb.Test.Stoa.MempoolAdmission
         Chainweb.Test.Stoa.MempoolApi
+        Chainweb.Test.Stoa.JsonNumbers
+        Chainweb.Test.Stoa.NumberBounds
         Chainweb.Test.Stoa.ReadPathApi
         Chainweb.Test.Stoa.ModuleCache
         Chainweb.Test.Stoa.RowWriteGas

@@ -140,7 +140,8 @@ type family CoinbaseErrorFor (pv :: PactVersion) where
 data BlockEngine (pv :: PactVersion) logger tbl = BlockEngine
   { bePactVersion :: PactVersionT pv
     -- ^ runtime witness, for the payload-framing dispatch in 'validateHashes'
-  , beDecodeTransaction :: ByteString -> Either Text (TransactionFor pv)
+  , beDecodeTransaction :: ChainwebVersion -> ChainId -> BlockHeight -> ByteString -> Either Text (TransactionFor pv)
+    -- ^ the transaction of a block at the given height
   , beValidateRaw
       :: logger -> ChainwebVersion -> ChainId -> PactDbFor logger pv -> BlockHandle pv
       -> ParentCreationTime -> BlockHeight -> Bool -> UnparsedTransaction
@@ -396,7 +397,9 @@ execExistingBlock be currHeader payload = do
   parentBlockHeader <- _parentHeader <$> view psParentHeader
   let plData = checkablePayloadToPayloadData payload
   miner :: Miner <- decodeStrictOrThrow (_minerData $ view payloadDataMiner plData)
-  txs <- liftIO $ transactionsFromPayload be plData
+  v0 <- view chainwebVersion
+  cid0 <- view chainId
+  txs <- liftIO $ transactionsFromPayload be (beDecodeTransaction be v0 cid0 (view blockHeight currHeader)) plData
   logger <- view (psServiceEnv . psLogger)
   -- TODO: Pact5: ACTUALLY log gas
   _gasLogger <- view (psServiceEnv . psGasLogger)
@@ -460,9 +463,10 @@ execExistingBlock be currHeader payload = do
 transactionsFromPayload
     :: NFData (TransactionFor pv)
     => BlockEngine pv logger tbl
+    -> (ByteString -> Either Text (TransactionFor pv))
     -> PayloadData
     -> IO (Vector (TransactionFor pv))
-transactionsFromPayload be plData = do
+transactionsFromPayload _ decodeTx plData = do
     vtrans <- mapM toCWTransaction $
               toList (view payloadDataTransactions plData)
     let (theLefts, theRights) = partitionEithers vtrans
@@ -472,7 +476,7 @@ transactionsFromPayload be plData = do
     return $! V.fromList theRights
   where
     toCWTransaction bs =
-      evaluate (force (beDecodeTransaction be $ _transactionBytes bs))
+      evaluate (force (decodeTx $ _transactionBytes bs))
 
 -- | The block-level transaction check of 'StoaAuditFix', given the hashes
 -- ('beTxHash', the request key) of a block's transactions in block order.

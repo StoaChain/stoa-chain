@@ -53,6 +53,7 @@ import Control.Lens.TH
 import Control.Monad.Catch
 
 import Data.Aeson
+import Data.Aeson.Types (explicitParseField)
 import Data.Functor.Of
 import Data.Hashable
 import Data.Maybe
@@ -67,6 +68,7 @@ import qualified Streaming.Prelude as S
 -- internal modules
 
 import Chainweb.Utils hiding ((==>))
+import Chainweb.Utils.JsonNumbers (parseGuardedJSON)
 
 -- -------------------------------------------------------------------------- --
 -- Limit
@@ -116,7 +118,7 @@ instance (HasTextRepresentation k, ToJSON k, ToJSON a) => ToJSON (Page k a) wher
 
 instance (HasTextRepresentation k, FromJSON k, FromJSON a) => FromJSON (Page k a) where
     parseJSON = withObject "page" $ \o -> Page
-        <$> (Limit <$> (o .: "limit"))
+        <$> (Limit <$> explicitParseField (parseGuardedJSON "Natural") o "limit")
         <*> o .: "items"
         <*> o .: "next"
     {-# INLINE parseJSON #-}

@@ -51,7 +51,9 @@ import "pact-tng" Pact.Core.Hash (Hash(..))
 import "pact-tng" Pact.Core.Info
 import "pact-tng" Pact.Core.Pretty qualified as Pact5
 import "text" Data.Text (Text)
+import "text" Data.Text qualified as T
 import "text" Data.Text.Encoding (decodeUtf8, encodeUtf8)
+import Chainweb.Pact.NumberBounds (checkAbsurdPayload, checkAdmissionNumbers, checkPayloadGas)
 import Chainweb.Utils
 import Chainweb.Utils.Serialization
 
@@ -115,7 +117,12 @@ rawCommandCodec :: Codec UnparsedTransaction
 rawCommandCodec = Codec enc dec
     where
     enc cmd = J.encodeStrict $ J.text . decodeUtf8 . SB.fromShort . _payloadBytes <$> cmd
-    dec bs = unparsedCommand =<< Aeson.eitherDecodeStrict' bs
+    -- admission to the mempool: a payload whose size and numbers cannot fit its
+    -- gas limit is refused before it is parsed ("Chainweb.Pact.NumberBounds")
+    dec bs = do
+        cmd <- Aeson.eitherDecodeStrict' bs
+        checkPayloadGas (encodeUtf8 (_cmdPayload cmd))
+        unparsedCommand cmd
 
 -- | Wrap a signed command whose payload is still raw JSON text in the mempool
 -- carrier, keeping the original payload bytes verbatim so that the command
@@ -123,6 +130,10 @@ rawCommandCodec = Codec enc dec
 unparsedCommand :: Command Text -> Either String UnparsedTransaction
 unparsedCommand cmd = do
     let p = encodeUtf8 $ _cmdPayload cmd
+    -- admission: the numbers of the payload are checked before it is decoded
+    -- (exponent notation within the free allowance, no absurd work); see
+    -- "Chainweb.Pact.NumberBounds"
+    checkAdmissionNumbers p
     payloadObject <- Aeson.eitherDecodeStrict' @(Payload (StableEncoding PublicMeta) Text) p
     let payloadWithText = UnsafePayloadWithText
             { _payloadBytes = SB.toShort p
@@ -179,6 +190,10 @@ parseCommand :: Command Text -> Either (PactError SpanInfo) Transaction
 parseCommand cmd = do
     let cmd' = fmap encodeUtf8 cmd
     let code = SB.toShort (_cmdPayload cmd')
+    -- what no block can pay for (number work, size) is refused before the
+    -- payload is decoded or parsed; see "Chainweb.Pact.NumberBounds"
+    either (\e -> Left (PEParseError (ParsingError (T.pack e)) (SpanInfo 0 0 0 0))) return
+        $ checkAbsurdPayload (_cmdPayload cmd')
     parsedCmd <- over (_Right . cmdPayload . pMeta) _stableEncoding $ unsafeParseCommand cmd'
     return (parsedCmd & cmdPayload %~ \obj -> UnsafePayloadWithText { _payloadBytes = code, _payloadObj = obj })
 

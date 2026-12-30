@@ -38,6 +38,7 @@ import Servant.Client
 import Chainweb.ChainId
 import Chainweb.Mempool.Mempool
 import Chainweb.Mempool.RestAPI
+import Chainweb.Pact.NumberBounds (checkRequestNumbers, commandNumberWork)
 import Chainweb.Utils
 import Chainweb.Version
 
@@ -147,6 +148,9 @@ lookupClient txcfg v c txs = do
     SomeChainwebVersionT (_ :: Proxy v) <- return $ someChainwebVersionVal v
     SomeChainIdT (_ :: Proxy c) <- return $ someChainIdVal c
     cs <- lookupClient_ @v @c txs
+    -- the numbers of the whole answer, before any of it is decoded
+    either (throwM . DecodeException . T.pack) return $
+        checkRequestNumbers [ commandNumberWork (T.encodeUtf8 h) | Pending h <- cs ]
     mapM (traverse go) cs
   where
     go h = case decode h of
