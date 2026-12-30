@@ -147,12 +147,13 @@ absurdWork w
 
 -- | The admission check of a transaction payload, at any height: its numbers
 -- written in exponent notation cost no more than the free allowance together,
--- and its number work is not absurd ('checkAbsurdNumbers'). The numbers of the
--- payload text are looked at before it is decoded.
+-- and its number work is not absurd ('checkAbsurdNumbers'). The numbers are
+-- looked at before the payload is decoded into Pact values.
 --
 checkAdmissionNumbers :: ByteString -> Either String ()
-checkAdmissionNumbers bs = do
-    freeExponents (exponentTokensWork bs)
+checkAdmissionNumbers bs =
+    -- decoding to a JSON value builds no power of ten; text that is not JSON
+    -- is left to the decoder, so that it reports it as before
     case analysePayload bs of
         Nothing -> Right ()
         Just (total, expo) -> freeExponents expo >> absurdWork total

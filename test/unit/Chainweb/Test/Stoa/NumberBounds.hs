@@ -190,7 +190,7 @@ admissionTests =
     , testCase "small numbers in exponent notation are admitted" $
         admission (payload "{\"a\":1e3,\"b\":12E5,\"c\":1.5e-7,\"d\":[1e10,2e+20]}") @?= Right ()
     , refusedFast "1e100000 is refused at admission" admission (payload "{\"x\":1e100000}")
-    , refusedFast "an exponent of 20 digits is refused at admission" admission (payload "{\"x\":1e18446744073709551616}")
+    , refusedFast "an exponent of 20 digits is refused at admission" (codecDecode Pact5.rawCommandCodec) (command (payload "{\"x\":1e18446744073709551616}"))
     , testCase "its plain-digit form is admitted" $
         admission (payload ("{\"x\":" <> power 100000 <> "}")) @?= Right ()
     , refusedFast "many small powers that sum past the allowance are refused"

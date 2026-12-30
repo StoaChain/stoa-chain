@@ -117,7 +117,12 @@ rawCommandCodec :: Codec UnparsedTransaction
 rawCommandCodec = Codec enc dec
     where
     enc cmd = J.encodeStrict $ J.text . decodeUtf8 . SB.fromShort . _payloadBytes <$> cmd
-    dec bs = unparsedCommand =<< Aeson.eitherDecodeStrict' bs
+    -- admission to the mempool: a payload whose size and numbers cannot fit its
+    -- gas limit is refused before it is parsed ("Chainweb.Pact.NumberBounds")
+    dec bs = do
+        cmd <- Aeson.eitherDecodeStrict' bs
+        checkPayloadGas (encodeUtf8 (_cmdPayload cmd))
+        unparsedCommand cmd
 
 -- | Wrap a signed command whose payload is still raw JSON text in the mempool
 -- carrier, keeping the original payload bytes verbatim so that the command
@@ -129,8 +134,6 @@ unparsedCommand cmd = do
     -- (exponent notation within the free allowance, no absurd work); see
     -- "Chainweb.Pact.NumberBounds"
     checkAdmissionNumbers p
-    -- admission: a payload whose size and numbers cannot fit its gas limit
-    checkPayloadGas p
     payloadObject <- Aeson.eitherDecodeStrict' @(Payload (StableEncoding PublicMeta) Text) p
     let payloadWithText = UnsafePayloadWithText
             { _payloadBytes = SB.toShort p

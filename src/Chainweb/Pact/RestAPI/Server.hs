@@ -98,7 +98,7 @@ import Chainweb.Graph
 import Chainweb.Logger
 import Chainweb.Mempool.Mempool
     (InsertError(..), InsertType(..), MempoolBackend(..), MempoolFull(..), TransactionHash(..), pact5RequestKeyToTransactionHash)
-import Chainweb.Pact.NumberBounds (checkRequestNumbers, payloadRequestWork)
+import Chainweb.Pact.NumberBounds (checkPayloadGas, checkRequestNumbers, payloadRequestWork)
 import Chainweb.Pact.RestAPI
 import Chainweb.Pact.RestAPI.Command
 import Chainweb.Pact.RestAPI.LocalBatch
@@ -277,6 +277,9 @@ sendHandler logger mempool (SubmitBatch cmds) = Handler $ do
     liftIO $ logg Info (PactCmdLogSend cmds)
     -- the numbers of the whole batch, before any of it is decoded
     either (failWith . T.pack) return $ requestNumbers cmds
+    -- admission to the mempool: a command whose size and numbers cannot fit
+    -- its gas limit is refused before it is parsed
+    either (failWith . T.pack) return $ mapM_ (checkPayloadGas . encodeUtf8 . _cmdPayload) cmds
     let cmdPayloads :: Either String (NonEmpty Pact5.UnparsedTransaction)
         cmdPayloads = traverse toPact5Unparsed cmds
     case cmdPayloads of
