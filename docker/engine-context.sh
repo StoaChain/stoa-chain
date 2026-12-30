@@ -33,6 +33,10 @@ mkdir -p "$OUT"
 git clone --quiet --mirror "$SRC" "$OUT/pact-ultra.git"
 git -C "$OUT/pact-ultra.git" cat-file -e "$TAG^{commit}" 2>/dev/null \
     || { echo "$SRC does not contain the pinned commit $TAG" >&2; exit 5; }
+# cabal fetches the remote HEAD when it syncs an existing checkout, so HEAD
+# must name a branch that exists: point it at the pinned commit.
+git -C "$OUT/pact-ultra.git" update-ref refs/heads/engine-pin "$TAG"
+git -C "$OUT/pact-ultra.git" symbolic-ref HEAD refs/heads/engine-pin
 
 cat > "$OUT/gitconfig" <<EOF
 [url "/engine/pact-ultra.git"]
