@@ -24,6 +24,7 @@
 module Chainweb.Pact.PactService.Checkpointer.Internal
   ( Checkpointer(..)
   , initCheckpointerResources
+  , initCheckpointerResourcesWithModuleCache
   , withCheckpointerResources
   , rewindTo
   , readFrom
