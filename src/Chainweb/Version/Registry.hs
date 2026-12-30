@@ -75,17 +75,6 @@ unregisterVersion v = do
     then error "You cannot unregister the stoa version"
     else atomicModifyIORef' versionMap $ \m -> (HM.delete (_versionCode v) m, ())
 
-validateNoHeightAfterChainweb31 :: ChainwebVersion -> ForkHeight -> Either String ()
-validateNoHeightAfterChainweb31 v fh =
-    case (fork31Height, fh) of
-        (Just (ForkAtBlockHeight refAth), ForkAtBlockHeight ath) ->
-            if ath > (refAth + 1)
-                then Left ("validateVersion: Forking rule must only defined by Fork numbers after Chainweb31: " ++ show ath ++ " > " ++ show refAth)
-            else Right ()
-        _ -> Right ()
-    where
-        fork31Height =  v ^? versionForks . at Chainweb31 . _Just . atChain (unsafeChainId 0)
-
 validateNoForkAtZero :: ForkHeight -> Either String ()
 validateNoForkAtZero (ForkAtForkNumber atn)
     | atn == 0 = Left ("ValidateSting: Fork Numbers can't be 0 ")
@@ -100,7 +89,7 @@ validateForkHeights v =
     >> (mapM_ (doValidation . fst) $ ruleElems $ v ^. versionSpvProofRootValidWindow)
     >> (mapM_ (mapM_ (doValidation . fst) . ruleElems) $ v ^. versionVerifierPluginNames)
     where
-        doValidation fh = validateNoHeightAfterChainweb31 v fh >> validateNoForkAtZero fh
+        doValidation fh = validateNoForkAtZero fh
 
 validateVersion :: HasCallStack => ChainwebVersion -> IO ()
 validateVersion v = do

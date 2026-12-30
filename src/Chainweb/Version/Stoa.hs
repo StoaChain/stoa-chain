@@ -40,49 +40,15 @@ stoa = ChainwebVersion
     -- no wildcard, so under -Wall -Werror a constructor that is not listed
     -- here (one appended to the enum, or one a future upstream port brings
     -- in) is a build error instead of a silent default. Keep it that way: do
-    -- not add a `_ ->` case. A defaulted fork is unsafe both ways. At genesis
+    -- not add a `_ ->` case. A defaulted fork is unsafe: at genesis
     -- (ForkAtGenesis is `minBound`) a consensus-changing guard reads as
-    -- always-true and retroactively rewrites our entire history, and a guard
-    -- built on `atNotGenesis` throws, which stops the chain at its first
-    -- block. Every new fork needs an explicit decision here: 'ForkNever' if
+    -- always-true and retroactively rewrites our entire history. Every new
+    -- fork needs an explicit decision here: 'ForkNever' if
     -- it stays off, or a block height ahead of the live tip.
     , _versionForks = tabulateHashMap $ \case
-        -- At genesis: in force since StoaChain's first block.
-        SlowEpoch -> AllChains ForkAtGenesis
-        Vuln797Fix -> AllChains ForkAtGenesis
-        CoinV2 -> AllChains ForkAtGenesis
-        PactBackCompat_v16 -> AllChains ForkAtGenesis
-        ModuleNameFix -> AllChains ForkAtGenesis
-        SkipTxTimingValidation -> AllChains ForkAtGenesis
-        OldTargetGuard -> AllChains ForkAtGenesis
-        SkipFeatureFlagValidation -> AllChains ForkAtGenesis
-        ModuleNameFix2 -> AllChains ForkAtGenesis
-        OldDAGuard -> AllChains ForkAtGenesis
-        PactEvents -> AllChains ForkAtGenesis
-        SPVBridge -> AllChains ForkAtGenesis
-        Pact4Coin3 -> AllChains ForkAtGenesis
-        EnforceKeysetFormats -> AllChains ForkAtGenesis
-        Pact42 -> AllChains ForkAtGenesis
-        CheckTxHash -> AllChains ForkAtGenesis
-        Chainweb213Pact -> AllChains ForkAtGenesis
-        Chainweb214Pact -> AllChains ForkAtGenesis
-        Chainweb215Pact -> AllChains ForkAtGenesis
-        Pact44NewTrans -> AllChains ForkAtGenesis
-        Chainweb216Pact -> AllChains ForkAtGenesis
-        Chainweb217Pact -> AllChains ForkAtGenesis
-        Chainweb218Pact -> AllChains ForkAtGenesis
-        Chainweb219Pact -> AllChains ForkAtGenesis
-        Chainweb220Pact -> AllChains ForkAtGenesis
-        Chainweb221Pact -> AllChains ForkAtGenesis
-        Chainweb222Pact -> AllChains ForkAtGenesis
-        Chainweb223Pact -> AllChains ForkAtGenesis
-        Chainweb224Pact -> AllChains ForkAtGenesis
+        -- At genesis: in force since StoaChain's first block. (Every other
+        -- fork stoa had at genesis is gone, with the code it switched.)
         Chainweb225Pact -> AllChains ForkAtGenesis
-        Pact5Fork -> AllChains ForkAtGenesis
-        Chainweb228Pact -> AllChains ForkAtGenesis
-        Chainweb230Pact -> AllChains ForkAtGenesis
-        Chainweb231Pact -> AllChains ForkAtGenesis
-        Chainweb31 -> AllChains ForkAtGenesis
 
         -- Chainweb32 gates the Pact 5.4.1 security fixes: issue #1 (identity
         -- forgery -- a WebAuthn signer with a forged `addr` impersonating any

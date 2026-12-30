@@ -134,7 +134,7 @@ chainweb32 = checkFork' atOrAfter Chainweb32
 
 
 -- | The Pact 5 serialiser for the Pact state (CBOR-V1). It no longer depends on
--- the version, chain or height: the variant used below 'Chainweb228Pact', which
+-- the version, chain or height: the variant used below the Chainweb 2.28 fork, which
 -- differed only in how it decoded Pact 4 format modules, went away with those
 -- decoders. The arguments stay so that a height-keyed choice can return here.
 pact5Serialiser :: ChainwebVersion -> ChainId -> BlockHeight -> Pact5.PactSerialise Pact5.CoreBuiltin Pact5.LineInfo
