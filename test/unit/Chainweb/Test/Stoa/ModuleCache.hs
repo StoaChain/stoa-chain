@@ -40,12 +40,14 @@ import Data.Text.Encoding qualified as T
 import Streaming.Prelude qualified as Stream
 
 import Chainweb.BlockHeader
+import Chainweb.BlockHeight (BlockHeight)
 import Chainweb.Graph (singletonChainGraph)
 import Chainweb.Logger (GenericLogger, genericLogger)
 import Chainweb.MerkleLogHash
 import Chainweb.MerkleUniverse (ChainwebMerkleHashAlgorithm)
 import Chainweb.Pact.Backend.DbCache
 import Chainweb.Pact.Backend.Types
+import Chainweb.Pact.Types (RunnableBlock(..))
 import Chainweb.Pact.PactService.Checkpointer.Internal qualified as Checkpointer
 import Chainweb.Pact5.Backend.ChainwebPactDb (Pact5Db(doPact5DbTransaction))
 import Chainweb.Pact5.Types (emptyCapState)
@@ -150,7 +152,7 @@ publicDataAt h = PCD.PublicData
         , PCD._pmTTL = PCD.TTLSeconds 300
         , PCD._pmCreationTime = PCD.TxCreationTime 0
         }
-    , PCD._pdBlockHeight = h
+    , PCD._pdBlockHeight = fromIntegral h
     , PCD._pdBlockTime = 0
     , PCD._pdPrevBlockHash = ""
     }
@@ -242,13 +244,13 @@ upgradesAndRewind step = do
     step $ "outputs: " <> show values
     assertBool "the calls see the module of their own fork and height"
         (and (zipWith T.isInfixOf
-            ["", "PInteger 1", "", "PInteger 2", "PInteger 3", "PInteger 3", "PInteger 1", "", "PInteger 7"]
+            ["", "LInteger 1", "", "LInteger 2", "LInteger 3", "LInteger 3", "LInteger 1", "", "LInteger 7"]
             values))
     let readTexts = [ t | Outcome t _ <- onReads ]
     step $ "reads: " <> show readTexts
     assertBool "the reads see the module of their block"
         (and (zipWith T.isInfixOf
-            ["error", "PInteger 1", "PInteger 1", "PInteger 1", "PInteger 7", "PInteger 7"]
+            ["error", "LInteger 1", "LInteger 1", "LInteger 1", "LInteger 7", "LInteger 7"]
             readTexts))
     assertEqual "without the cache nothing is kept" 0 (_dbCacheStatsCount offStats)
     assertBool "with the cache, modules were served from it" (_dbCacheStatsHits onStats > 0)
@@ -273,7 +275,7 @@ twoChains = do
     forM_ rs $ \(value, outcomes) -> do
         assertEqual "thirty calls" 30 (length outcomes)
         forM_ outcomes $ \(Outcome t _) ->
-            unless (("PInteger " <> T.pack (show value)) `T.isInfixOf` t) $
+            unless (("LInteger " <> T.pack (show value)) `T.isInfixOf` t) $
                 assertFailure ("a chain saw another chain's module: " <> T.unpack t)
 
 -- -------------------------------------------------------------------------- --
