@@ -54,6 +54,22 @@ ARG CABAL_VERSION=3.16.1.0
 ARG PROJECT_NAME=chainweb
 
 # ############################################################################ #
+# Pact engine source (optional, build time only)
+#
+# cabal.project pins the Pact engine (pact-tng) as a git source-repository
+# package. If the build cannot reach that repository (it is private, or the
+# build runs offline), pass a local copy of it as a named build context:
+#
+#   docker/engine-context.sh <engine git repo> <dir>
+#   docker buildx build --build-context pact-engine=<dir> ...
+#
+# The context is bind-mounted read-only into the cabal steps of the build
+# stages and is never copied into a layer, so no image carries it. Without
+# --build-context this stage is empty and cabal clones the pinned location
+# itself.
+FROM scratch AS pact-engine
+
+# ############################################################################ #
 # Chainweb Application Runtime Image
 # ############################################################################ #
 
@@ -171,6 +187,10 @@ ARG TARGETPLATFORM
 # WORKDIR /chainweb/chainweb-node
 COPY . .
 ENV GIT_DISCOVERY_ACROSS_FILESYSTEM=1
+# Points git at the pact-engine context's gitconfig (it redirects the engine
+# location to the local copy). A missing file is ignored, so a build without
+# the context is unchanged.
+ENV GIT_CONFIG_GLOBAL=/engine/gitconfig
 RUN mkdir -p /tools
 COPY --chmod=0755 <<EOF /tools/check-git-clean.sh
 #!/bin/sh
@@ -188,13 +208,26 @@ FROM chainweb-build-ctx as chainweb-build-dependencies
 ARG TARGETPLATFORM
 ARG PROJECT_NAME
 ENV GIT_DISCOVERY_ACROSS_FILESYSTEM=1
+# Configure from scratch: the dist-newstyle cache mount outlives the build, and
+# products left in it by an earlier build of other sources can be linked
+# silently (for example another engine checkout), while the dependency list
+# that `chainweb-node --long-info` prints is written by the custom Setup at
+# configure time. This stage reruns whenever the build context changes, so
+# the later stages never see another context's build products. Builds of
+# different contexts that run at the same time on one builder should still
+# each pass their own --build-arg PROJECT_NAME (e.g. stoa-<revision>).
+RUN --mount=type=cache,target=./dist-newstyle,id=${PROJECT_NAME}-${TARGETPLATFORM},sharing=locked \
+    find dist-newstyle -mindepth 1 -delete
 RUN --mount=type=cache,target=/root/.cabal,id=${TARGETPLATFORM} \
+    --mount=type=bind,from=pact-engine,target=/engine \
     --mount=type=cache,target=./dist-newstyle,id=${PROJECT_NAME}-${TARGETPLATFORM},sharing=locked \
     [ -f cabal.project.freeze ] || cabal --enable-tests --enable-benchmarks freeze
 RUN --mount=type=cache,target=/root/.cabal,id=${TARGETPLATFORM} \
+    --mount=type=bind,from=pact-engine,target=/engine \
     --mount=type=cache,target=./dist-newstyle,id=${PROJECT_NAME}-${TARGETPLATFORM},sharing=locked \
     cabal build --enable-tests --enable-benchmarks --only-download
 RUN --mount=type=cache,target=/root/.cabal,id=${TARGETPLATFORM} \
+    --mount=type=bind,from=pact-engine,target=/engine \
     --mount=type=cache,target=./dist-newstyle,id=${PROJECT_NAME}-${TARGETPLATFORM},sharing=locked \
     cabal build --enable-tests --enable-benchmarks --only-dependencies
 
@@ -206,6 +239,7 @@ ARG TARGETPLATFORM
 ARG PROJECT_NAME
 ENV GIT_DISCOVERY_ACROSS_FILESYSTEM=1
 RUN --mount=type=cache,target=/root/.cabal,id=${TARGETPLATFORM} \
+    --mount=type=bind,from=pact-engine,target=/engine \
     --mount=type=cache,target=./dist-newstyle,id=${PROJECT_NAME}-${TARGETPLATFORM},sharing=locked \
     cabal build --enable-tests --enable-benchmarks chainweb:lib:chainweb
 RUN sh /tools/check-git-clean.sh
@@ -217,10 +251,12 @@ FROM chainweb-build-lib AS chainweb-build-tests
 ARG TARGETPLATFORM
 ARG PROJECT_NAME
 RUN --mount=type=cache,target=/root/.cabal,id=${TARGETPLATFORM} \
+    --mount=type=bind,from=pact-engine,target=/engine \
     --mount=type=cache,target=./dist-newstyle,id=${PROJECT_NAME}-${TARGETPLATFORM},sharing=locked \
     cabal build --enable-tests --enable-benchmarks chainweb:test:chainweb-tests
 RUN sh /tools/check-git-clean.sh
 RUN --mount=type=cache,target=/root/.cabal,id=${TARGETPLATFORM} \
+    --mount=type=bind,from=pact-engine,target=/engine \
     --mount=type=cache,target=./dist-newstyle,id=${PROJECT_NAME}-${TARGETPLATFORM},sharing=locked <<EOF
     mkdir -p artifacts
     cp $(cabal list-bin --enable-tests --enable-benchmarks chainweb:test:chainweb-tests) artifacts/
@@ -233,10 +269,12 @@ FROM chainweb-build-lib AS chainweb-build-cwtool
 ARG TARGETPLATFORM
 ARG PROJECT_NAME
 RUN --mount=type=cache,target=/root/.cabal,id=${TARGETPLATFORM} \
+    --mount=type=bind,from=pact-engine,target=/engine \
     --mount=type=cache,target=./dist-newstyle,id=${PROJECT_NAME}-${TARGETPLATFORM},sharing=locked \
     cabal build --enable-tests --enable-benchmarks cwtools:exe:ea
 RUN sh /tools/check-git-clean.sh
 RUN --mount=type=cache,target=/root/.cabal,id=${TARGETPLATFORM} \
+    --mount=type=bind,from=pact-engine,target=/engine \
     --mount=type=cache,target=./dist-newstyle,id=${PROJECT_NAME}-${TARGETPLATFORM},sharing=locked \
     cabal run --enable-tests --enable-benchmarks cwtools:exe:ea
 RUN <<EOF
@@ -244,6 +282,7 @@ RUN <<EOF
     { echo "Inconsistent genesis headers detected. Did you forget to run ea?" 1>&2 ; exit 1 ; }
 EOF
 RUN --mount=type=cache,target=/root/.cabal,id=${TARGETPLATFORM} \
+    --mount=type=bind,from=pact-engine,target=/engine \
     --mount=type=cache,target=./dist-newstyle,id=${PROJECT_NAME}-${TARGETPLATFORM},sharing=locked <<EOF
     mkdir -p artifacts
     cp $(cabal list-bin --enable-tests --enable-benchmarks cwtools:exe:ea) artifacts/
@@ -260,9 +299,11 @@ FROM chainweb-build-lib AS chainweb-build-compact
 ARG TARGETPLATFORM
 ARG PROJECT_NAME
 RUN --mount=type=cache,target=/root/.cabal,id=${TARGETPLATFORM} \
+    --mount=type=bind,from=pact-engine,target=/engine \
     --mount=type=cache,target=./dist-newstyle,id=${PROJECT_NAME}-${TARGETPLATFORM},sharing=locked \
     cabal build --enable-tests --enable-benchmarks cwtools:exe:compact
 RUN --mount=type=cache,target=/root/.cabal,id=${TARGETPLATFORM} \
+    --mount=type=bind,from=pact-engine,target=/engine \
     --mount=type=cache,target=./dist-newstyle,id=${PROJECT_NAME}-${TARGETPLATFORM},sharing=locked <<EOF
     mkdir -p artifacts
     cp $(cabal list-bin --enable-tests --enable-benchmarks cwtools:exe:compact) artifacts/
@@ -275,11 +316,13 @@ FROM chainweb-build-lib AS chainweb-build-bench
 ARG TARGETPLATFORM
 ARG PROJECT_NAME
 RUN --mount=type=cache,target=/root/.cabal,id=${TARGETPLATFORM} \
+    --mount=type=bind,from=pact-engine,target=/engine \
     --mount=type=cache,target=./dist-newstyle,id=${PROJECT_NAME}-${TARGETPLATFORM},sharing=locked \
     cabal build --enable-tests --enable-benchmarks chainweb:bench:bench
 RUN sh /tools/check-git-clean.sh
 RUN --mount=type=cache,target=/root/.cabal,id=${TARGETPLATFORM} \
-    --mount=type=cache,target=./dist-newstyle,id=chainweb-${TARGETPLATFORM},sharing=locked <<EOF
+    --mount=type=bind,from=pact-engine,target=/engine \
+    --mount=type=cache,target=./dist-newstyle,id=${PROJECT_NAME}-${TARGETPLATFORM},sharing=locked <<EOF
     mkdir -p artifacts
     cp $(cabal list-bin --enable-tests --enable-benchmarks chainweb:bench:bench) artifacts/
 EOF
@@ -291,10 +334,12 @@ FROM chainweb-build-lib AS chainweb-build-node
 ARG TARGETPLATFORM
 ARG PROJECT_NAME
 RUN --mount=type=cache,target=/root/.cabal,id=${TARGETPLATFORM} \
+    --mount=type=bind,from=pact-engine,target=/engine \
     --mount=type=cache,target=./dist-newstyle,id=${PROJECT_NAME}-${TARGETPLATFORM},sharing=locked \
     cabal build --enable-tests --enable-benchmarks chainweb-node:exe:chainweb-node
 RUN sh /tools/check-git-clean.sh
 RUN --mount=type=cache,target=/root/.cabal,id=${TARGETPLATFORM} \
+    --mount=type=bind,from=pact-engine,target=/engine \
     --mount=type=cache,target=./dist-newstyle,id=${PROJECT_NAME}-${TARGETPLATFORM},sharing=locked <<EOF
     mkdir -p artifacts
     cp $(cabal list-bin --enable-tests --enable-benchmarks chainweb-node:exe:chainweb-node) artifacts/
