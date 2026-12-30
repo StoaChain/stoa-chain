@@ -150,9 +150,6 @@ pact5BlockEngine = BlockEngine
   }
 
 
-addGas :: Pact5.Gas -> Pact5.Gas -> Pact5.Gas
-addGas (Pact5.Gas a) (Pact5.Gas b) = Pact5.Gas (a + b)
-
 -- Apply a Pact command in the current block.
 -- This function completely ignores timeouts!
 applyPactCmd
@@ -169,14 +166,10 @@ applyPactCmd env miner txIdxInBlock tx = StateT $ \(blockHandle, blockGasRemaini
   let alteredTx = (view payloadObj <$> tx) & Pact5.cmdPayload . Pact5.pMeta . pmGasLimit %~ maybe id min (blockGasRemaining ^? traversed)
   resultOrGasError <- liftIO $ runReaderT
     (unsafeApplyPactCmd blockHandle
-      (addGas
-        (initialGasOf (_chainwebVersion env) (Chainweb.Version._chainId env)
-          (env ^. psParentHeader . parentHeader . blockHeight)
-          (env ^. psParentHeader . parentHeader . blockForkNumber)
-          tx)
-        (numberGasOf (_chainwebVersion env) (Chainweb.Version._chainId env)
-          (env ^. psParentHeader . parentHeader . blockHeight + 1)
-          tx))
+      (initialGasOf (_chainwebVersion env) (Chainweb.Version._chainId env)
+        (env ^. psParentHeader . parentHeader . blockHeight)
+        (env ^. psParentHeader . parentHeader . blockForkNumber)
+        tx)
       alteredTx)
     env
   case resultOrGasError of

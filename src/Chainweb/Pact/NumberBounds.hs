@@ -33,10 +33,10 @@
 -- * A node admits one request (a @/send@ or @/local/batch@ batch, a mempool
 --   insert from another node) whose transactions' number work together is at
 --   most 'maxNumberWorkGas' ('checkRequestNumbers').
--- * From the 'Chainweb.Version.StoaAuditFix' fork on, the work beyond the free
---   allowance is charged as gas ('chargedNumberGas'), and a transaction whose
---   size gas and number gas exceed its gas limit is refused; see
---   "Chainweb.Pact5.TransactionExec".
+-- * From the 'Chainweb.Version.StoaAuditFix' fork on, a transaction whose size
+--   gas and number gas (the work beyond the free allowance,
+--   'chargedNumberGas') exceed its gas limit is refused; see
+--   "Chainweb.Pact5.TransactionExec". The number gas is not charged.
 --
 -- * The size gas of a payload is known from its length before it is parsed
 --   ('sizeGasLowerBound'). At every height, a payload whose size gas passes
@@ -122,7 +122,7 @@ numberGasAllowance = 1_000
 numberWorkGas :: NumberWork -> Integer
 numberWorkGas (NumberWork ns) = (ns + nsPerGas - 1) `div` nsPerGas
 
--- | The gas charged for the number work, from the fork on: the work beyond the
+-- | The gas the number work counts toward a gas limit, from the fork on: the work beyond the
 -- free allowance.
 --
 chargedNumberGas :: NumberWork -> Integer
@@ -262,7 +262,7 @@ payloadRequestWork bs = fromMaybe mempty (payloadNumberWork bs) <> NumberWork (5
 --   about 35 ns per digit of the power, up to 3e7 digits;
 -- * a coefficient: about 130 ns per digit, and the removal of its trailing
 --   zeros, which bounded and negative-exponent reads do: 20 ns per digit plus
---   a quadratic 0.001 ns per digit squared (charged for every number);
+--   a quadratic 0.001 ns per digit squared (counted for every number);
 -- * an @{"int": "…"}@ string: about 330 ns per character;
 -- * an @{"decimal": "…"}@ string, and another string that the decoder reads as
 --   a number ('stringWork'): 300 ns per character plus 0.22 ns per character

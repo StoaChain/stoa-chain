@@ -273,10 +273,10 @@ forkTests :: [TestTree]
 forkTests =
     [ testCase "no charge below the fork" $
         Pact5._gas (numberGasOf stoa cid (auditFixHeight - 1) (tx (manyPowers "1000000"))) @?= 0
-    , testCase "the work beyond the allowance is charged from the fork" $ do
+    , testCase "the work beyond the allowance counts toward the gas limit from the fork" $ do
         let charged = toInteger (Pact5._gas (numberGasOf stoa cid auditFixHeight (tx (manyPowers "1000000"))))
         assertBool ("charged " <> show charged) (charged > 50_000)
-    , testCase "numbers within the allowance pay nothing at the fork" $ do
+    , testCase "numbers within the allowance count nothing at the fork" $ do
         Pact5._gas (numberGasOf stoa cid auditFixHeight (tx (payload ("{\"x\":" <> digits 3000 <> "}")))) @?= 0
         Pact5._gas (numberGasOf stoa cid auditFixHeight (tx (payload "{\"x\":1e3,\"y\":0.5}"))) @?= 0
     , testCase "numbers whose gas passes the gas limit are refused from the fork, not below it" $ do

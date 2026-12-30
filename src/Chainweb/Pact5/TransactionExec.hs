@@ -947,11 +947,12 @@ initialGasOf v cid bh fn tx = Gas $ ceiling $ sizeCost + sizePenaltyCost + sigsC
     sigsCost = sum $ map ((model ^. signatureCost) . fromMaybe defPPKScheme . view siScheme)
                   $ tx ^. cmdPayload . payloadObj . pSigners
 
--- | The gas charged for building the numbers of a transaction, from the
+-- | The gas that building the numbers of a transaction is worth, from the
 -- 'StoaAuditFix' fork on: its number work beyond the free allowance (see
 -- "Chainweb.Pact.NumberBounds"). Below the fork, and for a transaction within
 -- the allowance, it is 0. The height is that of the block the transaction runs
--- in.
+-- in. It is not charged: 'checkNumberRules' refuses a transaction whose size
+-- gas and this pass its gas limit.
 --
 numberGasOf :: ChainwebVersion -> V.ChainId -> BlockHeight -> Transaction -> Gas
 numberGasOf v cid bh tx
