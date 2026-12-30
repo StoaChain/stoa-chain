@@ -442,10 +442,6 @@ validateRawChainwebTx
     -> Pact5.UnparsedTransaction
     -> ExceptT InsertError IO Pact5.Transaction
 validateRawChainwebTx logger v cid db blockHandle parentTime bh isGenesis tx = do
-  -- From the StoaAuditFix fork on, the parse of the code is gas, within the
-  -- gas limit; checked on the code text, before the parse ('parseGasRule').
-  unless isGenesis $
-    forM_ (parseGasRule v cid bh tx) $ throwError . InsertErrorOther
   tx' <- either (throwError . InsertErrorPactParseError . Pact5.renderText) return $ Pact5.parseUnparsedTransaction tx
   liftIO $ do
     logDebug_ logger $ "validateRawChainwebTx: parse succeeded"
