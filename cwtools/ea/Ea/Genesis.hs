@@ -14,10 +14,6 @@ module Ea.Genesis
 , chainIdRangeTag
 
   -- * Testing Genesis Txs
-, fastTimedCPM0
-, fastTimedCPMN
-, instantCPM0
-, instantCPMN
 , pact5InstantCPM0
 , pact5InstantCPMN
 
@@ -26,7 +22,6 @@ module Ea.Genesis
 , stoaN
 
   -- * Coin Contract genesis
-, coinContractV1
 , coinContractV2
 , coinContractV2Install
 , coinContractV3
@@ -101,9 +96,6 @@ makeLensesFor [("_" <> fn, fn) | fn <- ["txChainIds", "coinbase", "coinContract"
 -- ---------------------------------------------------------------------- --
 --  Coin Contract Essentials
 
-coinContractV1 :: FilePath
-coinContractV1 = "pact/coin-contract/v1/load-coin-contract.yaml"
-
 fungibleAssetV1 :: FilePath
 fungibleAssetV1 = "pact/coin-contract/v1/load-fungible-asset.yaml"
 
@@ -175,23 +167,6 @@ stoaN = stoa0
 -- ---------------------------------------------------------------------- --
 -- CPM test versions
 
-instantCPM0 :: Genesis
-instantCPM0 = Genesis
-    { _version = instantCpmTestVersion petersenChainGraph
-    , _tag = "InstantTimedCPM"
-    , _txChainIds = onlyChainId 0
-    , _coinbase = Just fast0Grants
-    , _keysets = Just fastKeysets
-    , _allocations = Just fastAllocations
-    , _namespaces = Just devNs2
-    , _coinContract = [fungibleAssetV1, fungibleXChainV1, fungibleAssetV2, installCoinContractV6, gasPayer]
-    }
-
-instantCPMN :: Genesis
-instantCPMN = instantCPM0
-  & txChainIds .~ mkChainIdRange 1 9
-  & coinbase ?~ fastNGrants
-
 pact5InstantCPM0 :: Genesis
 pact5InstantCPM0 = Genesis
     { _version = pact5InstantCpmTestVersion petersenChainGraph
@@ -208,26 +183,6 @@ pact5InstantCPMN :: Genesis
 pact5InstantCPMN = pact5InstantCPM0
   & txChainIds .~ mkChainIdRange 1 9
   & coinbase ?~ fastNGrants
-
-fastTimedCPM0 :: Genesis
-fastTimedCPM0 = Genesis
-    { _version = fastForkingCpmTestVersion petersenChainGraph
-    , _tag = "FastTimedCPM"
-    , _txChainIds = onlyChainId 0
-    , _coinbase = Just fast0Grants
-    , _keysets = Just fastKeysets
-    , _allocations = Just fastAllocations
-    , _namespaces = Just fastNs
-    , _coinContract = [fungibleAssetV1, coinContractV1, gasPayer]
-    }
-
-fastTimedCPMN :: Genesis
-fastTimedCPMN = fastTimedCPM0
-    & txChainIds .~ mkChainIdRange 1 9
-    & coinbase ?~ fastNGrants
-
-fastNs :: FilePath
-fastNs = "pact/genesis/ns-v1.yaml"
 
 fastKeysets :: FilePath
 fastKeysets = "pact/genesis/devnet/keysets.yaml"

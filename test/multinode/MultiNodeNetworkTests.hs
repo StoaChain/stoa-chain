@@ -43,8 +43,4 @@ suite = independentSequentialTestGroup "MultiNodeNetworkTests"
         withTempRocksDb "replay-test-fasttimedcpm-pair-rocks" $ \rdb ->
         withSystemTempDirectory "replay-test-fasttimedcpm-pair-pact" $ \pactDbDir ->
         Chainweb.Test.MultiNode.replayTest loglevel (fastForkingCpmTestVersion pairChainGraph) 6 rdb pactDbDir step
-    , testCaseSteps "Replay - TransitionTimedCPM - 6 nodes" $ \step ->
-        withTempRocksDb "replay-test-transitiontimedcpm-pair-rocks" $ \rdb ->
-        withSystemTempDirectory "replay-test-transitiontimedcpm-pair-pact" $ \pactDbDir ->
-        Chainweb.Test.MultiNode.replayTest loglevel (instantCpmTransitionTestVersion pairChainGraph) 1 rdb pactDbDir step
     ]

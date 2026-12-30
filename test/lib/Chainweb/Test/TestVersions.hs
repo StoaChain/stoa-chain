@@ -10,28 +10,19 @@
 module Chainweb.Test.TestVersions
     ( barebonesTestVersion
     , fastForkingCpmTestVersion
-    , noBridgeCpmTestVersion
-    , slowForkingCpmTestVersion
     , timedConsensusVersion
-    , instantCpmTestVersion
     , pact5InstantCpmTestVersion
     , yinTransitionCpmTestVersion
     , auditFixTransitionCpmTestVersion
     , pact5CheckpointerTestVersion
     , pact5SlowCpmTestVersion
-    , instantCpmTransitionTestVersion
     ) where
 
 import Control.Lens hiding (elements)
-import Data.HashMap.Strict (HashMap)
 import qualified Data.HashMap.Strict as HM
 import qualified Data.HashSet as HS
 import qualified Data.List as List
 import qualified Data.Set as Set
-import qualified Chainweb.BlockHeader.Genesis.FastTimedCPM0Payload as TN0
-import qualified Chainweb.BlockHeader.Genesis.FastTimedCPM1to9Payload as TNN
-import qualified Chainweb.BlockHeader.Genesis.InstantTimedCPM0Payload as IN0
-import qualified Chainweb.BlockHeader.Genesis.InstantTimedCPM1to9Payload as INN
 import qualified Chainweb.BlockHeader.Genesis.Pact5InstantTimedCPM0Payload as PIN0
 import qualified Chainweb.BlockHeader.Genesis.Pact5InstantTimedCPM1to9Payload as PINN
 
@@ -57,12 +48,7 @@ import P2P.Peer
 
 import Pact.Core.Names (VerifierName(..))
 
-import qualified Chainweb.Pact.Transactions.CoinV3Transactions as CoinV3
-import qualified Chainweb.Pact.Transactions.CoinV4Transactions as CoinV4
 import qualified Chainweb.Pact.Transactions.CoinV5Transactions as CoinV5
-import qualified Chainweb.Pact.Transactions.CoinV6Transactions as CoinV6
-import qualified Chainweb.Pact.Transactions.MainnetKADTransactions as MNKAD
-import qualified Chainweb.Pact.Transactions.OtherTransactions as Other
 
 testBootstrapPeerInfos :: PeerInfo
 testBootstrapPeerInfos =
@@ -104,22 +90,13 @@ testVersions = _versionName <$> concat
     [   [ fastForkingCpmTestVersion (knownChainGraph g)
         | g :: KnownGraph <- [minBound..maxBound]
         ]
-    ,   [ slowForkingCpmTestVersion (knownChainGraph g)
-        | g :: KnownGraph <- [minBound..maxBound]
-        ]
     ,   [ barebonesTestVersion (knownChainGraph g)
-        | g :: KnownGraph <- [minBound..maxBound]
-        ]
-    ,   [ noBridgeCpmTestVersion (knownChainGraph g)
         | g :: KnownGraph <- [minBound..maxBound]
         ]
     ,   [ timedConsensusVersion forkNum (knownChainGraph g1) (knownChainGraph g2)
         | g1 :: KnownGraph <- [minBound..maxBound]
         , g2 :: KnownGraph <- [minBound..maxBound]
         , forkNum :: ForkNumber <- [0..2]
-        ]
-    ,   [ instantCpmTestVersion (knownChainGraph g)
-        | g :: KnownGraph <- [minBound..maxBound]
         ]
     ,   [ pact5InstantCpmTestVersion (knownChainGraph g)
         | g :: KnownGraph <- [minBound..maxBound]
@@ -128,9 +105,6 @@ testVersions = _versionName <$> concat
         | g :: KnownGraph <- [minBound..maxBound]
         ]
     ,   [ pact5SlowCpmTestVersion (knownChainGraph g)
-        | g :: KnownGraph <- [minBound..maxBound]
-        ]
-    ,   [ instantCpmTransitionTestVersion (knownChainGraph g)
         | g :: KnownGraph <- [minBound..maxBound]
         ]
         -- APPEND-ONLY below this point: a test version's `versionCode` is
@@ -221,8 +195,8 @@ timedConsensusVersion forkNum g1 g2 = buildTestVersion $ \v -> v
         }
     & versionGenesis .~ VersionGenesis
         { _genesisBlockPayload = onChains $
-            (unsafeChainId 0, TN0.payloadBlock) :
-            [(n, TNN.payloadBlock) | n <- HS.toList (unsafeChainId 0 `HS.delete` chainIds v)]
+            (unsafeChainId 0, PIN0.payloadBlock) :
+            [(n, PINN.payloadBlock) | n <- HS.toList (unsafeChainId 0 `HS.delete` chainIds v)]
         , _genesisBlockTarget = AllChains maxTarget
         , _genesisTime = AllChains $ BlockCreationTime epoch
         }
@@ -377,172 +351,26 @@ cpmTestVersion g v = v
         }
     & versionGenesis .~ VersionGenesis
         { _genesisBlockPayload = onChains $
-            (unsafeChainId 0, TN0.payloadBlock) :
-            [(n, TNN.payloadBlock) | n <- HS.toList (unsafeChainId 0 `HS.delete` chainIds v)]
-        , _genesisBlockTarget = AllChains maxTarget
-        , _genesisTime = AllChains $ BlockCreationTime epoch
-        }
-    & versionUpgrades .~ chainZip HM.union
-        (indexByForkHeights v
-            -- These carry the same upgrade transactions at the same fork
-            -- heights as before; only the engine that runs them changed, the
-            -- Pact-4 one no longer existing. 'Pact4Upgrade' also had a
-            -- "precocious" flag, which chose the fork set of the next block
-            -- rather than the containing one; it went with the Pact-4 engine.
-            [ (CoinV2, AllChains (Pact5Upgrade Other.transactions))
-            , (Pact4Coin3, AllChains (Pact5Upgrade CoinV3.transactions))
-            , (Chainweb214Pact, AllChains (Pact5Upgrade CoinV4.transactions))
-            , (Chainweb215Pact, AllChains (Pact5Upgrade CoinV5.transactions))
-            , (Chainweb223Pact, AllChains (Pact5Upgrade CoinV6.transactions))
-            ])
-        (onChains [(unsafeChainId 3, HM.singleton (BlockHeight 2) (Pact5Upgrade MNKAD.transactions))])
-
-slowForks :: HashMap Fork (ChainMap ForkHeight)
-slowForks = tabulateHashMap \case
-    SlowEpoch -> AllChains ForkAtGenesis
-    -- StoaChain-only consensus fork. Off by default in test versions so it
-    -- cannot perturb gas expectations in unrelated tests; the dedicated
-    -- fork test overrides it explicitly, e.g.
-    --   fastForks & at StoaMinGasPrice ?~ AllChains (ForkAtBlockHeight 20)
-    StoaMinGasPrice -> AllChains ForkNever
-    Pact6Fork -> AllChains ForkNever
-    StoaAuditFix -> AllChains ForkNever
-    OldTargetGuard -> AllChains ForkAtGenesis
-    SkipFeatureFlagValidation -> AllChains ForkAtGenesis
-    OldDAGuard -> AllChains ForkAtGenesis
-    Vuln797Fix -> AllChains ForkAtGenesis
-    PactBackCompat_v16 -> AllChains ForkAtGenesis
-    SPVBridge -> AllChains ForkAtGenesis
-    Pact44NewTrans -> AllChains ForkAtGenesis
-    Chainweb32 -> AllChains ForkAtGenesis -- Being mainly a bugfix, it's safe to do at it at genesis
-    CoinV2 -> AllChains $ ForkAtBlockHeight (BlockHeight 1)
-    SkipTxTimingValidation -> AllChains $ ForkAtBlockHeight (BlockHeight 2)
-    ModuleNameFix -> AllChains $ ForkAtBlockHeight (BlockHeight 2)
-    ModuleNameFix2 -> AllChains $ ForkAtBlockHeight (BlockHeight 2)
-    Pact42 -> AllChains $ ForkAtBlockHeight (BlockHeight 5)
-    CheckTxHash -> AllChains $ ForkAtBlockHeight (BlockHeight 7)
-    EnforceKeysetFormats -> AllChains $ ForkAtBlockHeight (BlockHeight 10)
-    PactEvents -> AllChains $ ForkAtBlockHeight (BlockHeight 10)
-    Pact4Coin3 -> AllChains $ ForkAtBlockHeight (BlockHeight 20)
-    Chainweb213Pact -> AllChains $ ForkAtBlockHeight (BlockHeight 26)
-    Chainweb214Pact -> AllChains $ ForkAtBlockHeight (BlockHeight 30)
-    Chainweb215Pact -> AllChains $ ForkAtBlockHeight (BlockHeight 35)
-    Chainweb216Pact -> AllChains $ ForkAtBlockHeight (BlockHeight 53)
-    Chainweb217Pact -> AllChains $ ForkAtBlockHeight (BlockHeight 55)
-    Chainweb218Pact -> AllChains $ ForkAtBlockHeight (BlockHeight 60)
-    Chainweb219Pact -> AllChains $ ForkAtBlockHeight (BlockHeight 71)
-    Chainweb220Pact -> AllChains $ ForkAtBlockHeight (BlockHeight 85)
-    Chainweb221Pact -> AllChains $ ForkAtBlockHeight (BlockHeight 100)
-    Chainweb222Pact -> AllChains $ ForkAtBlockHeight (BlockHeight 115)
-    Chainweb223Pact -> AllChains $ ForkAtBlockHeight (BlockHeight 120)
-    Chainweb224Pact -> AllChains $ ForkAtBlockHeight (BlockHeight 125)
-    Chainweb225Pact -> AllChains $ ForkAtBlockHeight (BlockHeight 130)
-    Pact5Fork -> AllChains ForkNever
-    Chainweb228Pact -> AllChains $ ForkAtBlockHeight (BlockHeight 145)
-    Chainweb230Pact -> AllChains $ ForkAtBlockHeight (BlockHeight 155)
-    Chainweb231Pact -> AllChains $ ForkAtBlockHeight (BlockHeight 160)
-    Chainweb31 -> AllChains $ ForkAtBlockHeight (BlockHeight 170)
-
-
--- | A set of fork heights which are relatively fast, but not fast enough to break anything.
-fastForks :: HashMap Fork (ChainMap ForkHeight)
-fastForks = tabulateHashMap $ \case
-    SlowEpoch -> AllChains ForkAtGenesis
-    -- StoaChain-only consensus fork. Off by default in test versions so it
-    -- cannot perturb gas expectations in unrelated tests; the dedicated
-    -- fork test overrides it explicitly, e.g.
-    --   fastForks & at StoaMinGasPrice ?~ AllChains (ForkAtBlockHeight 20)
-    StoaMinGasPrice -> AllChains ForkNever
-    Pact6Fork -> AllChains ForkNever
-    StoaAuditFix -> AllChains ForkNever
-    OldTargetGuard -> AllChains ForkAtGenesis
-    SkipFeatureFlagValidation -> AllChains ForkAtGenesis
-    OldDAGuard -> AllChains ForkAtGenesis
-    Vuln797Fix -> AllChains ForkAtGenesis
-    PactBackCompat_v16 -> AllChains ForkAtGenesis
-    SPVBridge -> AllChains ForkAtGenesis
-    EnforceKeysetFormats -> AllChains ForkAtGenesis
-    CheckTxHash -> AllChains ForkAtGenesis
-    Pact44NewTrans -> AllChains ForkAtGenesis
-    Chainweb213Pact -> AllChains ForkAtGenesis
-    PactEvents -> AllChains ForkAtGenesis
-    Chainweb32 -> AllChains ForkAtGenesis -- Being mainly a bugfix, it's safe to do at it at genesis
-    CoinV2 -> AllChains $ ForkAtBlockHeight $ BlockHeight 1
-    Pact42 -> AllChains $ ForkAtBlockHeight $ BlockHeight 1
-    SkipTxTimingValidation -> AllChains $ ForkAtBlockHeight $ BlockHeight 2
-    ModuleNameFix -> AllChains $ ForkAtBlockHeight $ BlockHeight 2
-    ModuleNameFix2 -> AllChains $ ForkAtBlockHeight $ BlockHeight 2
-    Pact4Coin3 -> AllChains $ ForkAtBlockHeight $ BlockHeight 4
-    Chainweb214Pact -> AllChains $ ForkAtBlockHeight $ BlockHeight 5
-    Chainweb215Pact -> AllChains $ ForkAtBlockHeight $ BlockHeight 10
-    Chainweb216Pact -> AllChains $ ForkAtBlockHeight $ BlockHeight 11
-    Chainweb217Pact -> AllChains $ ForkAtBlockHeight $ BlockHeight 20
-    Chainweb218Pact -> AllChains $ ForkAtBlockHeight $ BlockHeight 20
-    Chainweb219Pact -> AllChains $ ForkAtBlockHeight $ BlockHeight 27
-    Chainweb220Pact -> AllChains $ ForkAtBlockHeight $ BlockHeight 30
-    Chainweb221Pact -> AllChains $ ForkAtBlockHeight $ BlockHeight 33
-    Chainweb222Pact -> AllChains $ ForkAtBlockHeight $ BlockHeight 36
-    Chainweb223Pact -> AllChains $ ForkAtBlockHeight $ BlockHeight 38
-    Chainweb224Pact -> AllChains $ ForkAtBlockHeight $ BlockHeight 40
-    Chainweb225Pact -> AllChains $ ForkAtBlockHeight $ BlockHeight 42
-    Pact5Fork -> AllChains $ ForkAtBlockHeight $ BlockHeight 46
-    Chainweb228Pact -> AllChains $ ForkAtBlockHeight $ BlockHeight 48
-    Chainweb230Pact -> AllChains $ ForkAtBlockHeight $ BlockHeight 52
-    Chainweb231Pact -> AllChains $ ForkAtBlockHeight $ BlockHeight 54
-    Chainweb31 -> AllChains $ ForkAtBlockHeight $ BlockHeight 56
-
--- | CPM version (see `cpmTestVersion`) with forks and upgrades slowly enabled.
-slowForkingCpmTestVersion :: ChainGraph -> ChainwebVersion
-slowForkingCpmTestVersion g = buildTestVersion $ \v -> v
-    & cpmTestVersion g
-    & versionName .~ ChainwebVersionName ("slowfork-CPM-" <> toText g)
-    & versionForks .~ slowForks
-    & versionVerifierPluginNames .~ AllChains
-        (Bottom (minBound, Set.fromList $ map VerifierName ["allow", "hyperlane_v3_announcement", "hyperlane_v3_message"]))
-
--- | CPM version (see `cpmTestVersion`) with forks and upgrades quickly enabled.
-fastForkingCpmTestVersion :: ChainGraph -> ChainwebVersion
-fastForkingCpmTestVersion g = buildTestVersion $ \v -> v
-    & cpmTestVersion g
-    & versionName .~ ChainwebVersionName ("fastfork-CPM-" <> toText g)
-    & versionForks .~ fastForks
-
--- | CPM version (see `cpmTestVersion`) with forks and upgrades quickly enabled
--- but with no SPV bridge.
-noBridgeCpmTestVersion :: ChainGraph -> ChainwebVersion
-noBridgeCpmTestVersion g = buildTestVersion $ \v -> v
-    & cpmTestVersion g
-    & versionName .~ ChainwebVersionName ("nobridge-CPM-" <> toText g)
-    & versionForks .~ (fastForks & at SPVBridge ?~ AllChains ForkNever)
-
--- | CPM version (see `cpmTestVersion`) with forks and upgrades instantly enabled
--- at genesis EXCEPT Pact 5.
-instantCpmTestVersion :: ChainGraph -> ChainwebVersion
-instantCpmTestVersion g = buildTestVersion $ \v -> v
-    & cpmTestVersion g
-    & versionName .~ ChainwebVersionName ("instant-CPM-" <> toText g)
-    & versionForks .~ tabulateHashMap (\case
-        -- pact 5 is off
-        Pact5Fork -> AllChains ForkNever
-        -- StoaChain-only consensus fork: never on by default in test versions.
-        StoaMinGasPrice -> AllChains ForkNever
-        Pact6Fork -> AllChains ForkNever
-        StoaAuditFix -> AllChains ForkNever
-        _ -> AllChains ForkAtGenesis
-        )
-    & versionGenesis .~ VersionGenesis
-        { _genesisBlockPayload = onChains $
-            (unsafeChainId 0, IN0.payloadBlock) :
-            [(n, INN.payloadBlock) | n <- HS.toList (unsafeChainId 0 `HS.delete` graphChainIds g)]
+            (unsafeChainId 0, PIN0.payloadBlock) :
+            [(n, PINN.payloadBlock) | n <- HS.toList (unsafeChainId 0 `HS.delete` chainIds v)]
         , _genesisBlockTarget = AllChains maxTarget
         , _genesisTime = AllChains $ BlockCreationTime epoch
         }
     & versionUpgrades .~ AllChains mempty
-    & versionVerifierPluginNames .~ AllChains
-        (Bottom
-            ( minBound
-            , Set.fromList $ map VerifierName ["allow", "hyperlane_v3_announcement", "hyperlane_v3_message"]
-            )
+
+-- | CPM version (see `cpmTestVersion`) with every fork at genesis, except the
+-- SPV bridge and the StoaChain forks, which are off.
+fastForkingCpmTestVersion :: ChainGraph -> ChainwebVersion
+fastForkingCpmTestVersion g = buildTestVersion $ \v -> v
+    & cpmTestVersion g
+    & versionName .~ ChainwebVersionName ("fastfork-CPM-" <> toText g)
+    & versionForks .~ tabulateHashMap (\case
+        SPVBridge -> AllChains ForkNever
+        -- StoaChain-only consensus forks: never on by default in test versions.
+        StoaMinGasPrice -> AllChains ForkNever
+        Pact6Fork -> AllChains ForkNever
+        StoaAuditFix -> AllChains ForkNever
+        _ -> AllChains ForkAtGenesis
         )
 
 pact5InstantCpmTestVersion :: ChainGraph -> ChainwebVersion
@@ -582,16 +410,15 @@ pact5InstantCpmTestVersion g = buildTestVersion $ \v -> v
             Bottom (minBound, Just 20)
         )
 
--- | CPM version (see `cpmTestVersion`) with forks and upgrades instantly enabled
--- at genesis. We also have an upgrade after genesis that redeploys Coin v5 as
--- a Pact 5 module.
+-- | CPM version (see `cpmTestVersion`) on the Pact 5 genesis, with one coin
+-- upgrade transaction at block height 1 on every chain: it installs coin v5
+-- over the genesis coin v6, so a test can see the upgrade machinery
+-- ('Chainweb.Pact5.TransactionExec.applyUpgrades') change the coin module.
 pact5SlowCpmTestVersion :: ChainGraph -> ChainwebVersion
 pact5SlowCpmTestVersion g = buildTestVersion $ \v -> v
     & cpmTestVersion g
     & versionName .~ ChainwebVersionName ("pact5-slow-CPM-" <> toText g)
     & versionForks .~ tabulateHashMap (\case
-        -- genesis blocks are not ever run with Pact 5
-        Pact5Fork -> onChains [ (cid, ForkAtBlockHeight (succ $ genesisBlockHeight v cid)) | cid <- HS.toList $ graphChainIds g ]
         -- SPV Bridge is not in effect for Pact 5 yet.
         SPVBridge -> AllChains ForkNever
         -- StoaChain-only consensus fork: never on by default in test versions.
@@ -600,49 +427,7 @@ pact5SlowCpmTestVersion g = buildTestVersion $ \v -> v
         StoaAuditFix -> AllChains ForkNever
         _ -> AllChains ForkAtGenesis
         )
-    & versionGenesis .~ VersionGenesis
-        { _genesisBlockPayload = onChains $
-            (unsafeChainId 0, IN0.payloadBlock) :
-            [(n, INN.payloadBlock) | n <- HS.toList (unsafeChainId 0 `HS.delete` graphChainIds g)]
-        , _genesisBlockTarget = AllChains maxTarget
-        , _genesisTime = AllChains $ BlockCreationTime epoch
-        }
-    & versionUpgrades .~ indexByForkHeights v
-        [ (Pact5Fork, AllChains (Pact5Upgrade CoinV6.transactions))
-        ]
-    & versionVerifierPluginNames .~ AllChains
-        (Bottom
-            ( minBound
-            , Set.fromList $ map VerifierName ["allow", "hyperlane_v3_announcement", "hyperlane_v3_message"]
-            )
-        )
-
--- | ChainwebVersion that transitions between Pact4 and Pact5 at block height 20.
-instantCpmTransitionTestVersion :: ChainGraph -> ChainwebVersion
-instantCpmTransitionTestVersion g = buildTestVersion $ \v -> v
-    & cpmTestVersion g
-    & versionName .~ ChainwebVersionName ("instant-CPM-transition-" <> toText g)
-    & versionForks .~ tabulateHashMap (\case
-        -- pact 5 is off until here
-        Pact5Fork -> AllChains $ ForkAtBlockHeight $ BlockHeight 20
-
-        -- SPV Bridge is not in effect for Pact 5 yet.
-        SPVBridge -> AllChains ForkNever
-
-        -- StoaChain-only consensus fork: never on by default in test versions.
-        StoaMinGasPrice -> AllChains ForkNever
-        Pact6Fork -> AllChains ForkNever
-        StoaAuditFix -> AllChains ForkNever
-        _ -> AllChains ForkAtGenesis
-        )
-    & versionGenesis .~ VersionGenesis
-        { _genesisBlockPayload = onChains $
-            (unsafeChainId 0, IN0.payloadBlock) :
-            [(n, INN.payloadBlock) | n <- HS.toList (unsafeChainId 0 `HS.delete` graphChainIds g)]
-        , _genesisBlockTarget = AllChains maxTarget
-        , _genesisTime = AllChains $ BlockCreationTime epoch
-        }
-    & versionUpgrades .~ AllChains mempty
+    & versionUpgrades .~ AllChains (HM.singleton (BlockHeight 1) (Pact5Upgrade CoinV5.transactions))
     & versionVerifierPluginNames .~ AllChains
         (Bottom
             ( minBound

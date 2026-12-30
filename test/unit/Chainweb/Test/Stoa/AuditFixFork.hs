@@ -251,14 +251,10 @@ testVersionSample =
     builders =
         [ barebonesTestVersion
         , fastForkingCpmTestVersion
-        , noBridgeCpmTestVersion
-        , slowForkingCpmTestVersion
-        , instantCpmTestVersion
         , pact5InstantCpmTestVersion
         , yinTransitionCpmTestVersion
         , pact5CheckpointerTestVersion
         , pact5SlowCpmTestVersion
-        , instantCpmTransitionTestVersion
         , auditFixTransitionCpmTestVersion
         ]
 

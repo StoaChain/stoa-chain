@@ -80,20 +80,7 @@ import Text.Printf (printf)
 bench :: RocksDb -> C.Benchmark
 bench rdb = do
     C.bgroup "PactService"
-        [ C.bgroup "Pact4"
-            [ C.bench "1 tx" $ oneBlock pact4Version rdb 1
-            , C.bench "10 txs" $ oneBlock pact4Version rdb 10
-            , C.bench "20 txs" $ oneBlock pact4Version rdb 20
-            , C.bench "30 txs" $ oneBlock pact4Version rdb 30
-            , C.bench "40 txs" $ oneBlock pact4Version rdb 40
-            , C.bench "50 txs" $ oneBlock pact4Version rdb 50
-            , C.bench "60 txs" $ oneBlock pact4Version rdb 60
-            , C.bench "70 txs" $ oneBlock pact4Version rdb 70
-            , C.bench "80 txs" $ oneBlock pact4Version rdb 80
-            , C.bench "90 txs" $ oneBlock pact4Version rdb 90
-            , C.bench "100 txs" $ oneBlock pact4Version rdb 100
-            ]
-        , C.bgroup "Pact5"
+        [ C.bgroup "Pact5"
             [ C.bench "1 tx" $ oneBlock pact5Version rdb 1
             , C.bench "10 txs" $ oneBlock pact5Version rdb 10
             , C.bench "20 txs" $ oneBlock pact5Version rdb 20
@@ -260,9 +247,6 @@ transferCmd chain transferAmount = (defaultCmd chain)
     , _cbGasPrice = GasPrice 0.000_000_000_001
     , _cbGasLimit = GasLimit (Gas 1000)
     }
-
-pact4Version :: ChainwebVersion
-pact4Version = instantCpmTestVersion singletonChainGraph
 
 pact5Version :: ChainwebVersion
 pact5Version = pact5InstantCpmTestVersion singletonChainGraph
