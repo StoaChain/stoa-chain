@@ -48,6 +48,9 @@
 
 ARG UBUNTU_VERSION=22.04
 ARG GHC_VERSION=9.10.2
+# cabal-install is pinned too: "latest" would let a rebuild pick a different
+# solver and Cabal library than the release was built with.
+ARG CABAL_VERSION=3.16.1.0
 ARG PROJECT_NAME=chainweb
 
 # ############################################################################ #
@@ -101,6 +104,7 @@ RUN <<EOF
   echo "TARGETPLATFORM: $TARGETPLATFORM"
 EOF
 ARG GHC_VERSION
+ARG CABAL_VERSION
 ARG TARGETPLATFORM
 ARG DEBIAN_FRONTEND=noninteractive
 RUN <<EOF
@@ -143,8 +147,8 @@ ENV BOOTSTRAP_HASKELL_NO_UPGRADE=1
 ENV LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu/:$LD_LIBRARY_PATH
 RUN --mount=type=cache,target=/root/.ghcup/cache,id=${TARGETPLATFORM} <<EOF
     curl -sSf https://get-ghcup.haskell.org | sh
-    ghcup --cache install cabal latest
-    ghcup set cabal latest
+    ghcup --cache install cabal ${CABAL_VERSION}
+    ghcup set cabal ${CABAL_VERSION}
     ghcup --cache install ghc ${GHC_VERSION}
     ghcup set ghc ${GHC_VERSION}
     cabal --version

@@ -52,6 +52,9 @@ tags
 ctags
 codex.tags
 
+# Private working documents: never part of an image or its build context
+docs/stoa/_private
+
 # Docker / CI outputs
 result
 result-*
