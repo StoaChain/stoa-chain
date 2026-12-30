@@ -71,6 +71,7 @@ module Chainweb.Chainweb.Configuration
 , configOnlySyncPact
 , configSyncPactChains
 , configEnableLocalTimeout
+, configModuleCacheLimit
 , configReadLane
 , defaultChainwebConfiguration
 , pChainwebConfiguration
@@ -117,6 +118,7 @@ import Chainweb.Mempool.P2pConfig
 import Chainweb.Miner.Config
 import Chainweb.Pact.Gas (ParsedDecimal(..), ParsedInteger(..))
 import Chainweb.Pact.Service.ReadLane.Config
+import Chainweb.Pact.Backend.DbCache (defaultModuleCacheLimit)
 import Chainweb.Pact.Types (defaultReorgLimit, defaultPreInsertCheckTimeout)
 import Chainweb.Pact.Types (RewindLimit(..))
 import Chainweb.Payload.RestAPI (PayloadBatchLimit(..), defaultServicePayloadBatchLimit)
@@ -412,6 +414,9 @@ data ChainwebConfiguration = ChainwebConfiguration
         -- ^ the only chains to be synchronized on startup to the latest cut.
         --   if unset, all chains will be synchronized.
     , _configEnableLocalTimeout :: !Bool
+    , _configModuleCacheLimit :: !Int
+        -- ^ the limit of each chain's cache of decoded modules, in bytes
+        -- (an estimate of their decoded size); 0 disables the cache
     , _configReadLane :: !ReadLaneConfig
         -- ^ the /local read lane: read-only readers that serve /local next to,
         -- not on, the Pact service worker of each chain
@@ -493,6 +498,7 @@ defaultChainwebConfiguration v = ChainwebConfiguration
     , _configSyncPactChains = Nothing
     , _configBackup = defaultBackupConfig
     , _configEnableLocalTimeout = False
+    , _configModuleCacheLimit = defaultModuleCacheLimit
     , _configReadLane = defaultReadLaneConfig
     }
 
@@ -520,6 +526,7 @@ instance ToJSON ChainwebConfiguration where
         , "syncPactChains" .= _configSyncPactChains o
         , "backup" .= _configBackup o
         , "enableLocalTimeout" .= _configEnableLocalTimeout o
+        , "moduleCacheLimit" .= _configModuleCacheLimit o
         , "readLane" .= _configReadLane o
         ]
 
@@ -551,6 +558,7 @@ instance FromJSON (ChainwebConfiguration -> ChainwebConfiguration) where
         <*< configSyncPactChains ..: "syncPactChains" % o
         <*< configBackup %.: "backup" % o
         <*< configEnableLocalTimeout ..: "enableLocalTimeout" % o
+        <*< configModuleCacheLimit ..: "moduleCacheLimit" % o
         <*< configReadLane %.: "readLane" % o
 
 pChainwebConfiguration :: MParser ChainwebConfiguration
@@ -608,6 +616,10 @@ pChainwebConfiguration = id
     <*< configEnableLocalTimeout .:: option auto
         % long "enable-local-timeout"
         <> help "Enable timeout support on /local endpoints"
+    <*< configModuleCacheLimit .:: option auto
+        % long "module-cache-limit"
+        <> help "Limit of each chain's cache of decoded modules, in bytes (an estimate of their decoded size); 0 disables it"
+        <> metavar "BYTES"
     <*< configReadLane %:: pReadLaneConfig
 
 -- | The gas settings of the node configuration: the minimum gas price

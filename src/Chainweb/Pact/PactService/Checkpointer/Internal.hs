@@ -96,17 +96,17 @@ withCheckpointerResources
     -> IntraBlockPersistence
     -> ChainwebVersion
     -> ChainId
+    -> Int
+    -- ^ the limit of the module cache, in accounted bytes ('DbCache')
     -> (Checkpointer logger -> IO a)
     -> IO a
-withCheckpointerResources logger sqlenv p v cid inner = do
-    cp <- initCheckpointerResources sqlenv p logger v cid
+withCheckpointerResources logger sqlenv p v cid moduleCacheLimit inner = do
+    cp <- initCheckpointerResourcesWithModuleCache moduleCacheLimit sqlenv p logger v cid
     withAsync (logModuleCacheStats (cpModuleCacheVar cp)) $ \_ -> inner cp
     where
     logFun = logFunctionText logger
     logModuleCacheStats e = runForever logFun "ModuleCacheStats" $ do
-        stats <- modifyMVar e $ \db -> do
-            let (s, !mc') = updateCacheStats db
-            return (mc', s)
+        stats <- withMVar e updateCacheStats
         logFunctionJson logger Info stats
         threadDelay 60_000_000 {- 1 minute -}
 
@@ -118,9 +118,20 @@ initCheckpointerResources
     -> ChainwebVersion
     -> ChainId
     -> IO (Checkpointer logger)
-initCheckpointerResources sql p loggr v cid = do
+initCheckpointerResources = initCheckpointerResourcesWithModuleCache defaultModuleCacheLimit
+
+initCheckpointerResourcesWithModuleCache
+    :: (Logger logger)
+    => Int
+    -> SQLiteEnv
+    -> IntraBlockPersistence
+    -> logger
+    -> ChainwebVersion
+    -> ChainId
+    -> IO (Checkpointer logger)
+initCheckpointerResourcesWithModuleCache moduleCacheLimit sql p loggr v cid = do
     Pact5.initSchema sql
-    moduleCacheVar <- newMVar emptyDbCache
+    moduleCacheVar <- newMVar =<< newDbCache moduleCacheLimit
     return Checkpointer
         { cpLogger = loggr
         , cpCwVersion = v
@@ -176,6 +187,7 @@ readFrom res maybeParent pactVersion doRead = do
                 , Pact5._blockHandlerMode = Pact5.Transactional
                 , Pact5._blockHandlerUpperBoundTxId = startTxId
                 , Pact5._blockHandlerAtTip = parentIsLatestHeader
+                , Pact5._blockHandlerModuleCache = Just sharedModuleCache
                 }
             let pactDb = Pact5.chainwebPactBlockDb blockHandlerEnv
             r <- doRead pactDb (emptyPact5BlockHandle startTxId)
@@ -270,6 +282,7 @@ restoreAndSave res rewindParent blocks = do
                   , Pact5._blockHandlerMode = Pact5.Transactional
                   , Pact5._blockHandlerUpperBoundTxId = txid
                   , Pact5._blockHandlerAtTip = True
+                  , Pact5._blockHandlerModuleCache = Just moduleCache
                   }
                 pactDb = Pact5.chainwebPactBlockDb blockEnv
               -- run the block

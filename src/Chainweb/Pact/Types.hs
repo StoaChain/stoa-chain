@@ -234,6 +234,7 @@ import Chainweb.Counter
 import Chainweb.Mempool.Mempool (TransactionHash, BlockFill, MempoolPreBlockCheck, InsertError)
 import Chainweb.Miner.Pact
 import Chainweb.Logger
+import Chainweb.Pact.Backend.DbCache (defaultModuleCacheLimit)
 import Chainweb.Pact.Backend.Types
 import Chainweb.Pact.Service.ReadLane.Config (ReadLaneConfig, disabledReadLaneConfig)
 
@@ -532,6 +533,9 @@ data PactServiceConfig = PactServiceConfig
     -- ^ Whether or not the node requires that the full Pact history be
     --   available. Compaction can remove history.
   , _pactEnableLocalTimeout :: !Bool
+  , _pactModuleCacheLimit :: !Int
+    -- ^ the limit of each chain's cache of decoded modules, in accounted
+    -- bytes ('Chainweb.Pact.Backend.DbCache'); 0 disables it
     -- ^ Whether to enable the local timeout to prevent long-running transactions
   , _pactPersistIntraBlockWrites :: !IntraBlockPersistence
     -- ^ Whether or not the node requires that all writes made in a block
@@ -559,6 +563,7 @@ testPactServiceConfig = PactServiceConfig
       , _pactLogGas = False
       , _pactFullHistoryRequired = False
       , _pactEnableLocalTimeout = False
+      , _pactModuleCacheLimit = defaultModuleCacheLimit
       , _pactPersistIntraBlockWrites = DoNotPersistIntraBlockWrites
       , _pactTxTimeLimit = Nothing
       , _pactReadLane = disabledReadLaneConfig

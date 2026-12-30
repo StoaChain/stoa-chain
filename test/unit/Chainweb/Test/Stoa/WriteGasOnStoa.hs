@@ -140,6 +140,7 @@ inBlock (sql, endTx) cid h act =
         , _blockHandlerChainId = cid
         , _blockHandlerMode = Transactional
         , _blockHandlerAtTip = True
+        , _blockHandlerModuleCache = Nothing
         }
 
 -- | The context of a transaction in the block at height @h@ on @cid@.

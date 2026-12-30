@@ -229,6 +229,7 @@ pactDbAt sql v cid bh upper = chainwebPactBlockDb BlockHandlerEnv
     , _blockHandlerChainId = cid
     , _blockHandlerMode = Transactional
     , _blockHandlerAtTip = True
+    , _blockHandlerModuleCache = Nothing
     }
 
 quietLogger :: GenericLogger
