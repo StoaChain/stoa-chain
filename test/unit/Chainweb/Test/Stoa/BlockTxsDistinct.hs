@@ -155,7 +155,7 @@ testVersionsOff =
   where
     versions =
         [ mk g
-        | mk <- [pact5InstantCpmTestVersion, pact5SlowCpmTestVersion, instantCpmTestVersion, yinTransitionCpmTestVersion]
+        | mk <- [pact5InstantCpmTestVersion, pact5SlowCpmTestVersion, yinTransitionCpmTestVersion]
         , g <- [singletonChainGraph, petersenChainGraph]
         ]
 

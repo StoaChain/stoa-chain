@@ -100,10 +100,6 @@ library
         , Chainweb.BlockHash
         , Chainweb.BlockHeader
         , Chainweb.BlockHeader.Internal
-        , Chainweb.BlockHeader.Genesis.FastTimedCPM0Payload
-        , Chainweb.BlockHeader.Genesis.FastTimedCPM1to9Payload
-        , Chainweb.BlockHeader.Genesis.InstantTimedCPM0Payload
-        , Chainweb.BlockHeader.Genesis.InstantTimedCPM1to9Payload
         , Chainweb.BlockHeader.Genesis.Pact5InstantTimedCPM0Payload
         , Chainweb.BlockHeader.Genesis.Pact5InstantTimedCPM1to9Payload
         , Chainweb.BlockHeader.Genesis.Stoa0Payload

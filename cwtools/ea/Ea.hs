@@ -75,9 +75,7 @@ main = do
     registerVersion stoa
 
     mapConcurrently_ id
-      [ fastnet
-      , instantnet
-      , pact5Instantnet
+      [ pact5Instantnet
       , stoaNet
       , genTxModules
       , genCoinV3Payloads
@@ -87,8 +85,6 @@ main = do
       ]
     putStrLn "Done."
   where
-    fastnet = mkPayloads [fastTimedCPM0, fastTimedCPMN]
-    instantnet = mkPayloads [instantCPM0, instantCPMN]
     pact5Instantnet = mkPayloads [pact5InstantCPM0, pact5InstantCPMN]
     stoaNet = mkPayloads [stoa0, stoaN]
 

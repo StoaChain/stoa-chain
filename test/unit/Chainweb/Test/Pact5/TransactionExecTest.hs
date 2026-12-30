@@ -750,13 +750,15 @@ testCoinUpgrade rdb = readFromAfterGenesis vUpgrades rdb $ do
     pactTransaction Nothing $ \pactDb -> do
 
         logger <- testLogger
+        -- the genesis coin (v6)
         getCoinModuleHash logger txCtx pactDb
-            >>= P.equals ? PactResultOk (PString "wOTjNC3gtOAjqgCY8S9hQ-LBiwcPUE7j4iBDE0TmdJo")
+            >>= P.equals ? PactResultOk (PString "3iIBQdJnst44Z2ZgXoHPkAauybJ0h85l_en_SGHNibE")
 
+        -- the upgrade at height 1 installs coin v5
         applyUpgrades logger pactDb txCtx
 
         getCoinModuleHash logger txCtx pactDb
-            >>= P.equals ? PactResultOk (PString "3iIBQdJnst44Z2ZgXoHPkAauybJ0h85l_en_SGHNibE")
+            >>= P.equals ? PactResultOk (PString "D5PlKnWL1EwOccoOm0lYyrEm9R95_MQwB6RojuCep-M")
     where
     getCoinModuleHash logger txCtx pactDb = do
         cmd <- buildCwCmd vUpgrades (defaultCmd cid)
