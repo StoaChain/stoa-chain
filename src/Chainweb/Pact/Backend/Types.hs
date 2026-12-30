@@ -70,10 +70,9 @@ data Checkpointer logger
     , cpSql :: SQLiteEnv
     , cpIntraBlockPersistence :: IntraBlockPersistence
     , cpModuleCacheVar :: MVar (DbCache (Pact5.ModuleData Pact5.CoreBuiltin Pact5.Info))
-      -- ^ Retained as the checkpointer's concurrency lock (and for module-cache
-      -- telemetry). The Pact 5 path never populates this cache, so its element
-      -- type is phantom in practice; it is typed at the Pact 5 'ModuleData'
-      -- purely to avoid a dependency on the Pact 4 package.
+      -- ^ The checkpointer's concurrency lock, holding the chain's cache of
+      -- decoded modules ('Chainweb.Pact.Backend.DbCache'), which every block
+      -- the checkpointer runs shares.
     }
 
 type SQLiteEnv = Database

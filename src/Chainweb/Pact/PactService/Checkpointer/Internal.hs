@@ -24,6 +24,9 @@
 module Chainweb.Pact.PactService.Checkpointer.Internal
   ( Checkpointer(..)
   , initCheckpointerResources
+  , initCheckpointerResourcesWithModuleCache
+  , initCheckpointerResourcesWith
+  , nodeModuleCache
   , withCheckpointerResources
   , rewindTo
   , readFrom
@@ -39,6 +42,7 @@ module Chainweb.Pact.PactService.Checkpointer.Internal
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async
 import Control.Concurrent.MVar
+import System.IO.Unsafe (unsafePerformIO)
 import Control.Lens (view)
 import Control.Monad
 import Control.Monad.Catch
@@ -95,17 +99,18 @@ withCheckpointerResources
     -> IntraBlockPersistence
     -> ChainwebVersion
     -> ChainId
+    -> Int
+    -- ^ the limit of the node's module cache, in accounted bytes ('DbCache')
     -> (Checkpointer logger -> IO a)
     -> IO a
-withCheckpointerResources logger sqlenv p v cid inner = do
-    cp <- initCheckpointerResources sqlenv p logger v cid
+withCheckpointerResources logger sqlenv p v cid moduleCacheLimit inner = do
+    cache <- nodeModuleCache moduleCacheLimit
+    cp <- initCheckpointerResourcesWith cache sqlenv p logger v cid
     withAsync (logModuleCacheStats (cpModuleCacheVar cp)) $ \_ -> inner cp
     where
     logFun = logFunctionText logger
     logModuleCacheStats e = runForever logFun "ModuleCacheStats" $ do
-        stats <- modifyMVar e $ \db -> do
-            let (s, !mc') = updateCacheStats db
-            return (mc', s)
+        stats <- withMVar e updateCacheStats
         logFunctionJson logger Info stats
         threadDelay 60_000_000 {- 1 minute -}
 
@@ -117,9 +122,49 @@ initCheckpointerResources
     -> ChainwebVersion
     -> ChainId
     -> IO (Checkpointer logger)
-initCheckpointerResources sql p loggr v cid = do
+initCheckpointerResources = initCheckpointerResourcesWithModuleCache defaultModuleCacheLimit
+
+initCheckpointerResourcesWithModuleCache
+    :: (Logger logger)
+    => Int
+    -> SQLiteEnv
+    -> IntraBlockPersistence
+    -> logger
+    -> ChainwebVersion
+    -> ChainId
+    -> IO (Checkpointer logger)
+initCheckpointerResourcesWithModuleCache moduleCacheLimit sql p loggr v cid = do
+    cache <- newDbCache moduleCacheLimit
+    initCheckpointerResourcesWith cache sql p loggr v cid
+
+-- | The node's cache of decoded modules, one for all of its chains, so that
+-- its limit bounds the whole node. Sharing it is safe: an entry is keyed by
+-- the module's name and stored bytes, and equal bytes decode to the same
+-- value on every chain. Made on first use with the given limit (a later call
+-- with a different limit makes a new one).
+nodeModuleCache :: Int -> IO (DbCache (Pact5.ModuleData Pact5.CoreBuiltin Pact5.Info))
+nodeModuleCache limit = modifyMVar nodeModuleCacheVar $ \case
+    Just cache | dbCacheLimit cache == limit -> return (Just cache, cache)
+    _ -> do
+        cache <- newDbCache limit
+        return (Just cache, cache)
+
+{-# NOINLINE nodeModuleCacheVar #-}
+nodeModuleCacheVar :: MVar (Maybe (DbCache (Pact5.ModuleData Pact5.CoreBuiltin Pact5.Info)))
+nodeModuleCacheVar = unsafePerformIO (newMVar Nothing)
+
+initCheckpointerResourcesWith
+    :: (Logger logger)
+    => DbCache (Pact5.ModuleData Pact5.CoreBuiltin Pact5.Info)
+    -> SQLiteEnv
+    -> IntraBlockPersistence
+    -> logger
+    -> ChainwebVersion
+    -> ChainId
+    -> IO (Checkpointer logger)
+initCheckpointerResourcesWith cache sql p loggr v cid = do
     Pact5.initSchema sql
-    moduleCacheVar <- newMVar emptyDbCache
+    moduleCacheVar <- newMVar cache
     return Checkpointer
         { cpLogger = loggr
         , cpCwVersion = v
@@ -174,6 +219,7 @@ readFrom res maybeParent pactVersion doRead = do
                 , Pact5._blockHandlerMode = Pact5.Transactional
                 , Pact5._blockHandlerUpperBoundTxId = startTxId
                 , Pact5._blockHandlerAtTip = parentIsLatestHeader
+                , Pact5._blockHandlerModuleCache = Just sharedModuleCache
                 }
             let pactDb = Pact5.chainwebPactBlockDb blockHandlerEnv
             r <- doRead pactDb (emptyPact5BlockHandle startTxId)
@@ -264,6 +310,7 @@ restoreAndSave res rewindParent blocks = do
                   , Pact5._blockHandlerMode = Pact5.Transactional
                   , Pact5._blockHandlerUpperBoundTxId = txid
                   , Pact5._blockHandlerAtTip = True
+                  , Pact5._blockHandlerModuleCache = Just moduleCache
                   }
                 pactDb = Pact5.chainwebPactBlockDb blockEnv
               -- run the block

@@ -492,6 +492,7 @@ withChainwebInternal conf logger peer serviceSock rocksDb pactDbDir backupDir re
       , _pactNewBlockGasLimit = maybe id min maxGasLimit (_configBlockGasLimit conf)
       , _pactLogGas = _configLogGas conf
       , _pactEnableLocalTimeout = _configEnableLocalTimeout conf
+      , _pactModuleCacheLimit = _configModuleCacheLimit conf
       , _pactFullHistoryRequired = _configFullHistoricPactState conf
       , _pactPersistIntraBlockWrites =
           if _configFullHistoricPactState conf

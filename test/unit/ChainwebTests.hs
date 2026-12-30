@@ -64,6 +64,7 @@ import qualified Chainweb.Test.Stoa.ReadPathApi (tests)
 import qualified Chainweb.Test.Stoa.RetiredHeaderGuards (tests)
 import qualified Chainweb.Test.Stoa.RetiredPactFlags (tests)
 import qualified Chainweb.Test.Stoa.RetiredPayloadGuards (tests)
+import qualified Chainweb.Test.Stoa.ModuleCache (tests)
 import qualified Chainweb.Test.Stoa.RowWriteGas (tests)
 import qualified Chainweb.Test.Stoa.SpvOutOfBounds (tests)
 import qualified Chainweb.Test.Stoa.VerifierGas (tests)
@@ -150,6 +151,7 @@ suite rdb =
         , Chainweb.Test.Stoa.AuditFixTransition.tests rdb
         , Chainweb.Test.Stoa.BlockTxsDistinct.tests rdb
         , Chainweb.Test.Stoa.CrossChainYield.tests rdb
+        , Chainweb.Test.Stoa.ModuleCache.tests
         , Chainweb.Test.Stoa.RowWriteGas.tests rdb
         , Chainweb.Test.Stoa.WriteGasOnStoa.tests rdb
         , Chainweb.Test.Stoa.VerifierTransition.tests rdb

@@ -131,7 +131,7 @@ import System.Timeout (timeout)
 import Chainweb.BlockHeaderDB
 import Chainweb.ChainId
 import Chainweb.Logger
-import Chainweb.Pact.Backend.DbCache (emptyDbCache)
+import Chainweb.Pact.Backend.DbCache (disabledDbCache)
 import Chainweb.Pact.Backend.Types (Checkpointer(..), SQLiteEnv)
 import Chainweb.Pact.PactService (execLocal, mkPactServiceEnv)
 import Chainweb.Pact.Service.ReadLane.Config
@@ -321,7 +321,8 @@ withReadLane logger v cid bhdb pdb dbFile config blockWork budget inner
     openReader :: Int -> IO (Reader logger tbl)
     openReader i = do
         conn <- openReadOnlySQLiteConnection dbFile
-        lock <- newMVar emptyDbCache
+        -- the readers keep no module cache of their own
+        lock <- newMVar =<< disabledDbCache
             `onException` closeReadOnlySQLiteConnection conn
         let readerLogger = addLabel ("read-lane-reader", sshow i) envLogger
             cp = Checkpointer

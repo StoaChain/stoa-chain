@@ -75,6 +75,7 @@ module Chainweb.Pact5.Backend.ChainwebPactDb
 import Chainweb.BlockHash
 import Chainweb.BlockHeight
 import Chainweb.Logger
+import Chainweb.Pact.Backend.DbCache (DbCache, lookupOrDecode)
 import Chainweb.Pact.Backend.InMemDb qualified as InMemDb
 import Chainweb.Pact.Backend.Types
 import Chainweb.Pact.Backend.Utils
@@ -104,6 +105,7 @@ import Data.HashMap.Strict qualified as HM
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.Int
+import Data.IORef
 import Data.List(group, sort)
 import Data.Map.Strict qualified as M
 import Data.Maybe
@@ -177,6 +179,39 @@ qry e q as rts = bracket (prepStmt e q) (ExceptT . SQ3.finalize) $ \stmt -> do
     bindParams stmt as
     reverse <$> stepStmt stmt rts
 
+-- | 'qry', but the statement comes from (and is kept in) the database
+-- transaction's statement cache: prepared on first use, then reset and
+-- rebound. The same rows as 'qry'; it only saves preparing and finalizing the
+-- statement on every call, which dominates a point read. The statement is
+-- reset after every use, so it holds no read open between calls, and the
+-- cache is finalized when the database transaction ends
+-- ('finalizeStatementCache').
+cachedQry
+    :: IORef (HashMap ByteString SQ3.Statement)
+    -> SQ3.Database -> SQ3.Utf8 -> [SType] -> [RType] -> ExceptT SQ3.Error IO [[SType]]
+cachedQry cacheRef e q@(SQ3.Utf8 queryText) as rts = do
+    cache <- liftIO $ readIORef cacheRef
+    stmt <- case HM.lookup queryText cache of
+        Just cached -> do
+            -- the result of reset repeats the last step's error, if any; the
+            -- statement is reusable either way
+            _ <- liftIO $ SQ3.reset cached
+            liftIO $ SQ3.clearBindings cached
+            return cached
+        Nothing -> do
+            fresh <- prepStmt e q
+            liftIO $ modifyIORef' cacheRef (HM.insert queryText fresh)
+            return fresh
+    bindParams stmt as
+    rows <- reverse <$> stepStmt stmt rts
+    _ <- liftIO $ SQ3.reset stmt
+    return rows
+
+finalizeStatementCache :: IORef (HashMap ByteString SQ3.Statement) -> IO ()
+finalizeStatementCache cacheRef = do
+    cache <- atomicModifyIORef' cacheRef (\c -> (HM.empty, c))
+    forM_ (HM.elems cache) $ \stmt -> void (SQ3.finalize stmt)
+
 stepStmt :: SQ3.Statement -> [RType] -> ExceptT SQ3.Error IO [[SType]]
 stepStmt stmt rts = do
     let acc rs SQ3.Done = return rs
@@ -211,6 +246,10 @@ data BlockHandlerEnv logger = BlockHandlerEnv
     , _blockHandlerChainId :: !ChainId
     , _blockHandlerMode :: !Pact.ExecutionMode
     , _blockHandlerAtTip :: Bool
+    , _blockHandlerModuleCache :: !(Maybe (DbCache (Pact.ModuleData Pact.CoreBuiltin Pact.Info)))
+    -- ^ the chain's cache of decoded modules ('Chainweb.Pact.Backend.DbCache'),
+    -- if any. It only saves decoding a module again; reads and gas are the
+    -- same without it.
     }
 
 -- | The state used by database operations.
@@ -219,6 +258,10 @@ data BlockState = BlockState
     { _bsBlockHandle :: !(BlockHandle Pact5)
     , _bsPendingTxWrites :: !(SQLitePendingData InMemDb.Store)
     , _bsPendingTxLog :: !(Maybe (DList (Pact.TxLog ByteString)))
+    , _bsStatementCache :: !(IORef (HashMap ByteString SQ3.Statement))
+    -- ^ the read statements prepared during this database transaction, by
+    -- query text, so that a scan of many rows prepares its point query once.
+    -- See 'cachedQry'.
     }
 
 makeLenses ''BlockState
@@ -310,7 +353,8 @@ runOnBlockGassed env stateVar act = do
 chainwebPactBlockDb :: (Logger logger) => BlockHandlerEnv logger -> Pact5Db
 chainwebPactBlockDb env = Pact5Db
     { doPact5DbTransaction = \blockHandle maybeRequestKey kont -> do
-        stateVar <- newMVar $ BlockState blockHandle (_blockHandlePending blockHandle) Nothing
+        statementCache <- newIORef HM.empty
+        stateVar <- newMVar $ BlockState blockHandle (_blockHandlePending blockHandle) Nothing statementCache
         let pactDb = Pact.PactDb
                 { Pact._pdbPurity = Pact.PImpure
                 , Pact._pdbRead = \d k -> runOnBlockGassed env stateVar $ doReadRow d k
@@ -327,7 +371,7 @@ chainwebPactBlockDb env = Pact5Db
                 , Pact._pdbRollbackTx =
                     runOnBlockGassed env stateVar doRollback
                 }
-        r <- kont pactDb
+        r <- kont pactDb `finally` finalizeStatementCache statementCache
         finalState <- readMVar stateVar
         -- Register a successful transaction in the pending data for the block
         let registerRequestKey = case maybeRequestKey of
@@ -372,8 +416,24 @@ doReadRowWithLength d k = do
                     BlockHandler $ lift $ lift
                         $ Pact.chargeGasM (Pact.GModuleOp (Pact.MOpLoadModule encodedValueLength))
                 _ -> return ()
-            bsPendingTxWrites . pendingWrites %=
-                InMemDb.insert d k (InMemDb.ReadEntry encodedValueLength decodedValue)
+            -- A read entry only caches a decoded value for later reads in the
+            -- block. A user-table row is not cached: a scan (select, fold-db)
+            -- would otherwise keep every row it read in memory until the end
+            -- of the block, and inserting it costs more than reading the row
+            -- again. A later read gets the same value and the same stored
+            -- length from the database. The cached keys of a table also feed
+            -- 'doKeys'; that is only invisible where 'doKeys' removes
+            -- duplicates ('chainweb230Pact'), so below that fork rows are
+            -- still cached.
+            v <- view blockHandlerVersion
+            cid <- view blockHandlerChainId
+            bh <- view blockHandlerBlockHeight
+            let cacheRead = case d of
+                    Pact.DUserTables _ -> not (chainweb230Pact v cid bh)
+                    _ -> True
+            when cacheRead $
+                bsPendingTxWrites . pendingWrites %=
+                    InMemDb.insert d k (InMemDb.ReadEntry encodedValueLength decodedValue)
             return (Just (encodedValueLength, decodedValue))
     where
     codec :: BlockHandler logger (ByteString -> Maybe (Pact.Document v), Text)
@@ -419,11 +479,17 @@ doReadRowWithLength d k = do
                     "SELECT rowdata FROM " <> tbl tablename <> " WHERE rowkey = ? AND txid < ?"
                     <> " ORDER BY txid DESC LIMIT 1;"
             db <- view blockHandlerDb
+            statementCache <- lift $ use bsStatementCache
             result <- mapExceptT liftIO $
-                qry db queryStmt [SText encodedKeyUtf8, SInt (fromIntegral txIdUpperBoundWord64)] [RBlob]
+                cachedQry statementCache db queryStmt [SText encodedKeyUtf8, SInt (fromIntegral txIdUpperBoundWord64)] [RBlob]
             case result of
                 [] -> return Nothing
-                [[SBlob a]] -> return $ (BS.length a,) <$> decodeValue a
+                [[SBlob a]] -> case d of
+                    Pact.DModules -> view blockHandlerModuleCache >>= \case
+                        Just cache -> liftIO $
+                            fmap (BS.length a,) <$> lookupOrDecode cache encodedKey a decodeValue
+                        Nothing -> return $ (BS.length a,) <$> decodeValue a
+                    _ -> return $ (BS.length a,) <$> decodeValue a
                 err -> internalDbError $
                     "doReadRow: Expected (at most) a single result, but got: " <>
                     sshow err
@@ -651,9 +717,20 @@ doKeys d = do
         fetchKeys = do
             Pact.TxId txIdUpperBoundWord64 <- view blockHandlerUpperBoundTxId
             db <- view blockHandlerDb
-            ks <- mapExceptT liftIO $ qry db
-                ("SELECT DISTINCT rowkey FROM " <> tbl tn <> "WHERE txid < ? ORDER BY rowkey;")
-                [SInt (fromIntegral txIdUpperBoundWord64)] [RText]
+            let upperBound = [SInt (fromIntegral txIdUpperBoundWord64)]
+            -- A table with few keys but many versions of them (a balance
+            -- rewritten every block) is first walked key by key: each step
+            -- seeks the next key in the (rowkey, txid) index, so its cost does
+            -- not depend on how many versions there are. If that finds more
+            -- than 'skipScanKeyLimit' keys, the table is scanned as a whole,
+            -- which is cheaper when keys have few versions. Both list the
+            -- same keys in the same order.
+            few <- mapExceptT liftIO $ qry db (skipScanStmt tn) upperBound [RText]
+            ks <- if length few <= skipScanKeyLimit
+                then return few
+                else mapExceptT liftIO $ qry db
+                    ("SELECT DISTINCT rowkey FROM " <> tbl tn <> "WHERE txid < ? ORDER BY rowkey;")
+                    upperBound [RText]
             forM ks $ \row -> do
                 case row of
                     [SText k] -> return $ fromUtf8 k
@@ -661,6 +738,25 @@ doKeys d = do
 
     tn = toUtf8 $ Pact.renderDomain d
     collect p = InMemDb.keys d (_pendingWrites p)
+
+-- | The most keys 'doKeys' collects key by key before it scans the table.
+skipScanKeyLimit :: Int
+skipScanKeyLimit = 64
+
+-- | The distinct row keys of a table with a version below the bound (@?1@), in
+-- ascending order, found one index seek per key: at most
+-- @'skipScanKeyLimit' + 1@ of them, so that a result of that length means
+-- "more keys than the limit". The same keys, in the same order, as
+-- @SELECT DISTINCT rowkey ... WHERE txid < ?1 ORDER BY rowkey@ (row keys are
+-- never NULL; MIN and ORDER BY use the column's BINARY collation).
+skipScanStmt :: SQ3.Utf8 -> SQ3.Utf8
+skipScanStmt tn = foldr1 (<>)
+    [ "WITH RECURSIVE k(x) AS ("
+    , "SELECT (SELECT MIN(rowkey) FROM ", tbl tn, " WHERE txid < ?1) "
+    , "UNION ALL SELECT (SELECT MIN(rowkey) FROM ", tbl tn, " WHERE rowkey > x AND txid < ?1) "
+    , "FROM k WHERE x IS NOT NULL) "
+    , "SELECT x FROM k WHERE x IS NOT NULL LIMIT ", SQ3.Utf8 (B8.pack (show (skipScanKeyLimit + 1))), ";"
+    ]
 
 recordTxLog
     :: Pact.Domain k v Pact.CoreBuiltin Pact.Info
