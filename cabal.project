@@ -94,7 +94,7 @@ package yet-another-logger
 source-repository-package
     type: git
     location: https://github.com/StoaChain/pact-ultra
-    tag: 543c4ecd777af77056f22984674db723009ad29b
+    tag: bcbcff05bde9633fd26df4ad180b4f5d6875c439
 
 source-repository-package
     type: git

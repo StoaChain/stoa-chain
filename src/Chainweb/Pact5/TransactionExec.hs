@@ -601,10 +601,7 @@ runGenesisPayload
   -> IO (Either (Pact5.PactError Info) (CommandResult [TxLog ByteString] Void))
 runGenesisPayload logger db spv ctx cmd = do
   gasRef <- newIORef (MilliGas 0)
-  -- The last field ('_geChargeRowReencode') is the engine's pre-fork default;
-  -- the engine recomputes it from the execution flags whenever it runs gassed
-  -- database work, so the value here is never what decides a charge.
-  let gasEnv = GasEnv gasRef Nothing freeGasModel False
+  let gasEnv = GasEnv gasRef Nothing freeGasModel
   let txEnv = TransactionEnv logger gasEnv
   -- Todo gas logs
   freeGasEnv <- mkFreeGasEnv GasLogsDisabled
@@ -1064,8 +1061,8 @@ data ExecSite
 
 -- | The execution flags of an evaluation site in a transaction context: the
 -- site's own flags, plus the engine's Stoa disable flags below 'StoaAuditFix'
--- ('guardDisableStoaYieldFixFlags', 'guardDisableStoaRowGasFixFlags',
--- 'guardDisableStoaArgCheckFixFlags', 'guardDisableStoaTryEventsFixFlags'). Every
+-- ('guardDisableStoaYieldFixFlags', 'guardDisableStoaArgCheckFixFlags',
+-- 'guardDisableStoaTryEventsFixFlags'). Every
 -- site carries those, so no evaluation of a block below the fork runs the
 -- engine's post-fork behaviour. @/local@ and transactions also carry
 -- 'FlagDisablePact54Fix' below the fork ('guardDisablePact54FixFlags'). At
@@ -1074,7 +1071,6 @@ data ExecSite
 execSiteFlags :: ExecSite -> TxContext -> Set ExecutionFlag
 execSiteFlags site txCtx = siteFlags site
     `Set.union` guardDisableStoaYieldFixFlags txCtx
-    `Set.union` guardDisableStoaRowGasFixFlags txCtx
     `Set.union` guardDisableStoaArgCheckFixFlags txCtx
     `Set.union` guardDisableStoaTryEventsFixFlags txCtx
     `Set.union` guardDisableRetiredNativesFlags txCtx
@@ -1116,13 +1112,6 @@ guardDisableStoaYieldFixFlags :: TxContext -> Set ExecutionFlag
 guardDisableStoaYieldFixFlags txCtx
   | guardCtx stoaAuditFix txCtx = Set.empty
   | otherwise = Set.singleton FlagDisableStoaYieldFix
-
--- | 'FlagDisableStoaRowGasFix' below 'StoaAuditFix' (the engine's pre-fork
--- behaviour); absent at and after it.
-guardDisableStoaRowGasFixFlags :: TxContext -> Set ExecutionFlag
-guardDisableStoaRowGasFixFlags txCtx
-  | guardCtx stoaAuditFix txCtx = Set.empty
-  | otherwise = Set.singleton FlagDisableStoaRowGasFix
 
 -- | 'FlagDisableStoaArgCheckFix' below 'StoaAuditFix' (the engine's pre-fork
 -- behaviour); absent at and after it, where natives refuse the arguments

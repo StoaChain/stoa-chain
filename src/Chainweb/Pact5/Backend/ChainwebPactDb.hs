@@ -604,9 +604,7 @@ writeUser
     -> BlockHandler logger ()
 writeUser wt tableName k (Pact.RowData newRow) = do
     Pact.TxId txid <- use latestTxId
-    maybeExisting <- doReadRowWithLength (Pact.DUserTables tableName) k
-    traverse_ (chargeReadOfReplacedRow . fst) maybeExisting
-    let maybeExistingValue = snd <$> maybeExisting
+    maybeExistingValue <- doReadRow (Pact.DUserTables tableName) k
     checkInsertIsOK maybeExistingValue
     finalRow <- case maybeExistingValue of
         Nothing -> return $ Pact.RowData newRow
@@ -627,34 +625,6 @@ writeUser wt tableName k (Pact.RowData newRow) = do
             (Just _, Pact.Write) -> return ()
             (Just _, Pact.Update) -> return ()
             (Nothing, Pact.Update) -> liftGas $ Pact.throwDbOpErrorGasM (Pact.NoRowFound tableName k)
-
--- | Charge for the read that a write to a user table makes of the row it
--- replaces, given the length of that row's stored encoding; only where the
--- engine's row-write charge is on.
---
--- 'writeUser' reads the existing row, merges the written fields into it and
--- re-encodes the result. Of that work, the engine charges the caller for the
--- fields it supplied (the native's write cost) and, from Pact 5.5.0, for the
--- re-encode of the whole merged row ('Pact._encodeRowData'); the read of the
--- existing row is charged by nobody. This charges it exactly like the read
--- natives charge a read: 'Pact.GRead' over its size, here the stored length,
--- which is what the read costs to decode, and which is known without
--- traversing the row. The charge does not depend on whether the row came from
--- the database or from the block's pending data (see 'doReadRowWithLength').
--- The tx log entry a write appends is the re-encoded row, already paid for.
---
--- The two charges are one fix and switch together, per evaluation: this one
--- is on exactly when the engine's re-encode charge is on, which the engine
--- sets for every database operation of an evaluation from the absence of
--- 'Pact.FlagDisableStoaRowGasFix' ('Pact.geChargeRowReencode'). Chainweb sets
--- that flag at every execution site below 'StoaAuditFix'
--- ('Chainweb.Pact5.TransactionExec.execSiteFlags'), so below the fork height
--- nothing is charged and replaying history keeps its gas.
-chargeReadOfReplacedRow :: Int -> BlockHandler logger ()
-chargeReadOfReplacedRow encodedLength = liftGas $ do
-    (gasEnv, _, _) <- ask
-    when (gasEnv ^. Pact.geChargeRowReencode) $
-        Pact.chargeGasM (Pact.GRead (fromIntegral encodedLength))
 
 doWriteRow
     -- ^ the highest block we should be reading writes from
