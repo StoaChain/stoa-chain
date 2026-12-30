@@ -193,42 +193,11 @@ import Pact.Core.Names (VerifierName(..))
 -- constructors.
 --
 data Fork
-    = SlowEpoch
-    | Vuln797Fix
-    | CoinV2
-    | PactBackCompat_v16
-    | ModuleNameFix
-    | SkipTxTimingValidation
-    | OldTargetGuard
-    | SkipFeatureFlagValidation
-    | ModuleNameFix2
-    | OldDAGuard
-    | PactEvents
-    | SPVBridge
-    | Pact4Coin3
-    | EnforceKeysetFormats
-    | Pact42
-    -- always add new forks at the end, not in the middle of the constructors.
-    | CheckTxHash
-    | Chainweb213Pact
-    | Chainweb214Pact
-    | Chainweb215Pact
-    | Pact44NewTrans
-    | Chainweb216Pact
-    | Chainweb217Pact
-    | Chainweb218Pact
-    | Chainweb219Pact
-    | Chainweb220Pact
-    | Chainweb221Pact
-    | Chainweb222Pact
-    | Chainweb223Pact
-    | Chainweb224Pact
-    | Chainweb225Pact
-    | Pact5Fork
-    | Chainweb228Pact
-    | Chainweb230Pact
-    | Chainweb231Pact
-    | Chainweb31
+    -- | Updates the Hyperlane verifier plugin to provide a "merkle tree ISM".
+    -- At genesis on stoa; still read by the verifier pipeline below
+    -- 'StoaAuditFix' ("Chainweb.VerifierPlugin.Legacy").
+    = Chainweb225Pact
+    -- | The Pact 5.4.1 fixes. On stoa at block height 516,500.
     | Chainweb32
     -- | StoaChain only: enforce the time-varying protocol minimum gas price
     -- (the "Yin engine") at consensus. See "Chainweb.Version.Stoa.GasFloor".
@@ -243,81 +212,13 @@ data Fork
     deriving anyclass (NFData, Hashable)
 
 instance HasTextRepresentation Fork where
-    toText SlowEpoch = "slowEpoch"
-    toText Vuln797Fix = "vuln797Fix"
-    toText CoinV2 = "coinV2"
-    toText PactBackCompat_v16 = "pactBackCompat_v16"
-    toText ModuleNameFix = "moduleNameFix"
-    toText SkipTxTimingValidation = "skipTxTimingValidation"
-    toText OldTargetGuard = "oldTargetGuard"
-    toText SkipFeatureFlagValidation = "skipFeatureFlagValidation"
-    toText ModuleNameFix2 = "moduleNameFix2"
-    toText OldDAGuard = "oldDaGuard"
-    toText PactEvents = "pactEvents"
-    toText SPVBridge = "spvBridge"
-    toText Pact4Coin3 = "pact4Coin3"
-    toText EnforceKeysetFormats = "enforceKeysetFormats"
-    toText Pact42 = "Pact42"
-    toText CheckTxHash = "checkTxHash"
-    toText Chainweb213Pact = "chainweb213Pact"
-    toText Chainweb214Pact = "chainweb214Pact"
-    toText Chainweb215Pact = "chainweb215Pact"
-    toText Pact44NewTrans = "pact44NewTrans"
-    toText Chainweb216Pact = "chainweb216Pact"
-    toText Chainweb217Pact = "chainweb217Pact"
-    toText Chainweb218Pact = "chainweb218Pact"
-    toText Chainweb219Pact = "chainweb219Pact"
-    toText Chainweb220Pact = "chainweb220Pact"
-    toText Chainweb221Pact = "chainweb221Pact"
-    toText Chainweb222Pact = "chainweb222Pact"
-    toText Chainweb223Pact = "chainweb223Pact"
-    toText Chainweb224Pact = "chainweb224Pact"
     toText Chainweb225Pact = "chainweb225Pact"
-    toText Pact5Fork = "pact5"
-    toText Chainweb228Pact = "chainweb228Pact"
-    toText Chainweb230Pact = "chainweb230Pact"
-    toText Chainweb231Pact = "chainweb231Pact"
-    toText Chainweb31 = "Chainweb31"
     toText Chainweb32 = "Chainweb32"
     toText StoaMinGasPrice = "stoaMinGasPrice"
     toText Pact6Fork = "pact6"
     toText StoaAuditFix = "stoaAuditFix"
 
-    fromText "slowEpoch" = return SlowEpoch
-    fromText "vuln797Fix" = return Vuln797Fix
-    fromText "coinV2" = return CoinV2
-    fromText "pactBackCompat_v16" = return PactBackCompat_v16
-    fromText "moduleNameFix" = return ModuleNameFix
-    fromText "skipTxTimingValidation" = return SkipTxTimingValidation
-    fromText "oldTargetGuard" = return OldTargetGuard
-    fromText "skipFeatureFlagValidation" = return SkipFeatureFlagValidation
-    fromText "moduleNameFix2" = return ModuleNameFix2
-    fromText "oldDaGuard" = return OldDAGuard
-    fromText "pactEvents" = return PactEvents
-    fromText "spvBridge" = return SPVBridge
-    fromText "pact4Coin3" = return Pact4Coin3
-    fromText "enforceKeysetFormats" = return EnforceKeysetFormats
-    fromText "Pact42" = return Pact42
-    fromText "checkTxHash" = return CheckTxHash
-    fromText "chainweb213Pact" = return Chainweb213Pact
-    fromText "chainweb214Pact" = return Chainweb214Pact
-    fromText "chainweb215Pact" = return Chainweb215Pact
-    fromText "pact44NewTrans" = return Pact44NewTrans
-    fromText "chainweb216Pact" = return Chainweb216Pact
-    fromText "chainweb217Pact" = return Chainweb217Pact
-    fromText "chainweb218Pact" = return Chainweb218Pact
-    fromText "chainweb219Pact" = return Chainweb219Pact
-    fromText "chainweb220Pact" = return Chainweb220Pact
-    fromText "chainweb221Pact" = return Chainweb221Pact
-    fromText "chainweb222Pact" = return Chainweb222Pact
-    fromText "chainweb223Pact" = return Chainweb223Pact
-    fromText "chainweb224Pact" = return Chainweb224Pact
     fromText "chainweb225Pact" = return Chainweb225Pact
-    fromText "pact5" = return Pact5Fork
-    fromText "chainweb228Pact" = return Chainweb228Pact
-    fromText "chainweb230Pact" = return Chainweb230Pact
-    fromText "chainweb231Pact" = return Chainweb231Pact
-    fromText "Chainweb31" = return Chainweb31
     fromText "Chainweb32" = return Chainweb32
     fromText "stoaMinGasPrice" = return StoaMinGasPrice
     fromText "pact6" = return Pact6Fork

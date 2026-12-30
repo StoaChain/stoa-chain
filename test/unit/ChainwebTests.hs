@@ -59,9 +59,6 @@ import qualified Chainweb.Test.Stoa.MempoolAdmission (tests)
 import qualified Chainweb.Test.Stoa.MempoolApi (tests)
 import qualified Chainweb.Test.Stoa.LegacyVerifiers (tests)
 import qualified Chainweb.Test.Stoa.ReadPathApi (tests)
-import qualified Chainweb.Test.Stoa.RetiredHeaderGuards (tests)
-import qualified Chainweb.Test.Stoa.RetiredPactFlags (tests)
-import qualified Chainweb.Test.Stoa.RetiredPayloadGuards (tests)
 import qualified Chainweb.Test.Stoa.ModuleCache (tests)
 import qualified Chainweb.Test.Stoa.RowWriteGas (tests)
 import qualified Chainweb.Test.Stoa.SpvOutOfBounds (tests)
@@ -173,9 +170,6 @@ suite rdb =
         , Chainweb.Test.Stoa.AuditFixFork.tests
         , Chainweb.Test.Stoa.GasFloor.tests
         , Chainweb.Test.Stoa.MempoolAdmission.tests rdb
-        , Chainweb.Test.Stoa.RetiredHeaderGuards.tests
-        , Chainweb.Test.Stoa.RetiredPactFlags.tests
-        , Chainweb.Test.Stoa.RetiredPayloadGuards.tests
         , Chainweb.Test.Stoa.VerifierGas.tests
         , Chainweb.Test.Stoa.LegacyVerifiers.tests
         , Chainweb.Test.Misc.tests

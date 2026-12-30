@@ -180,7 +180,8 @@ timedConsensusVersion forkNum g1 g2 = buildTestVersion $ \v -> v
         StoaMinGasPrice -> AllChains ForkNever
         Pact6Fork -> AllChains ForkNever
         StoaAuditFix -> AllChains ForkNever
-        _ -> AllChains ForkAtGenesis
+        Chainweb225Pact -> AllChains ForkAtGenesis
+        Chainweb32 -> AllChains ForkAtGenesis
     )
     & versionUpgrades .~ AllChains HM.empty
     & versionGraphs .~ (BlockHeight 8, g2) `Above` Bottom (minBound, g1)
@@ -225,11 +226,11 @@ yinTransitionCpmTestVersion g = buildTestVersion $ \v -> v
                                             (ForkAtBlockHeight 4, post31GasModel) `Above`
                                             Bottom (minBound, pre31GasModel))
     & versionForks .~ tabulateHashMap (\case
-        SPVBridge -> AllChains ForkNever
         StoaMinGasPrice -> AllChains (ForkAtBlockHeight (BlockHeight 20))
         Pact6Fork -> AllChains ForkNever
         StoaAuditFix -> AllChains ForkNever
-        _ -> AllChains ForkAtGenesis
+        Chainweb225Pact -> AllChains ForkAtGenesis
+        Chainweb32 -> AllChains ForkAtGenesis
         )
     & versionGenesis .~ VersionGenesis
         { _genesisBlockPayload = onChains $
@@ -267,7 +268,7 @@ yinTransitionCpmTestVersion g = buildTestVersion $ \v -> v
 -- * one flat gas model (stoa's current one), so gas is comparable across the
 --   fork.
 --
--- 'StoaMinGasPrice', 'SPVBridge' and 'Pact6Fork' are off; every other fork is
+-- 'StoaMinGasPrice' and 'Pact6Fork' are off; every other fork is
 -- at genesis.
 auditFixTransitionCpmTestVersion :: ChainGraph -> ChainwebVersion
 auditFixTransitionCpmTestVersion g = buildTestVersion $ \v -> v
@@ -275,12 +276,11 @@ auditFixTransitionCpmTestVersion g = buildTestVersion $ \v -> v
     & versionName .~ ChainwebVersionName ("auditfix-transition-CPM-" <> toText g)
     & versionInitialGasModel .~ AllChains (Bottom (minBound, post32GasModel))
     & versionForks .~ tabulateHashMap (\case
-        SPVBridge -> AllChains ForkNever
         StoaMinGasPrice -> AllChains ForkNever
         Chainweb32 -> AllChains (ForkAtBlockHeight (BlockHeight 2))
         Pact6Fork -> AllChains ForkNever
         StoaAuditFix -> AllChains (ForkAtBlockHeight (BlockHeight 20))
-        _ -> AllChains ForkAtGenesis
+        Chainweb225Pact -> AllChains ForkAtGenesis
         )
     & versionGenesis .~ VersionGenesis
         { _genesisBlockPayload = onChains $
@@ -314,7 +314,8 @@ pact5CheckpointerTestVersion g1 = buildTestVersion $ \v -> v
         StoaMinGasPrice -> AllChains ForkNever
         Pact6Fork -> AllChains ForkNever
         StoaAuditFix -> AllChains ForkNever
-        _ -> AllChains ForkAtGenesis
+        Chainweb225Pact -> AllChains ForkAtGenesis
+        Chainweb32 -> AllChains ForkAtGenesis
     )
     & versionUpgrades .~ AllChains HM.empty
     & versionGraphs .~ Bottom (minBound, g1)
@@ -365,12 +366,12 @@ fastForkingCpmTestVersion g = buildTestVersion $ \v -> v
     & cpmTestVersion g
     & versionName .~ ChainwebVersionName ("fastfork-CPM-" <> toText g)
     & versionForks .~ tabulateHashMap (\case
-        SPVBridge -> AllChains ForkNever
         -- StoaChain-only consensus forks: never on by default in test versions.
         StoaMinGasPrice -> AllChains ForkNever
         Pact6Fork -> AllChains ForkNever
         StoaAuditFix -> AllChains ForkNever
-        _ -> AllChains ForkAtGenesis
+        Chainweb225Pact -> AllChains ForkAtGenesis
+        Chainweb32 -> AllChains ForkAtGenesis
         )
 
 pact5InstantCpmTestVersion :: ChainGraph -> ChainwebVersion
@@ -382,14 +383,13 @@ pact5InstantCpmTestVersion g = buildTestVersion $ \v -> v
                                             (ForkAtBlockHeight 4, post31GasModel) `Above`
                                             Bottom (minBound, pre31GasModel))
     & versionForks .~ tabulateHashMap (\case
-        -- SPV Bridge is not in effect for Pact 5 yet.
-        SPVBridge -> AllChains ForkNever
 
         -- StoaChain-only consensus fork: never on by default in test versions.
         StoaMinGasPrice -> AllChains ForkNever
         Pact6Fork -> AllChains ForkNever
         StoaAuditFix -> AllChains ForkNever
-        _ -> AllChains ForkAtGenesis
+        Chainweb225Pact -> AllChains ForkAtGenesis
+        Chainweb32 -> AllChains ForkAtGenesis
         )
     & versionGenesis .~ VersionGenesis
         { _genesisBlockPayload = onChains $
@@ -419,13 +419,12 @@ pact5SlowCpmTestVersion g = buildTestVersion $ \v -> v
     & cpmTestVersion g
     & versionName .~ ChainwebVersionName ("pact5-slow-CPM-" <> toText g)
     & versionForks .~ tabulateHashMap (\case
-        -- SPV Bridge is not in effect for Pact 5 yet.
-        SPVBridge -> AllChains ForkNever
         -- StoaChain-only consensus fork: never on by default in test versions.
         StoaMinGasPrice -> AllChains ForkNever
         Pact6Fork -> AllChains ForkNever
         StoaAuditFix -> AllChains ForkNever
-        _ -> AllChains ForkAtGenesis
+        Chainweb225Pact -> AllChains ForkAtGenesis
+        Chainweb32 -> AllChains ForkAtGenesis
         )
     & versionUpgrades .~ AllChains (HM.singleton (BlockHeight 1) (Pact5Upgrade CoinV5.transactions))
     & versionVerifierPluginNames .~ AllChains

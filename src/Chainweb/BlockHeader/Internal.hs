@@ -249,30 +249,6 @@ encodeEpochStartTime (EpochStartTime t) = encodeTime t
 decodeEpochStartTime :: Get EpochStartTime
 decodeEpochStartTime = EpochStartTime <$> decodeTime
 
--- -----------------------------------------------------------------------------
--- [Deprecated] Feature Flags
---
--- Deprecated: renamed into 'blockForkState'
-
--- newtype FeatureFlags = FeatureFlags Word64
---     deriving stock (Show, Eq, Generic)
---     deriving anyclass (NFData)
---     deriving newtype (ToJSON, FromJSON)
---
--- encodeFeatureFlags :: FeatureFlags -> Put
--- encodeFeatureFlags (FeatureFlags ff) = putWord64le ff
---
--- decodeFeatureFlags :: Get FeatureFlags
--- decodeFeatureFlags = FeatureFlags <$> getWord64le
---
--- instance MerkleHashAlgorithm a => IsMerkleLogEntry a ChainwebHashTag FeatureFlags where
---     type Tag FeatureFlags = 'ForkStateTag
---     toMerkleNode = encodeMerkleInputNode encodeFeatureFlags
---     fromMerkleNode = decodeMerkleInputNode decodeFeatureFlags
---
--- mkFeatureFlags :: FeatureFlags
--- mkFeatureFlags = FeatureFlags 0x0
-
 -- -------------------------------------------------------------------------- --
 -- Block Header
 
