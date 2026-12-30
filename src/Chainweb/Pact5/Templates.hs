@@ -111,6 +111,10 @@ coinbaseTemplate mid =
       rds = app (bn "read-decimal") [strLit "reward"]
   in app varApp [midTerm, rks, rds]
 
+-- | The coinbase call. The reward is passed as message data
+-- (@read-decimal "reward"@), which the call reads, so the key must stay even
+-- where the coin module ignores the value, as stoa's does
+-- ('Chainweb.Version._versionMinerReward').
 mkCoinbaseTerm :: MinerId -> MinerKeys -> Decimal -> (Expr (), PactValue)
 mkCoinbaseTerm (MinerId mid) (MinerKeys ks) reward = (coinbaseTemplate mid, coinbaseData)
   where

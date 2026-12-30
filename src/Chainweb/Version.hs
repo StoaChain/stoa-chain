@@ -72,6 +72,7 @@ module Chainweb.Version
     , versionWindow
     , versionGenesis
     , versionVerifierPluginNames
+    , versionMinerReward
     , versionForkNumber
     , versionForkVoteCastingLength
     , genesisBlockPayload
@@ -159,6 +160,7 @@ import Data.Hashable
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HM
 import Data.HashSet qualified as HS
+import Data.Decimal (Decimal)
 import Data.Set(Set)
 import Data.Proxy
 import Data.Ratio
@@ -528,6 +530,11 @@ data ChainwebVersion
         -- ^ Version-specific defaults that can be overridden elsewhere.
     , _versionVerifierPluginNames :: ChainMap (Rule ForkHeight (Set VerifierName))
         -- ^ Verifier plugins that can be run to verify transaction contents.
+    , _versionMinerReward :: Decimal
+        -- ^ The reward chainweb passes to the coin module's @coinbase@ for every
+        -- block. Stoa's coin module computes the emission itself and never
+        -- reads this argument (it is kept for the function's arity), so stoa
+        -- passes 0.0; test versions run a coin module that credits it.
     , _versionForkNumber :: ForkNumber
         -- ^ The current fork number for this version. Starting with
         -- chainweb-node version 2.33, fork numbers replace named forks. Fork

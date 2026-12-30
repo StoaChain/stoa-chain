@@ -49,7 +49,6 @@ import qualified Chainweb.Test.Mempool.Consensus (tests)
 import qualified Chainweb.Test.Mempool.InMem (tests)
 import qualified Chainweb.Test.Mempool.RestAPI (tests)
 import qualified Chainweb.Test.Mempool.Sync (tests)
-import qualified Chainweb.Test.MinerReward (tests)
 import qualified Chainweb.Test.Stoa.ActivationProof (tests)
 import qualified Chainweb.Test.Stoa.AuditFixFork (tests)
 import qualified Chainweb.Test.Stoa.AuditFixTransition (tests)
@@ -170,7 +169,6 @@ suite rdb =
         , Chainweb.Test.Mempool.Sync.tests
         , Chainweb.Test.Mempool.RestAPI.tests
         , Chainweb.Test.Mining.tests rdb
-        , Chainweb.Test.MinerReward.tests
         , Chainweb.Test.Stoa.ActivationProof.tests
         , Chainweb.Test.Stoa.AuditFixFork.tests
         , Chainweb.Test.Stoa.GasFloor.tests

@@ -54,7 +54,7 @@ cabal bench bench                         # benchmarks (bench/)
 Run a single test group by passing a tasty pattern:
 
 ```bash
-cabal test chainweb-tests --test-options='-p "MinerReward"'
+cabal test chainweb-tests --test-options='-p "RetiredPactFlags"'
 cabal run chainweb-tests -- -p "Pact5.TransactionExec"
 ```
 
@@ -85,7 +85,7 @@ A `ChainwebVersion` is a first-class value that fixes graph topology, block dela
 3. **Registry** — [Chainweb.Version.Registry](src/Chainweb/Version/Registry.hs). `registerVersion` is invoked from [node/src/ChainwebNode.hs:496](node/src/ChainwebNode.hs:496) after config parsing.
 4. **Genesis payloads** — generated Haskell modules under `src/Chainweb/BlockHeader/Genesis/` (e.g. `Stoa0Payload`, `Stoa1to9Payload`) are built from YAML/JSON source in [pact/genesis/stoa/](pact/genesis/stoa/) via `cwtools/ea`. Regenerate with `cabal run ea -- ...` when genesis transactions change; the version module imports the resulting modules.
 5. **Default block gas limit** — `_configBlockGasLimit` default is in [src/Chainweb/Chainweb/Configuration.hs](src/Chainweb/Chainweb/Configuration.hs) (currently **1,600,000**). Keep ≤ the version's hard cap.
-6. **Miner rewards** — emission schedule in [rewards/miner_rewards.csv](rewards/miner_rewards.csv); SHA-512 hash constants pinned in code must match (see commit history for `04-01`).
+6. **Miner rewards** — emission is computed by the coin module itself (`coin.URC_Emissions`); chainweb passes `_versionMinerReward` (0.0 on stoa) to `coin.coinbase`, which ignores it. Keep it that way in any governed coin upgrade.
 7. **Stoa coin contract** — the coin module genesis deployed is [pact/genesis/stoa/stoa-genesis-4.pact](pact/genesis/stoa/stoa-genesis-4.pact) on chain 0 and [pact/genesis/stoa/stoa-genesis-4-no-init.pact](pact/genesis/stoa/stoa-genesis-4-no-init.pact) on chains 1-9, loaded by `stoa-genesis-4-chain0.yaml` and `stoa-genesis-4-chains1-9.yaml` (`stoa0` / `stoaN` in [cwtools/ea/Ea/Genesis.hs](cwtools/ea/Ea/Genesis.hs)). It is frozen by genesis; later changes are governed upgrade transactions (snapshots in [pact/stoa-coin/upgrades/](pact/stoa-coin/upgrades/)). `pact/stoa-coin/new-coin.pact` and `pact/genesis/stoa/load-stoa-coin.yaml` are an older copy that genesis did not use.
 
 When touching any of 1/4/5/6/7, expect all of them to need review together — mismatches produce nonsensical errors deep in Pact or block validation.

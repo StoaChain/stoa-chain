@@ -202,6 +202,11 @@ stoa = ChainwebVersion
         (ForkAtBlockHeight stoaAuditFixHeight, Set.fromList $ map VerifierName ["signed_list"])
         `Above`
         Bottom (minBound, Set.fromList $ map VerifierName ["hyperlane_v3_message", "allow", "signed_list"])
+    -- Stoa's coinbase ignores the reward it is passed and mints by its own
+    -- schedule (coin.URC_Emissions). Every coin module ever deployed on stoa
+    -- has that coinbase, so the value passed changes no output. A governed
+    -- coin upgrade must keep ignoring it.
+    , _versionMinerReward = 0.0
     , _versionForkNumber = 0
     -- Fork-vote epoch: 120 * 119 casting blocks + 120 counting = 14,400
     -- blocks. At our 30 s block delay that is exactly 5 days, matching
