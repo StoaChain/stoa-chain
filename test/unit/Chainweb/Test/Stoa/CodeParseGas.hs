@@ -53,6 +53,11 @@ tests = testGroup "Stoa code parse gas"
     , testCase "the shape count reads every byte once (a 400 kB text)" $ do
         let c = T.replicate 50_000 "(+ 1 2) "
         codeShapeText c @?= CodeShape 400_000 250_000
+    , testCase "the measured prices and the allowance (a contract: change them only with new measurements)" $ do
+        (nsPerByte, nsPerToken, codeGasAllowance) @?= (120, 2_100, 1_000)
+        codeParseGas (CodeShape 1_000 100) @?= 132
+        codeParseGas (CodeShape 400_000 250_000) @?= 229_200
+        chargedCodeGas (CodeShape 400_000 250_000) @?= 228_200
     , testCase "the free allowance is a floor: code within it is charged nothing" $ do
         chargedCodeGas (CodeShape 0 0) @?= 0
         let atAllowance = CodeShape (fromInteger ((codeGasAllowance * 2_500) `div` nsPerByte)) 0
