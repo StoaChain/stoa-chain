@@ -1,5 +1,7 @@
 # StoaChain-specific documentation
 
+> **Current release: [`v3.3.0-stoa.1`](RELEASE-v3.3.0-stoa.1.md)** (block 877,800). Older notes below describe earlier releases; where they differ about when a fix became active, the v3.3.0 notes are right.
+
 Everything in this directory is StoaChain's own. The parent `docs/` directory holds
 upstream Kadena documentation — keeping ours here means upstream cherry-picks and
 merges never touch these files.
@@ -8,7 +10,6 @@ merges never touch these files.
 
 | File | What it is |
 |---|---|
-| [`vulnerabilities-fixed-in-3.2.md`](vulnerabilities-fixed-in-3.2.md) | **Start here.** Severity-ordered issue list (SC-1 … M-6) with a verified StoaChain exposure verdict for each |
 | [`chainweb-3.2-audit.md`](chainweb-3.2-audit.md) | Full technical audit of chainweb 3.2 / 3.2.1, every headline claim verified against source |
 | [`chainweb-3.2-backport-plan.md`](chainweb-3.2-backport-plan.md) | Wave-by-wave cherry-pick plan with measured (not estimated) conflict status per commit |
 | [`miner-fork-voting.md`](miner-fork-voting.md) | How miner fork voting actually works, and what it takes to adopt it for StoaChain |
@@ -26,21 +27,17 @@ ghcr.io/stoachain/stoa-node:v3.2.1-stoa.2
 ghcr.io/stoachain/stoa-node:latest        (same digest)
 ```
 
-**Every node must be on it before block 516,500**, when issues SC-1, SC-2, H-1, H-2
-and H-4 activate together. Issues C-1, H-3 and M-1 are live as soon as the container
+**Superseded.** This describes v3.2.1-stoa.2 (block 516,500: H-1, H-2, H-4). The current release is v3.3.0-stoa.1 (block 877,800), which also switches on the SC-1 and SC-2 fixes; see [`RELEASE-v3.3.0-stoa.1.md`](RELEASE-v3.3.0-stoa.1.md). Issues C-1, H-3 and M-1 are live as soon as the container
 starts. See [`CONTAINER-README.md`](CONTAINER-README.md) for the operator view.
 
 **StoaChain was exposed to 8 of the 14 catalogued issues**, including two that
 permit outright theft:
 
-- **SC-1 Identity forgery via the `addr` field** — a WebAuthn signer with a forged `addr` impersonates any ED25519 keyset holder. Complete authentication bypass.
-- **SC-2 Capability theft via `compose-capability`** — any module can acquire another module's capabilities.
+- **SC-1 Identity forgery via the `addr` field** — a WebAuthn signer with a forged `addr` impersonates any ED25519 keyset holder. Complete authentication bypass. (fix in force from block 877,800)
+- **SC-2 Capability theft via `compose-capability`** — any module can acquire another module's capabilities. (fix in force from block 877,800)
 
 On **H-1** and **H-2** (unmetered signature size and verification CPU) our exposure was *worse*
 than Kadena mainnet's, because our block gas limit is roughly 13× theirs (2,000,000 vs 150,000).
-
-See [`vulnerabilities-fixed-in-3.2.md`](vulnerabilities-fixed-in-3.2.md) for the evidence
-behind every verdict.
 
 ### Merge to `main` — deliberately deferred
 
@@ -75,8 +72,8 @@ considered and **rejected**: everything ships together, fully tested.
 | Release | Contents | Status |
 |---|---|---|
 | **`v3.2.1-stoa.1`** | Waves 0–6 — closes issues **SC-1, SC-2, C-1, H-1, H-2, H-3, H-4, M-1**, activation at 525,000 | ⛔ **superseded, never deployed** |
-| **`v3.2.1-stoa.2`** | Identical tree, activation moved to **516,500** to close SC-2 sooner | ✅ **published 2026-08-26** |
-| **`v3.2.1-stoa.3`** | Minimum gas price floor (10,000 ANU at genesis, +1 ANU / 3 h, cap 400,000) | next |
+| **`v3.2.1-stoa.2`** | Identical tree, activation moved to **516,500**. It did not close SC-2; v3.3.0-stoa.1 did. | ✅ **published 2026-08-26** |
+| **`v3.2.1-stoa.3`** | Minimum gas price floor ("Yin engine": 10,000 ANU at genesis, +1 ANU / 3 h, cap 1,000,000 ANU) | live from block 600,000 |
 
 The gas floor is deliberately a **separate release**. Its formula already exists in
 `pact/stoa-coin/new-coin.pact` (`UC_MinimumGasPriceANU`) but is currently dead code —
@@ -92,7 +89,7 @@ transaction metadata validated by chainweb, not by the Pact interpreter.
 | ✅ | Waves 0–3 — deps, cut-queue, mempool | C-1, H-3, M-1 |
 | ✅ | Wave 4 — ForkNumber machinery | enables 5 & 6 |
 | ✅ | Wave 5 — gas model | **H-1, H-2, H-4** |
-| ✅ | Wave 6 — Pact 5.4.1 activation | **SC-1, SC-2** |
+| ⚠ | Wave 6 — Pact 5.4.1 activation | SC-1, SC-2: added, NOT switched on until v3.3.0-stoa.1 (block 877,800) |
 | ✅ | `Stoa.hs` — `Chainweb32` set explicitly above the wildcard | — |
 | ✅ | Version strings → `3.2.1` | — |
 | ✅ | Activation height chosen: **516,500, all chains** | — |
@@ -104,9 +101,7 @@ transaction metadata validated by chainweb, not by the Pact interpreter.
 | ✅ | Gas model measured at the boundary: 87→109 / 88→132 | gate |
 | ✅ | `docker build` → GHCR, `:latest` moved | release |
 
-One item is **not** empirically demonstrated: the disclosed exploits being *rejected*
-post-fork. The rehearsal chain has no funded signing key, so no adversarial transaction
-could be crafted. That rests on upstream Pact 5.4.1 plus the unit suite.
+The disclosed exploits being *rejected* was not demonstrated, and the SC-1 and SC-2 fixes turned out not to be in force. See v3.3.0-stoa.1.
 
 ## Upgrading the live network without breaking it
 

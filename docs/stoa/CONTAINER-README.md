@@ -14,7 +14,7 @@ docker pull ghcr.io/stoachain/stoa-node:v3.2.1-stoa.2
 | Compiler | GHC 9.10.2 |
 | chainweb-node | 3.2.1 |
 | Pact | 5.4.1 |
-| Consensus change | **activates at block height 516,500, all chains** |
+| Consensus change | **block 516,500, all chains** (gas model, H-1, H-2, H-4). The SC-1 and SC-2 fixes were NOT switched on by this height; they are in force from block 877,800 (v3.3.0-stoa.1). |
 | Upgrade type | binary swap — no resync, no database migration |
 
 ---
@@ -32,13 +32,13 @@ Every one of the eight is closed by this image.
 
 | # | Issue | Severity | How it's closed |
 |---|---|---|---|
-| **SC-1** | **Identity forgery via the `addr` field.** A WebAuthn signer could set `addr` to any ED25519 public key and be accepted as that key's owner — impersonating any keyset holder on the chain. | SUPERCRITICAL | Pact 5.4.1 keys `mkMsgSigs` on the real public key instead of `fromMaybe pubK addr`. Gated at 516,500. |
-| **SC-2** | **Capability theft through composition.** `compose-capability` did not re-check module boundaries, letting a module acquire capabilities belonging to another module. | SUPERCRITICAL | Pact 5.4.1 adds `guardForModuleCall` to `composeCap`. Gated at 516,500. |
+| **SC-1** | **Identity forgery via the `addr` field.** A WebAuthn signer could set `addr` to any ED25519 public key and be accepted as that key's owner — impersonating any keyset holder on the chain. | SUPERCRITICAL | Pact 5.4.1 keys `mkMsgSigs` on the real public key instead of `fromMaybe pubK addr`. Added in this release but not correctly switched on; in force from block 877,800 (v3.3.0-stoa.1). |
+| **SC-2** | **Capability theft through composition.** `compose-capability` did not re-check module boundaries, letting a module acquire capabilities belonging to another module. | SUPERCRITICAL | Pact 5.4.1 adds `guardForModuleCall` to `composeCap`. Added in this release but not correctly switched on; in force from block 877,800 (v3.3.0-stoa.1). |
 | **C-1** | **CVE-2026-9648** — X.509 `NameConstraints` were not enforced by the pinned `crypton` version, so the holder of a name-constrained sub-CA could mint a certificate valid for any hostname. | CRITICAL (our rating) | Dependency graph moved to `crypton >= 1.1.2`. **Active immediately.** |
-| **H-1** | **Unmetered signature size.** Signatures were excluded from transaction size metering, so a transaction could carry near-unbounded signature data at no gas cost. Our exposure was **worse than Kadena mainnet's**, because our block gas limit is ~13x theirs (2,000,000 vs 150,000). | HIGH (DoS) | `post32GasModel` meters `sigsSize`. Gated at 516,500. |
-| **H-2** | **Block-validation CPU exhaustion.** WebAuthn signature verification is far more expensive than ED25519 but was billed the same, so a cheap block could pin every validator's CPU. Again worse for us than for Kadena. | HIGH (consensus) | `post32GasModel` charges 526 gas per WebAuthn signer vs 21 for ED25519, calibrated to 1 gas per 2.5 µs. Gated at 516,500. |
+| **H-1** | **Unmetered signature size.** Signatures were excluded from transaction size metering, so a transaction could carry near-unbounded signature data at no gas cost. Our exposure was **worse than Kadena mainnet's**, because our block gas limit is ~13x theirs (2,000,000 vs 150,000). | HIGH (DoS) | `post32GasModel` meters `sigsSize`. Added in this release but not correctly switched on; in force from block 877,800 (v3.3.0-stoa.1). |
+| **H-2** | **Block-validation CPU exhaustion.** WebAuthn signature verification is far more expensive than ED25519 but was billed the same, so a cheap block could pin every validator's CPU. Again worse for us than for Kadena. | HIGH (consensus) | `post32GasModel` charges 526 gas per WebAuthn signer vs 21 for ED25519, calibrated to 1 gas per 2.5 µs. Added in this release but not correctly switched on; in force from block 877,800 (v3.3.0-stoa.1). |
 | **H-3** | **Cut-queue duplicate flood.** A remote peer could flood the cut pipeline with duplicates and starve real cut processing. | HIGH (remote DoS) | Deduplication in the cut queue. **Active immediately.** |
-| **H-4** | **Unmetered SPV continuation-proof size.** Continuation proofs were not billed for their size. | HIGH | `post32GasModel` adds `proofSizeFactor`. Gated at 516,500. |
+| **H-4** | **Unmetered SPV continuation-proof size.** Continuation proofs were not billed for their size. | HIGH | `post32GasModel` adds `proofSizeFactor`. Added in this release but not correctly switched on; in force from block 877,800 (v3.3.0-stoa.1). |
 | **M-1** | **Completed-defpact continuations accepted into the mempool.** Transactions continuing an already-finished defpact were admitted, then failed at execution — free mempool occupancy. | MEDIUM | Mempool rejects them at admission. **Active immediately.** |
 
 Six further issues (H-5, and M-2 through M-6) were audited and found **not to affect StoaChain** —
@@ -59,9 +59,9 @@ run. They are documented with the reasoning in
 
 ## What happens at block 516,500
 
-Issues SC-1, SC-2, H-1, H-2 and H-4 change how transactions execute, so they cannot be
+Issues H-1, H-2 and H-4 change how transactions execute, so they cannot be
 switched on retroactively without invalidating chain history. They activate
-together at height **516,500 on every chain** — a single fork point, set
+together at height **516,500 on every chain**. (SC-1 and SC-2 were meant to activate here too, but were not switched on correctly; see v3.3.0-stoa.1.) — a single fork point, set
 2026-08-26 against a live tip of 516,149: 351 blocks, roughly 3 hours at our
 30 s block delay.
 
@@ -157,10 +157,7 @@ supply `MINING_PUBKEY`.
 | Gas model engages at the fork | Measured via `/local` preflight on chain 0: **87 → 109** gas (1 signer) and **88 → 132** (2 signers) exactly at the boundary. Marginal cost of an extra signer went **+1 → +23**, matching `post32GasModel` to the gas. |
 | Transaction execution under new rules | `/local?preflight=true` calls the same `applyCmd` block execution uses. A full transaction ran post-fork through `buyGas` → evaluation → `redeemGas`, successfully. |
 
-The one thing **not** demonstrated empirically: the disclosed exploits being
-*rejected*. That rests on upstream Pact 5.4.1's correctness plus the unit suite,
-because the rehearsal chain has no funded signing key with which to craft an
-adversarial transaction. Recorded here rather than glossed over.
+The disclosed exploits being *rejected* was not demonstrated by this rehearsal, and it turned out the SC-1 and SC-2 fixes were not in force after 516,500. They were switched on at block 877,800 by v3.3.0-stoa.1, whose release notes show them refused after that height.
 
 Full record: [`RELEASE-v3.2.1-stoa.2.md`](RELEASE-v3.2.1-stoa.2.md).
 

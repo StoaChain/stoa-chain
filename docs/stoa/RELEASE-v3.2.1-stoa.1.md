@@ -3,7 +3,7 @@
 > **`v3.2.1-stoa.1` was never deployed to the fleet and must not be.** It was
 > replaced on 2026-08-26 by **`v3.2.1-stoa.2`**, which moves the activation
 > height from 525,000 down to **516,500** so that issue SC-2 (capability theft via
-> `compose-capability`) closes hours from now rather than days.
+> `compose-capability`) closes hours from now rather than days. (Correction 2026-12-31: SC-2 did not close at 516,500. It was closed at block 877,800 by v3.3.0-stoa.1.)
 >
 > Deploying this image after 516,500 would put a node on the *old* execution
 > rules past the fork — it would stall at the first post-fork block carrying a
@@ -97,11 +97,13 @@ guaranteed-failing cross-chain replays. Now rejected with
 
 ---
 
-## Fixes that activate at block 525,000
+## Fixes that activate at block 525,000 (the SC-1 and SC-2 entries are corrected below)
 
 All five share one activation height, so a single fork turns everything on at once.
 
 ### SC-1 · Identity forgery via the signer `addr` field · **CRITICAL**
+
+> **Correction 2026-12-31:** this fix was in the Pact 5.4.1 engine but was not correctly switched on for StoaChain. It has been in force since block 877,800 (v3.3.0-stoa.1).
 
 A `Signer` may carry an optional `_siAddress`. Pre-fix, Pact keyed the
 message-signature map on `fromMaybe pubK addr` — an attacker-controlled field.
@@ -119,6 +121,8 @@ StoaChain was exposed because our fork table puts every fork at genesis, so
 been accepted.
 
 ### SC-2 · Capability theft via `compose-capability` · **CRITICAL**
+
+> **Correction 2026-12-31:** this fix was in the Pact 5.4.1 engine but was not correctly switched on for StoaChain. It has been in force since block 877,800 (v3.3.0-stoa.1).
 
 Pact's core security property is that *a capability can only be acquired by code
 within the same module*. `composeCap` called `evalCap` **without**

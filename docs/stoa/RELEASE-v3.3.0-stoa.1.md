@@ -8,6 +8,8 @@
 
 **Gas is unchanged.** Every transaction costs exactly what it cost under v3.2.1, at every height. Wallets need no new gas headroom. All gas repricing is held for Pact 6.
 
+The v3.2.1-stoa.1/.2 notes list the SC-1 and SC-2 fixes as active from block 525,000 / 516,500; that was wrong, and they were corrected in place.
+
 ## What's in it
 
 - StoaChain now runs on its own engine line, **Pact 5.5.0**. Kadena's legacy **Pact 4 engine is removed**.

@@ -33,7 +33,7 @@ Purpose: so that six months from now we can answer "what did we change, why, and
 | Removed constraint block | `crypton == 1.0.4`, `memory == 0.18.0`, `merkle-log == 0.2.0`. These were a workaround for crypton 1.0.5+ migrating `memory` → `ram`; 3.2.1 completes that migration properly, so they are obsolete. |
 | Removed `bytesmith < 0.3.14` | A GHC 9.6 `text-2.0` workaround, no longer needed. |
 | `kadena-io/*` → `kda-community/*` | All source-repository-packages. The kadena-io repos are being archived. |
-| `pact-5` → `StoaChain/pact-5` @ `72f42760` | Tag `5.4.1`. Carries the fixes for issues **SC-1** and **SC-2**. |
+| `pact-5` → `StoaChain/pact-5` @ `72f42760` | Tag `5.4.1`. Carries the fixes for issues **SC-1** and **SC-2**. The node did not switch them on until v3.3.0-stoa.1 (block 877,800). |
 | `pact` → `StoaChain/pact` @ `ef859d8b` | Pact 4.13.2. **Still required** — see note below. |
 | Added `merkle-log` source pin | `kda-community/merkle-log` @ `c502176`. |
 | Dropped `allow-newer` entries | `wai-middleware-validation:*`, `validation:*`. |
@@ -195,7 +195,7 @@ docker run --rm -v "$PWD":/src:ro -v ~/cwbuild:/build \
 | `crypton-asn1-encoding` | 0.10.0 | `>= 0.10.0` ✅ |
 | `merkle-log` | 0.2.1 | `>= 0.2.1` ✅ |
 | `ram` | 0.22.1 | `>= 0.2.2` ✅ |
-| `pact-tng` | **5.4.1** | carries fixes for SC-1, SC-2 ✅ |
+| `pact-tng` | **5.4.1** | carries fixes for SC-1, SC-2 (not switched on until block 877,800) |
 | `pact` | 4.13.2 | Pact 4 ✅ |
 | `tls` | 2.4.3 | ✅ |
 
@@ -391,7 +391,7 @@ StoaChain has always billed with the original formula. Activating `post32GasMode
 | — | ⏸ **Full compile** — not yet attempted; first real test that waves 0–3 typecheck together | — |
 | 4 | ForkNumber machinery | **yes** |
 | 5 | Gas model → closes **H-1**, **H-2** | **yes** |
-| 6 | Pact 5.4.1 activation → closes **SC-1**, **SC-2** | **yes** |
+| 6 | Pact 5.4.1 activation → closes SC-1, SC-2 — NOT closed; see v3.3.0-stoa.1 | **yes** |
 
 Then: version strings (`chainweb.cabal` still reads `2.32.0`, which was hand-edited and never accurate), `Stoa.hs` field updates, GHC 9.10.1 → 9.10.2, and the test gates in [`container-build-plan.md`](container-build-plan.md) §5.
 
