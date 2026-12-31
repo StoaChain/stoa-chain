@@ -132,6 +132,6 @@ kill "$(ss -ltnpH 'sport = :3021' | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2
 - [ ] **Start** → dot green within ~2 s, `/health` returns `status: ok`.
 - [ ] Reachable from Windows only through the tunnel (`ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -N -L 3021:127.0.0.1:3021 ancientintel`) — it must not answer on the LAN.
       If that `ssh` **times out** rather than connecting, the box's WAN
-      address moved on an ISP reconnect and `bytales.duckdns.org` is up to
+      address moved on an ISP reconnect and the build box's DNS name is up to
       five minutes stale — not a dashboard fault. On the same LAN go direct:
-      `-p 22222 ancientbox@192.168.178.22`.
+      `-p <port> <user>@<build-box>`.

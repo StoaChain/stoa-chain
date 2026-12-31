@@ -319,13 +319,13 @@ ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -N -L 19848:127.0.0.1:198
 
 > A **timeout** is a different fault from a reset. `connect to host ... port
 > 22222: Connection timed out` is not the tunnel and not the chain: the ISP
-> reconnected, the box's WAN address moved, and `bytales.duckdns.org` lags
-> behind it by up to five minutes (`ancientholdings-duckdns-update.timer`,
+> reconnected, the box's WAN address moved, and the build box's DNS name lags
+> behind it by up to five minutes (`the DNS updater timer`,
 > every 5 min, `ip=` empty so DuckDNS takes the source address). From the same
 > LAN, skip the name entirely:
 >
 > ```powershell
-> ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -i ~/.ssh/ancientintel_claude -p 22222 ancientbox@192.168.178.22
+> ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -i ~/.ssh/<key> -p <port> <user>@<build-box>
 > ```
 >
 > The four production slaves advertise that same name as `P2P_HOSTNAME`, so

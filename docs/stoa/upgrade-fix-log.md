@@ -174,7 +174,7 @@ Upstream's own Dockerfile has the **same inconsistency** — declares 9.10.1 whi
 
 ## ✅ Build verification — DEPENDENCY RESOLUTION CONFIRMED
 
-**Run 2026-08-23 on the AncientIntel build host** (`ancientbox@bytales.duckdns.org:22222`, Ubuntu 26.04, 16 cores, 62 GB RAM). The repo is local to that machine at `/home/ancientbox/ClaudeWS/StoaChain/_infra/stoa-chain` — the same directory exported to Windows as `Z:`.
+**Run 2026-08-23 on the AncientIntel build host** (`<user>@<build-box> build box's DNS name:22222`, Ubuntu 26.04, 16 cores, 62 GB RAM). The repo is local to that machine at `/home/ancientbox/ClaudeWS/StoaChain/_infra/stoa-chain` — the same directory exported to Windows as `Z:`.
 
 No GHC or cabal on the host, so the check ran in a container:
 

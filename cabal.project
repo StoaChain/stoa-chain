@@ -86,10 +86,10 @@ package yet-another-logger
 --
 --   nix-prefetch-git --url <location> --rev <tag>
 
--- pact-tng 5.5.0, branch release/pact-5.5.0. No --sha256, like the other StoaChain pins.
+-- pact-tng 5.5.0, branch release/pact-5.5.0 of StoaChain/pact-5 (tag pact-5.5.0). No --sha256, like the other StoaChain pins.
 source-repository-package
     type: git
-    location: https://github.com/StoaChain/pact-ultra
+    location: https://github.com/StoaChain/pact-5
     tag: bcbcff05bde9633fd26df4ad180b4f5d6875c439
 
 source-repository-package
